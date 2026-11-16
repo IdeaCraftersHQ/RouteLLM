@@ -1,0 +1,13 @@
+xrr: "1"
+adapter: http
+fingerprint: 76edf9d8
+recorded_at: "2026-11-16T20:09:49Z"
+payload:
+    status: 503
+    headers:
+        Content-Length: "170"
+        Content-Type: application/json
+        Date: Mon, 16 Nov 2026 20:09:49 GMT
+        Retry-After: "45"
+        Server: uvicorn
+    body: '{"object":"error","message":"All upstreams are rate-limited; retry later (request id djgMo39hzEjaM3geqtwgoV)","type":"server_error","request_id":"djgMo39hzEjaM3geqtwgoV"}'

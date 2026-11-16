@@ -1,0 +1,12 @@
+xrr: "1"
+adapter: http
+fingerprint: 76edf9d8
+recorded_at: "2026-11-16T20:09:47Z"
+payload:
+    status: 200
+    headers:
+        Content-Length: "691"
+        Content-Type: application/json
+        Date: Mon, 16 Nov 2026 20:09:46 GMT
+        Server: uvicorn
+    body: '{"id":"c1","created":1794859787,"model":"model-a","object":"chat.completion","system_fingerprint":null,"choices":[{"finish_reason":"stop","index":0,"message":{"content":"Overdue invoice; send a reminder.","role":"assistant","tool_calls":null,"function_call":null,"provider_specific_fields":{"refusal":null}},"provider_specific_fields":{}}],"usage":{"completion_tokens":3,"prompt_tokens":3,"total_tokens":6,"completion_tokens_details":null,"prompt_tokens_details":null},"moderation":null,"service_tier":null,"routellm":{"path":[{"tier":"default","router":"random","router_from":"tier","threshold":0.0,"threshold_from":"tier","win_rate":0.13916433128164307,"picked":"a","fallback_from":"a"}]}}'

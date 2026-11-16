@@ -1,0 +1,119 @@
+// Harness: drives heo's real assist client (OpenAI-compatible provider,
+// bearer key) against a server, recording the first model call's HTTP
+// round trip into an xrr cassette. Env: BASE (server /v1 URL), KEY,
+// MODEL, CASSETTE_DIR, XRR_MODE (record|replay).
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+
+	"hop.top/heo/internal/assist"
+	"hop.top/kit/go/ai/llm"
+	"hop.top/kit/go/console/output"
+	xrr "hop.top/xrr"
+	xhttp "hop.top/xrr/adapters/http"
+)
+
+type rec struct {
+	next    http.RoundTripper
+	session *xrr.FileSession
+}
+
+func (r rec) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !assist.IsCall(req.Context()) {
+		return r.next.RoundTrip(req)
+	}
+	var body []byte
+	if req.Body != nil {
+		body, _ = io.ReadAll(req.Body)
+	}
+	hdr := map[string]string{}
+	for k := range req.Header {
+		hdr[k] = req.Header.Get(k)
+	}
+	xreq := &xhttp.Request{Method: req.Method, URL: req.URL.String(), Headers: hdr, Body: string(body)}
+	var live *http.Response
+	resp, err := r.session.Record(req.Context(), xhttp.NewAdapter(), xreq, func() (xrr.Response, error) {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		res, err := r.next.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		live = res
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		rh := map[string]string{}
+		for k := range res.Header {
+			rh[k] = res.Header.Get(k)
+		}
+		return &xhttp.Response{Status: res.StatusCode, Headers: rh, Body: string(b)}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var status int
+	var headers map[string]string
+	var rbody string
+	switch v := resp.(type) {
+	case *xhttp.Response:
+		status, headers, rbody = v.Status, v.Headers, v.Body
+	default:
+		return nil, fmt.Errorf("unexpected response %T", resp)
+	}
+	out := &http.Response{StatusCode: status, Status: fmt.Sprint(status), Header: http.Header{}, Body: io.NopCloser(bytes.NewBufferString(rbody)), Request: req, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, ContentLength: int64(len(rbody))}
+	for k, v := range headers {
+		out.Header.Set(k, v)
+	}
+	_ = live
+	return out, nil
+}
+
+func main() {
+	mode := xrr.ModeRecord
+	if os.Getenv("XRR_MODE") == "replay" {
+		mode = xrr.ModeReplay
+	}
+	sess := xrr.NewSession(mode, xrr.NewFileCassette(os.Getenv("CASSETTE_DIR")))
+	http.DefaultClient.Transport = rec{next: http.DefaultTransport, session: sess}
+
+	base, model := os.Getenv("BASE"), os.Getenv("MODEL")
+	cfg := assist.Config{
+		Provider: "router", Model: model, Timeout: 30 * time.Second, MaxPromptChars: assist.DefaultMaxPromptChars,
+		Enabled:       func(string) bool { return true },
+		Credential:    func(string) string { return "router-key" },
+		Type:          func(string) string { return "openai" },
+		CloudEndpoint: func(string) string { return base },
+	}
+	plan, perr := cfg.Plan()
+	if perr != nil {
+		fmt.Println("PLAN_ERROR:", perr)
+		os.Exit(2)
+	}
+	comp, closeFn, err := plan.Open(os.Getenv("KEY"))
+	if err != nil {
+		fmt.Println("OPEN_ERROR:", err)
+		os.Exit(2)
+	}
+	defer closeFn()
+	c := assist.Caller{Plan: plan, LLM: comp}
+	text, err := c.Complete(context.Background(), []llm.Message{
+		{Role: "system", Content: "You are a terse assistant."},
+		{Role: "user", Content: "Summarise: the invoice is overdue."},
+	})
+	if err != nil {
+		fmt.Printf("ERROR: %v\n", err)
+		var oe *output.Error
+		if errors.As(err, &oe) {
+			fmt.Printf("EXIT: %d CAUSE: %s FIX: %s\n", oe.ExitCode, oe.Cause, oe.SuggestedFix)
+		}
+		os.Exit(1)
+	}
+	fmt.Printf("TEXT: %s\n", text)
+}
