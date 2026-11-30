@@ -78,7 +78,7 @@ stream that breaks after its first chunk is `failed` with status class
 `4xx` or `5xx`. `tier` on the request series is the entry tier; on the
 per-level series, the tier of that level (`none` for a flat pair).
 
-Token, cost and unpriced counts come from the server's cost ledger. The
+Token, cost and unpriced counts come from the app's cost ledger. The
 breaker, cooling and binding gauges are read when the scrape arrives.
 Retries inside one endpoint call are not counted; a move to another
 endpoint is a fallback.
@@ -106,5 +106,5 @@ only; multiprocess aggregation is not supported. Scrape each process on
 its own port, or run one worker per container and let Prometheus sum
 across targets. Counters start from zero when a process restarts.
 
-The cost ledger is per process as well, and shared by every app built in
-that process: its series are the same in each.
+The cost ledger belongs to the app, like the registry: each app keeps its
+own, built at startup, so its series count that app's requests only.

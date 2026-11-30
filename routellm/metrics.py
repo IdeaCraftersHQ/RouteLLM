@@ -157,8 +157,12 @@ class RequestMetrics:
                 metrics.record(obs, time.perf_counter() - started)
 
 
-def build_metrics(config: MetricsConfig, controller: Any) -> Metrics | None:
+def build_metrics(
+    config: MetricsConfig, controller: Any, ledger: Ledger = LEDGER
+) -> Metrics | None:
     """Return the app's metrics, or None when disabled.
+
+    The cost series read `ledger`; the server passes the app's own.
 
     Raises
     ------
@@ -171,7 +175,7 @@ def build_metrics(config: MetricsConfig, controller: Any) -> Metrics | None:
         import prometheus_client  # noqa: F401
     except ImportError as exc:
         raise ConfigError(METRICS_INSTALL_HINT) from exc
-    return Metrics(config, controller)
+    return Metrics(config, controller, ledger)
 
 
 class Labels:
@@ -363,8 +367,8 @@ class Metrics:
 class StateCollector:
     """Series read at scrape time: breakers, cooling, session bindings, the cost ledger.
 
-    The ledger is the process-wide one, so its series are the same in
-    every app of a process.
+    The ledger is the one the app records into, so its series are per
+    app like the rest.
     """
 
     def __init__(self, controller: Any, labels: Labels, ledger: Ledger):

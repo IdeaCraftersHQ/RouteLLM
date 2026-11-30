@@ -272,3 +272,15 @@ def test_stream_charger_without_a_trail_still_records():
     cost.stream_charger(_host(PRICED), res, None, None, ledger=ledger)("failed", "x", None, None)
     entry = ledger.snapshot()[(None, "b")]
     assert entry.requests == 1 and entry.unpriced == 1
+
+
+def test_without_a_ledger_charges_record_on_the_module_default():
+    principal = "library-default-caller"  # a key no other test records under
+    res = SimpleNamespace(
+        usage=SimpleNamespace(prompt_tokens=3, completion_tokens=3),
+        _hidden_params={"routellm_endpoint": "b", "routellm_path": TIER_PATH},
+    )
+    cost.charge_response(_host(PRICED), res, principal)
+    cost.stream_charger(_host(PRICED), res, principal, None)("served", None, 3, 3)
+    entry = cost.LEDGER.snapshot()[(principal, "b")]
+    assert entry.requests == 2 and entry.tokens_in == 6

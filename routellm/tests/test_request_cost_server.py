@@ -34,11 +34,14 @@ WEAK_TIERS = {
     }
 }
 
+# The app's own ledger; the process-wide default must stay untouched.
 _LEDGER = """
 import dataclasses
 from routellm.cost import LEDGER
 def ledger():
-    return [[k[0], k[1], dataclasses.asdict(v)] for k, v in LEDGER.snapshot().items()]
+    assert not LEDGER.snapshot(), "the server recorded into the process-wide ledger"
+    snap = server.app.state.ledger.snapshot()
+    return [[k[0], k[1], dataclasses.asdict(v)] for k, v in snap.items()]
 """
 
 

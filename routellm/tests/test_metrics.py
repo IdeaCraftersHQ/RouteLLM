@@ -337,6 +337,7 @@ emit({{"scrape": scrape()}})
 
 @pytest.mark.slow
 def test_two_apps_in_one_process_keep_their_own_counters(tmp_path):
+    # `a` is priced; every prompt differs, so none is a cache hit.
     out = _run(
         tmp_path,
         _SCRAPE
@@ -344,16 +345,34 @@ def test_two_apps_in_one_process_keep_their_own_counters(tmp_path):
 r = client.post("/v1/chat/completions", json=BODY)
 second = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 with TestClient(second) as other:
+    r2, r3 = (
+        other.post("/v1/chat/completions",
+                   json={**BODY, "messages": [{"role": "user", "content": prompt}]})
+        for prompt in ("second prompt", "third prompt")
+    )
     theirs = other.get("/metrics").text
 mine = client.get("/metrics").text
-emit({"s": r.status_code, "mine": mine, "theirs": theirs,
+emit({"s": [r.status_code, r2.status_code, r3.status_code], "mine": mine, "theirs": theirs,
       "shared": server.app.state.metrics.registry is second.state.metrics.registry})
 """,
         policy=False,
         auth=False,
         audit=False,
         config_extra=ENABLED,
+        ep_extra={"a": {"price": {"input": 4.0, "output": 4.0}}},
     )
-    assert out["s"] == 200 and out["shared"] is False
+    assert out["s"] == [200, 200, 200] and out["shared"] is False
     assert value(out["mine"], "routellm_requests_total", **SERVED_A) == 1
-    assert value(out["theirs"], "routellm_requests_total") == 0
+    assert value(out["theirs"], "routellm_requests_total", **SERVED_A) == 2
+    # 3 + 3 tokens per upstream call at 4 USD per 1M: one call in the
+    # first app, two in the second, and neither sees the other's.
+    mine = out["mine"]
+    assert value(mine, "routellm_input_tokens_total", endpoint="a") == 3
+    assert value(mine, "routellm_output_tokens_total", endpoint="a") == 3
+    assert value(mine, "routellm_cost_usd_total", endpoint="a") == pytest.approx(24 / 1e6)
+    assert value(mine, "routellm_unpriced_requests_total") == 0
+    theirs = out["theirs"]
+    assert value(theirs, "routellm_input_tokens_total", endpoint="a") == 6
+    assert value(theirs, "routellm_output_tokens_total", endpoint="a") == 6
+    assert value(theirs, "routellm_cost_usd_total", endpoint="a") == pytest.approx(48 / 1e6)
+    assert value(theirs, "routellm_unpriced_requests_total") == 0

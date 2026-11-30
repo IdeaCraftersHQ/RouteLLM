@@ -40,7 +40,7 @@ from routellm.chat_request import ChatCompletionRequest
 from routellm.comparison import COMPARE_HEADER
 from routellm.config import layer_summary, load_config
 from routellm.controller import HOP_HEADER, Controller, RoutingError
-from routellm.cost import charge_response, stream_charger
+from routellm.cost import Ledger, charge_response, stream_charger
 from routellm.decision import build_decision
 from routellm.egress_gate import build_egress_gates
 from routellm.endpoints import Endpoint, EndpointRegistry, Tier
@@ -703,7 +703,10 @@ async def lifespan(app):
     )
     if AUDIT is not None:
         AUDIT.resolve = _endpoint_facts
-    app.state.metrics = build_metrics(build_metrics_config(file_config), CONTROLLER)
+    app.state.ledger = Ledger()
+    app.state.metrics = build_metrics(
+        build_metrics_config(file_config), CONTROLLER, ledger=app.state.ledger
+    )
     yield
     CONTROLLER = None
     AUTH = None
@@ -1190,11 +1193,16 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
     if trail is not None:
         trail.record.queue_wait_ms = wait
     principal = getattr(getattr(http_request.state, "principal", None), "principal", None)
+    ledger = http_request.app.state.ledger
 
     if request.stream:
         done = observe_stream_end(
             stream_charger(
-                CONTROLLER, res, principal, trail.stream_done(res) if trail is not None else None
+                CONTROLLER,
+                res,
+                principal,
+                trail.stream_done(res) if trail is not None else None,
+                ledger=ledger,
             )
         )
         frame = (framing or sse_framing)(res, request_id, done, path)
@@ -1210,7 +1218,7 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
             await res.aclose()
         return settled
 
-    cost = charge_response(CONTROLLER, res, principal)
+    cost = charge_response(CONTROLLER, res, principal, ledger=ledger)
     body = res.model_dump()
     if path is not None:
         body["routellm"] = {"path": path, **cost}

@@ -11,8 +11,10 @@ it would have cost had the router always picked strong. None when that
 side is a tier (no single endpoint to price), when a traffic rule or
 middleware supplied the pair, or when the side is unpriced.
 
-`Ledger` keeps running totals per (principal, endpoint), in memory, per
-process; `LEDGER` is the server's. A restart clears it.
+`Ledger` keeps running totals per (principal, endpoint), in memory. The
+server gives each app its own, built at startup, so a restart clears it.
+`LEDGER` is the module-level default for library callers that pass none;
+the server never records into it.
 
 This is the provider's list price for the tokens. What an upstream asks
 over x402 (`routellm.payment`) is a separate amount and is not read here.
@@ -206,7 +208,7 @@ class Ledger:
             return dict(self._totals)
 
 
-#: The process-wide ledger the server records into.
+#: The default ledger for callers that pass none; the server uses its app's own.
 LEDGER = Ledger()
 
 
