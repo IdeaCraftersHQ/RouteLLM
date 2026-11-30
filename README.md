@@ -269,6 +269,23 @@ The config is discovered rather than named; pass `--config <path>` for a one-off
 - `--host` is the interface to bind. Default `127.0.0.1`. Unless `auth:` is configured the server is unauthenticated, so a wider bind exposes it to that network (and logs a warning): configure [caller identity](#caller-identity) or widen it only behind a proxy that authenticates. Changed: the server previously bound `0.0.0.0`. Pass `--host 0.0.0.0` to restore that, only behind an authenticating proxy.
 - `--port` is the port to listen on. Default `6060`.
 
+### How a request is routed
+
+Every chat route (`/v1/chat/completions` and the [dialects](docs/dialects.md)) runs one
+pipeline, in this order:
+
+1. Key, auth and loop guard (`401`, `403`, `508`), then body validation or dialect decode.
+2. Request class declared (`X-Data-Class`, `metadata`); model name parsed.
+3. Video preprocessing, then audio transcription; requirements derived.
+4. Decision step, policy routing, class entry-tier check (`403`).
+5. Route: intent tier, tier walk with capability and class checks before each router.
+6. Candidates: pick, pool, sibling. Cache lookup; shadow comparison on a miss.
+7. Per candidate: cooldown skip, KV slot, transforms, resilience, payment, upstream call.
+8. Cache store, trace, inverse transforms, decision path, audit event.
+
+Stage by stage, with statuses, config and the streaming and sync differences:
+[docs/architecture.md](docs/architecture.md).
+
 ### Caller identity
 
 The server is unauthenticated unless the config has an `auth:` section (see `config.example.yaml`). With `auth.keys_file` set, every route except `GET /health` needs `Authorization: Bearer <key>`; a missing or unknown key is a `401`. The keys file maps the SHA-256 of each key to a caller, so no key is ever stored in clear:
