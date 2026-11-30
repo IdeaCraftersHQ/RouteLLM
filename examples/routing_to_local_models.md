@@ -1,70 +1,97 @@
 # Routing to Local Models with RouteLLM and Ollama
 
-A common use-case is routing between GPT-4 as the strong model and a local model as the weak model. This allows you to only use GPT-4 for queries that require it, saving costs while maintaining response quality.
+Common setup: GPT-4o as the strong model, a local model as the weak one. GPT-4o
+only answers the queries that need it; the rest stay on the machine.
 
-Let's route between GPT-4 and a local Llama 3 8B as an example. Make sure Ollama is [installed](https://github.com/ollama/ollama?tab=readme-ov-file#ollama) beforehand.
+Example: GPT-4o and a local Llama 3 8B. Needs Ollama
+[installed](https://github.com/ollama/ollama?tab=readme-ov-file#ollama).
 
 1. Run Llama 3 8B locally using Ollama:
 ```
 ollama run llama3
 ```
-Now, the Ollama server will be running at `http://localhost:11434/v1`.
+The Ollama server now listens on `http://localhost:11434`.
 
-Next, you have 2 options depending on your use case: either replace the OpenAI client in your Python code, or launch an OpenAI-compatible server.
+Then either route in-process with the Python SDK (Option A), or launch the
+OpenAI-compatible server that any OpenAI client can use (Option B).
 
-## Option A: Replace existing OpenAI client
+## Option A: Python SDK
 
-2. Create a RouteLLM controller with the `mf` router, specifying the local Llama 3 8B as the weak model:
+2. Create a controller with the `mf` router and the local model as the weak
+   side. `mf` embeds every prompt through the endpoint named `embedding`, so
+   the controller needs one:
 ```python
+import os
+
+from routellm.controller import Controller
+from routellm.endpoints import EndpointRegistry
+
 os.environ["OPENAI_API_KEY"] = "sk-XXXXXX"
 
+endpoints = EndpointRegistry.from_config(
+    {
+        "endpoints": {
+            "embedding": {
+                "model": "openai/text-embedding-3-small",
+                "api_key_env": "OPENAI_API_KEY",
+            }
+        }
+    }
+)
+
 client = Controller(
-  routers=["mf"],
-  strong_model="gpt-4-1106-preview",
-  weak_model="ollama_chat/llama3",
+    routers=["mf"],
+    strong_model="gpt-4o",
+    weak_model="ollama_chat/llama3",
+    endpoints=endpoints,
 )
 ```
 
-3. Update the `model` field in when generating completions:
+To keep prompts on the machine, point `embedding` at a local embedding server
+(`mf` expects 1536-wide vectors); see
+[How a router embeds a prompt](../README.md#how-a-router-embeds-a-prompt).
+
+3. Call `completion` (or `await client.acompletion(...)`), router and threshold
+   in the `model` field:
 ```python
-response = client.chat.completions.create(
-  model="router-mf-0.11593",
-  messages=[
-    {"role": "user", "content": "Hello!"}
-  ]
+response = client.completion(
+    model="router-mf-0.11593",
+    messages=[{"role": "user", "content": "Hello!"}],
 )
+print(response.choices[0].message.content)
 ```
-In the [Quickstart](../README.md#quickstart) section, we calibrated the threshold to be `0.11593` for `mf` so that we get approximately 50% of queries routed to GPT-4, which we set in the `model` field here.
+`0.11593`: the `mf` threshold that sends about 50% of Chatbot Arena queries to
+the strong model ([Threshold Calibration](../README.md#threshold-calibration)).
 
-And that's it! Now, our requests will be routed between GPT-4 for more difficult queries and our local Llama-3 8B model for simpler queries.
+Harder queries now go to GPT-4o, simpler ones to the local Llama 3 8B.
 
 ## Option B: Launch an OpenAI-compatible Server
 
-2. Launch a server with the `mf` router:
+2. Follow the [Quickstart](../README.md#quickstart) with `ollama_chat/llama3`
+   as the `local` endpoint's `model`, and start the server with `mf`:
 ```
-> export OPENAI_API_KEY=sk-...
-> python -m routellm.openai_server --routers mf --weak-model ollama_chat/llama3 --config.example.yaml
-INFO:     Application startup complete.
-INFO:     Uvicorn running on http://0.0.0.0:6060 (Press CTRL+C to quit)
+export OPENAI_API_KEY=sk-...
+python -m routellm.openai_server --config quickstart.yaml --routers mf \
+  --default-threshold 0.11593
 ```
-The server is now listening on `http://0.0.0.0:6060`. We use the `--weak-model` flag to use point to the Llama 3 model that is running locally on our machine.
+The server listens on `http://127.0.0.1:6060`.
 
 3. Point your OpenAI client to the RouteLLM server:
 ```python
 import openai
 
 client = openai.OpenAI(
-  base_url="https://localhost:6060/v1",
+  base_url="http://127.0.0.1:6060/v1",
   api_key="no_api_key"
 )
 ...
 response = client.chat.completions.create(
-  model="router-mf-0.11593",
+  model="default",
   messages=[
     {"role": "user", "content": "Hello!"}
   ]
 )
 ```
-In the [Quickstart](../README.md#quickstart) section, we calibrated the threshold to be `0.11593` for `mf` so that we get approximately 50% of queries routed to GPT-4, which we set in the `model` field here.
+`default`: the Quickstart config's tier, `cloud` strong, the local model weak.
 
-And that's it! Now, our requests will be routed between GPT-4 for more difficult queries and our local Llama-3 8B model for simpler queries.
+Harder queries now go to GPT-4o, simpler ones to the local Llama 3 8B.
