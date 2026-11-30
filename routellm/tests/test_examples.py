@@ -1,4 +1,4 @@
-"""Tests for the shipped example configs under `examples/`.
+"""Tests for the shipped examples and the samples in the docs.
 
 `examples/multitier.yaml` is the one config in the repo whose tier
 sides are almost all selectors, so it is the only place where a typo in
@@ -9,9 +9,19 @@ state that each of its documented entry points reaches an endpoint.
 The models.dev catalog is never fetched: `_fetch_catalog` is patched
 with records for the cloud models the example names, so the result does
 not move when models.dev does.
+
+The README Quickstart is tested from its own Markdown: the config, the
+server commands and the curl call are read out of the README and run
+against local fakes.
 """
 
+import json
+import re
+import shlex
+import subprocess
+import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 import yaml
@@ -19,6 +29,13 @@ import yaml
 from routellm import pairing
 from routellm.endpoints import EndpointRegistry, Selector
 from routellm.pairing import ModelRecord, resolve_registry_pairings
+from routellm.routers.embeddings import (
+    configure_embeddings,
+    require_embeddings,
+    reset_embedding_client,
+)
+from routellm.server_config import build_embedding_endpoint
+from routellm.tests.subproc import SUBPROCESS_TIMEOUT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -435,3 +452,201 @@ def test_every_area_names_existing_tiers(config):
     assert registry.areas
     for tier, area in registry.areas.items():
         assert tier in areas[area]
+
+
+# ---------------------------------------------------------------------------
+# Documented samples: README Quickstart
+# ---------------------------------------------------------------------------
+#
+# The samples are read out of the Markdown itself, so a doc edit that
+# breaks one fails here. Nothing is copied into the tests.
+
+README = REPO_ROOT / "README.md"
+
+SERVER_MODULE = "routellm.openai_server"
+
+
+def _section(path, heading):
+    """Return the body under `heading`, up to the next heading of its level or above.
+
+    Fence-aware: a `#` line inside a code block is not a heading.
+    """
+    level = len(heading.split(" ", 1)[0])
+    lines = path.read_text().splitlines()
+    start = lines.index(heading) + 1
+    body, fenced = [], False
+    for line in lines[start:]:
+        if line.startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(rf"#{{1,{level}}} ", line):
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
+def _blocks(text, lang):
+    """Return every fenced block of `lang` in `text`, in order."""
+    return re.findall(rf"^```{lang}\n(.*?)^```", text, re.S | re.M)
+
+
+def _quickstart():
+    return _section(README, "## Quickstart")
+
+
+def _quickstart_config():
+    (config,) = _blocks(_quickstart(), "yaml")
+    return yaml.safe_load(config)
+
+
+def _shell_lines(text):
+    """Every command in the `bash` blocks, continuation lines joined."""
+    lines = []
+    for block in _blocks(text, "bash"):
+        lines.extend(block.replace("\\\n", " ").splitlines())
+    return [line.strip() for line in lines if line.strip()]
+
+
+def _server_commands():
+    """The documented server commands, as argv lists after the module name."""
+    prefix = ["python", "-m", SERVER_MODULE]
+    return [
+        argv[len(prefix) :]
+        for argv in map(shlex.split, _shell_lines(_quickstart()))
+        if argv[: len(prefix)] == prefix
+    ]
+
+
+def _curl():
+    """Return the URL path and JSON body of the documented curl call."""
+    (line,) = [line for line in _shell_lines(_quickstart()) if line.startswith("curl ")]
+    argv = shlex.split(line)
+    url = next(arg for arg in argv if arg.startswith("http"))
+    return urlparse(url).path, json.loads(argv[argv.index("-d") + 1])
+
+
+def test_quickstart_config_holds_what_the_mf_router_needs():
+    """An `embedding` endpoint, a cloud and a local endpoint, a `default` tier."""
+    config = _quickstart_config()
+    registry = EndpointRegistry.from_config(config)
+    registry.revalidate()
+
+    default = registry.get_tier("default")
+    assert {"cloud", "local"} == {
+        tag for side in (default.strong, default.weak) for tag in registry.get(side).tags
+    }
+
+    # The check the controller runs before building `mf`.
+    configure_embeddings(registry, build_embedding_endpoint(config))
+    try:
+        assert require_embeddings(["router 'mf'"]) == "embedding"
+    finally:
+        reset_embedding_client()
+
+
+_PARSE_SCRIPT = """
+import json, sys
+sys.argv = ["{module}"]
+import {module} as server
+print(json.dumps([vars(server.parser.parse_args(a)) for a in json.loads(sys.stdin.read())]))
+"""
+
+
+def _child_env(tmp_path, **extra):
+    """A minimal environment for a child interpreter: no real config, no keys."""
+    return {
+        "PYTHONPATH": ".",
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+        "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+        **extra,
+    }
+
+
+@pytest.mark.slow
+def test_quickstart_server_commands_parse(tmp_path):
+    """Every documented server command is accepted by the server's own parser.
+
+    Parsed in a child: the root conftest stubs the router registry, so
+    in process `--routers` would accept `random` alone.
+    """
+    commands = _server_commands()
+    result = subprocess.run(
+        [sys.executable, "-c", _PARSE_SCRIPT.format(module=SERVER_MODULE)],
+        input=json.dumps(commands),
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        env=_child_env(tmp_path),
+        timeout=SUBPROCESS_TIMEOUT,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    parsed = json.loads(result.stdout.strip().splitlines()[-1])
+
+    assert all(args["config"] == "quickstart.yaml" for args in parsed)
+    assert {"random", "mf"} == {router for args in parsed for router in args["routers"]}
+
+
+_QUICKSTART_SCRIPT = """
+import json, sys
+from routellm.tests.fake_ollama import FakeOllama
+from routellm.tests.fake_upstream import FakeUpstream
+
+config, argv, path, body, config_path = json.loads(sys.argv[1])
+fakes = {{"cloud": FakeUpstream("cloud"), "local": FakeOllama("local")}}
+for name, fake in fakes.items():
+    config["endpoints"][name]["api_base"] = fake.base
+open(config_path, "w").write(json.dumps(config))
+
+sys.argv = ["{module}", *argv]
+import {module} as server
+from fastapi.testclient import TestClient
+
+with TestClient(server.app) as client:
+    r = client.post(path, json=body)
+chat = ("/api/chat", "/chat/completions")
+hit = sorted(n for n, f in fakes.items() if any(h[0].rstrip("/").endswith(chat) for h in f.hits))
+print(json.dumps({{"status": r.status_code, "body": r.json(), "hit": hit}}))
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("threshold", "side"), [("0", "cloud"), ("1", "local")])
+def test_quickstart_reaches_a_routed_answer(tmp_path, threshold, side):
+    """The no-ML command, the config and the curl, against local fakes.
+
+    The config's endpoints are pointed at loopback fakes; the command
+    and the request body are the documented ones. An added
+    `--default-threshold` pins `random` to one side, so both endpoints
+    are proven to answer.
+    """
+    config = _quickstart_config()
+    (argv,) = [a for a in _server_commands() if "random" in a]
+    config_path = tmp_path / "quickstart.yaml"
+    argv = [str(config_path) if arg.endswith(".yaml") else arg for arg in argv]
+    argv += ["--default-threshold", threshold]
+    path, body = _curl()
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _QUICKSTART_SCRIPT.format(module=SERVER_MODULE),
+            json.dumps([config, argv, path, body, str(config_path)]),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        env=_child_env(tmp_path, OPENAI_API_KEY="sk-fake"),
+        timeout=SUBPROCESS_TIMEOUT,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    out = json.loads(result.stdout.strip().splitlines()[-1])
+
+    assert out["status"] == 200, out["body"]
+    (step,) = out["body"]["routellm"]["path"]
+    assert step["tier"] == "default"
+    assert step["router"] == "random"
+    assert step["picked"] == side
+    assert out["hit"] == [side]
+    assert out["body"]["choices"][0]["message"]["content"] == f"hello from {side}"

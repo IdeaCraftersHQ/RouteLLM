@@ -103,16 +103,12 @@ client = Controller(
 
 ## Installation
 
-**From PyPI**
-```
-pip install "routellm[serve]"
-```
+Install from a clone of this repository. The `routellm` package on PyPI
+is the upstream project, without this fork's server, config or tiers.
 
-**From source**
+From the clone's root:
 
 ```
-git clone https://github.com/lm-sys/RouteLLM.git
-cd RouteLLM
 pip install -e ".[serve]"
 ```
 
@@ -131,7 +127,7 @@ rather than several GB). A router that runs a model fails at start-up with an
 error naming the missing extra; install it with:
 
 ```
-pip install "routellm[serve,ml]"
+pip install -e ".[serve,ml]"
 ```
 
 If you installed the previous default (which bundled torch), add `ml` to keep
@@ -158,7 +154,7 @@ catalog. That needs the `pairing` extra, whose client is not on PyPI
 and requires Python 3.11 or newer:
 
 ```
-pip install "routellm[pairing]"
+pip install -e ".[pairing]"
 ```
 
 To work against a checkout of the client instead:
@@ -175,65 +171,116 @@ python -m routellm.pairing --config config.yaml
 
 ## Quickstart
 
-Let's walkthrough replacing an existing OpenAI client to route queries between LLMs instead of using only a single model.
+Route between one cloud model and one local model through the
+OpenAI-compatible server. Needs an OpenAI API key and
+[Ollama](https://github.com/ollama/ollama) running on its default port.
 
-1. First, let's replace our OpenAI client by initializing the RouteLLM controller with the `mf` router. By default, RouteLLM will use the best-performing config:
-```python
-import os
-from routellm.controller import Controller
+1. Install from a clone of this repository ([Installation](#installation)):
 
-os.environ["OPENAI_API_KEY"] = "sk-XXXXXX"
-# Replace with your model provider, we use Anyscale's Mixtral here.
-os.environ["ANYSCALE_API_KEY"] = "esecret_XXXXXX"
-
-client = Controller(
-  routers=["mf"],
-  strong_model="gpt-4-1106-preview",
-  weak_model="anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1",
-)
+```bash
+pip install -e ".[serve]"
+ollama pull qwen3:8b
 ```
-Above, we pick `gpt-4-1106-preview` as the strong model and `anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1` as the weak model, setting the API keys accordingly. You can route between different model pairs or providers by updating the model names as described in [Model Support](#model-support).
 
-Want to route to local models? Check out [Routing to Local Models](examples/routing_to_local_models.md).
+2. Save as `quickstart.yaml` (a cut-down `config.example.yaml`):
 
-You can also use our intent-based routing middleware to route queries to specialized models based on detected intents (see [Intent-Based Routing](#intent-based-routing) below).
+```yaml
+endpoints:
+  cloud:
+    model: gpt-4o
+    api_key_env: OPENAI_API_KEY
+    tags: [cloud]
+  local:
+    model: ollama_chat/qwen3:8b
+    api_base: http://127.0.0.1:11434
+    tags: [local]
+  # Read only by routers that embed prompts (`mf`, `sw_ranking`).
+  embedding:
+    model: openai/text-embedding-3-small
+    api_key_env: OPENAI_API_KEY
+    tags: [cloud]
 
-2. Each routing request has a *cost threshold* that controls the tradeoff between cost and quality. We should calibrate this based on the types of queries we receive to maximize routing performance. As an example, let's calibrate our threshold for 50% GPT-4 calls using data from Chatbot Arena.
+tiers:
+  default:
+    strong: cloud
+    weak: local
 ```
-> python -m routellm.calibrate_threshold --routers mf --strong-model-pct 0.5 --config config.example.yaml
-For 50.0% strong model calls for mf, threshold = 0.11593
-```
-This means that we want to use `0.11593` as our threshold so that approximately 50% of all queries (those that require GPT-4 the most) will be routed to it (see [Threshold Calibration](#threshold-calibration) for details).
 
-3. Now, let's update the `model` field when we generate completions to specify the router and threshold to use:
-```python
-response = client.chat.completions.create(
-  # This tells RouteLLM to use the MF router with a cost threshold of 0.11593
-  model="router-mf-0.11593",
-  messages=[
-    {"role": "user", "content": "Hello!"}
-  ]
-)
-```
-That's it! Now, requests with be routed between the strong and weak model depending on what is required, **saving costs while maintaining a high quality of responses**.
+- `api_key_env` names the variable holding the key; keys never go in the file.
+- `default` names no router and no threshold: they come from `--routers` and
+  `--default-threshold`, or from a `router-<router>-<threshold>` model name.
 
-Depending on your use case, you might want to consider using a different model pair, modifying the configuration, or calibrating the thresholds based on the types of queries you receive to improve performance.
+3. Start the server with the `random` router (no torch, no embeddings):
+
+```bash
+export OPENAI_API_KEY=sk-...
+python -m routellm.openai_server --config quickstart.yaml --routers random
+```
+
+Listens on `http://127.0.0.1:6060`. `random` scores each prompt at random,
+so about half the requests go to `cloud` at the default threshold 0.5.
+
+4. Send a request to the `default` tier:
+
+```bash
+curl -s http://127.0.0.1:6060/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"model": "default", "messages": [{"role": "user", "content": "Hello!"}]}'
+```
+
+The answer is a chat completion plus a `routellm.path` key, one entry per tier
+level walked; `picked` is the endpoint that answered:
+
+```json
+{
+  "choices": [{"index": 0, "message": {"role": "assistant", "content": "..."}}],
+  "routellm": {
+    "path": [
+      {"tier": "default", "router": "random", "router_from": "default", "threshold": 0.5,
+       "threshold_from": "default", "win_rate": 0.73, "picked": "cloud"}
+    ]
+  }
+}
+```
+
+5. Route with the `mf` router (matrix factorisation trained on Chatbot Arena
+   preferences):
+
+```bash
+pip install -e ".[serve,ml]"
+python -m routellm.openai_server --config quickstart.yaml --routers mf --default-threshold 0.11593
+```
+
+- First start downloads the `mf` checkpoint from Hugging Face.
+- `mf` embeds every prompt through the `embedding` endpoint and refuses to start
+  without one. Here that is OpenAI; to keep prompts on the host, point it at a
+  local embedding server instead (`mf` expects 1536-wide vectors). See
+  [How a router embeds a prompt](#how-a-router-embeds-a-prompt).
+- `0.11593` sends about half of Chatbot Arena's prompts to `cloud`; calibrate
+  on your own traffic with
+  [Threshold Calibration](#threshold-calibration).
+
+Next: [Tiers](#tiers) for deeper trees, [Model names](#model-names) for every
+way a request can address them, [Python SDK](examples/python_sdk.md) to route
+in-process without the server,
+[Routing to Local Models](examples/routing_to_local_models.md).
 
 ### Server & Demo
 
-Instead of using the Python SDK, you can also launch an OpenAI-compatible server that will work with any existing OpenAI client, using similar steps:
+Any OpenAI client works against the server: set its base URL to
+`http://127.0.0.1:6060/v1` and its model to a tier name (`default`) or a
+`router-<router>-<threshold>` name.
+
+A Gradio chat that shows which model answered each message ships in
+`examples/`. Gradio is not a dependency of this package; install it first,
+then run from the clone's root while the server is up:
+
 ```
-> export OPENAI_API_KEY=sk-XXXXXX
-> export ANYSCALE_API_KEY=esecret_XXXXXX
-> python -m routellm.openai_server --routers mf --strong-model gpt-4-1106-preview --weak-model anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1
-INFO:     Application startup complete.
-INFO:     Uvicorn running on http://127.0.0.1:6060 (Press CTRL+C to quit)
+pip install gradio
+python -m examples.router_chat --router random --threshold 0.5
 ```
 
-Once the server is launched, you can start a local router chatbot to see how different messages are routed.
-```
-python -m examples.router_chat --router mf --threshold 0.11593
-```
+`--router` must be a router the server was started with. The chat sends
+`router-random-0.5`, which addresses the `default` tier.
 
 <p align="center">
   <img src="assets/chat-interface.png" width="50%" />
@@ -241,19 +288,19 @@ python -m examples.router_chat --router mf --threshold 0.11593
 
 ### Model Support
 
-In the above examples, GPT-4 and Mixtral 8x7B are used as the model pair, but you can modify this using the `strong-model` and `weak-model` arguments.
-
-We leverage [LiteLLM](https://github.com/BerriAI/litellm) to support chat completions from a wide-range of open-source and closed models. In general, you need a setup an API key and point to the provider with the appropriate model name. Alternatively, you can also use **any OpenAI-compatible endpoint** by prefixing the model name with `openai/` and setting the `--base-url` and `--api-key` flags.
+An endpoint's `model` is any [LiteLLM](https://github.com/BerriAI/litellm) model
+name, so most hosted and open models work. For any OpenAI-compatible server,
+prefix the model with `openai/` and set the endpoint's `api_base` (and
+`api_key_env` if it needs a key); `local_glm` in `config.example.yaml` is one.
 
 The `mf` and `sw_ranking` routers and the semantic cache embed prompts through a registry endpoint (see [How a router embeds a prompt](#how-a-router-embeds-a-prompt)); there is no default embedding provider.
 
-Instructions for setting up your API keys for popular providers:
+Provider keys and model names:
 - Local models with Ollama: see [this guide](examples/routing_to_local_models.md)
 - [Anthropic](https://litellm.vercel.app/docs/providers/anthropic#api-keys)
 - [Gemini - Google AI Studio](https://litellm.vercel.app/docs/providers/gemini#sample-usage)
 - [Amazon Bedrock](https://litellm.vercel.app/docs/providers/bedrock#required-environment-variables)
 - [Together AI](https://litellm.vercel.app/docs/providers/togetherai#api-keys)
-- [Anyscale Endpoints](https://litellm.vercel.app/docs/providers/anyscale#api-key)
 
 For other model providers, find instructions [here](https://litellm.vercel.app/docs/providers) or raise an issue.
 
