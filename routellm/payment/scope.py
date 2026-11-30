@@ -187,6 +187,11 @@ def scoped_payment_transport(scope: PaymentScope, client, transport=None, limits
     """
     from x402.http.clients.httpx import PaymentError, x402AsyncTransport
 
+    from routellm.payment.types import PaymentRefused
+
+    class _Refused(PaymentError, PaymentRefused):
+        """A refusal of ours, still the SDK's `PaymentError` to its callers."""
+
     def _signing_client():
         """Return the object `set_spend_controls` lives on.
 
@@ -298,7 +303,7 @@ def scoped_payment_transport(scope: PaymentScope, client, transport=None, limits
                 # has settled yet, so no smaller figure is knowable.
                 refused = budget.debit(cap)
                 if refused is not None:
-                    raise PaymentError(refused)
+                    raise _Refused(refused, reason="budget")
                 debited = True
 
             try:
@@ -314,7 +319,7 @@ def scoped_payment_transport(scope: PaymentScope, client, transport=None, limits
                     raise
                 from routellm.payment.limits import refusal_message
 
-                raise PaymentError(refusal_message(cap, source, exc)) from exc
+                raise _Refused(refusal_message(cap, source, exc), reason="cap") from exc
             except BaseException:
                 if debited:
                     budget.refund(cap)

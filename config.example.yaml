@@ -79,6 +79,13 @@ resilience:
   retry_on_codes: [429, 500, 502, 503, 504]
   initial_backoff_ms: 500
   backoff_factor: 2.0
+  # Each backoff is scaled by a uniform factor in [1 - jitter, 1 + jitter],
+  # so retries from many requests do not land together; 0 disables it.
+  retry_jitter: 0.2
+  # Failures are classed (docs/resilience.md). Credential (401/403), quota
+  # (402, insufficient-quota), model-access (404) and refused payments are
+  # never retried in place nor counted by the breaker, whatever
+  # retry_on_codes says: the walk moves straight to the next candidate.
   cb_enabled: true
   cb_fail_max: 5
   cb_fail_rate: 0.5

@@ -17,6 +17,8 @@ which is either a string or a callable taking the parsed body:
 - `stream_error_first` / `stream_error_after`: HTTP 200 stream whose
   first / second event is an in-stream rate-limit error event
   (`finish_reason: error` with an `error` object).
+- `http_<code>`: that HTTP status before any body, the body being
+  `error_body` when set.
 
 `reply` replaces the default answer text of `ok`.
 `delay` holds every answer back, before the first byte.
@@ -48,6 +50,7 @@ class FakeUpstream:
         self.reset_ms = None  # `X-RateLimit-Reset` (epoch ms) on a 429_daily
         self.reply = None  # answer text (or callable(body) -> text) in place of the default
         self.headers = {}  # extra response headers on a 200
+        self.error_body = None  # JSON body of an `http_<code>` answer
         self.hits = []  # (path, headers, body)
         fake = self
 
@@ -97,9 +100,12 @@ class FakeUpstream:
                     self.wfile.write(data)
                     return
 
-                if mode == "500":
+                if mode == "500" or mode.startswith("http_"):
+                    status = 500 if mode == "500" else int(mode[5:])
                     data = b'{"error":{"message":"boom"}}'
-                    self.send_response(500)
+                    if fake.error_body is not None:
+                        data = json.dumps(fake.error_body).encode()
+                    self.send_response(status)
                     self.send_header("content-type", "application/json")
                     self.send_header("content-length", str(len(data)))
                     self.end_headers()

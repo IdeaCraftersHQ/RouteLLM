@@ -48,11 +48,12 @@ from routellm.cost import response_usage, served_cost, stream_usage
 from routellm.decision import DecisionRefused, set_decision
 from routellm.egress_gate import EgressGates
 from routellm.endpoints import EndpointRegistry, Selector
+from routellm.failures import failure_fields, payment_refusal
 from routellm.hints import TYPESAFE_INSTALL_HINT
 from routellm.kv_slots import Extensions
 from routellm.leaf_params import drop_kwargs, log_dropped
 from routellm.payment.gateway import PaymentGateway
-from routellm.payment.types import PaymentChallenge
+from routellm.payment.types import PaymentChallenge, PaymentRefused
 from routellm.policy import Policy, PolicyDenied
 from routellm.policy_routing import PolicyRouter, RequestAttributes
 from routellm.quality import QualityManager
@@ -1976,7 +1977,7 @@ class Controller:
                 if self.payment_budget:
                     refused = self.payment_budget.debit(cap)
                     if refused is not None:
-                        raise RuntimeError(refused) from e
+                        raise PaymentRefused(refused, reason="budget") from e
 
                 challenge = PaymentChallenge(
                     scheme=stated.get("scheme") or self.payment_gateway.name,
@@ -2016,6 +2017,10 @@ class Controller:
                     "payment. Re-raising unpaid.",
                     endpoint,
                 )
+                raise PaymentRefused(
+                    f"payment refused: {endpoint!r} may not charge the wallet: {e!s}",
+                    reason="scope",
+                ) from e
             raise
 
     def completion(
@@ -2296,6 +2301,8 @@ class Controller:
             except Exception as e:
                 import logging
 
+                # A refusal under litellm arrives as a connection error.
+                e = payment_refusal(e) or e
                 logging.getLogger(__name__).warning(
                     f"Model {model_name} failed, trying fallback if available. Error: {e!s}"
                 )
@@ -2304,6 +2311,7 @@ class Controller:
                         "endpoint": model_name,
                         "outcome": "failed",
                         "error": type(e).__name__,
+                        **failure_fields(e),
                     }
                 )
                 last_err = e
@@ -2718,6 +2726,8 @@ class Controller:
             except Exception as e:
                 import logging
 
+                # A refusal under litellm arrives as a connection error.
+                e = payment_refusal(e) or e
                 logging.getLogger(__name__).warning(
                     f"Model {model_name} failed, trying fallback if available. Error: {e!s}"
                 )
@@ -2726,6 +2736,7 @@ class Controller:
                         "endpoint": model_name,
                         "outcome": "failed",
                         "error": type(e).__name__,
+                        **failure_fields(e),
                     }
                 )
                 last_err = e

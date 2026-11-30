@@ -8,7 +8,7 @@ import time
 from typing import ClassVar
 
 from .gateway import PaymentGateway
-from .types import PaymentChallenge, PaymentReceipt
+from .types import PaymentChallenge, PaymentReceipt, PaymentRefused
 
 
 class X402Adapter(PaymentGateway):
@@ -222,7 +222,7 @@ class X402Adapter(PaymentGateway):
         ------
         ValueError
             If the challenge carries no x402 data to parse.
-        PaymentError
+        PaymentRefused
             If the amount exceeds the cap the challenge carries. The
             message names which limit refused it.
         """
@@ -255,7 +255,7 @@ class X402Adapter(PaymentGateway):
                 raise
             from routellm.payment.limits import refusal_message
 
-            raise type(exc)(refusal_message(cap, source, exc)) from exc
+            raise PaymentRefused(refusal_message(cap, source, exc), reason="cap") from exc
 
         if not payment_headers:
             raise ValueError("the x402 client produced no payment header")

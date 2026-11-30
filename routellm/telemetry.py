@@ -404,6 +404,7 @@ def _clean(attrs: dict[str, Any]) -> dict[str, Any]:
 def _fail(span, exc: BaseException) -> None:
     from opentelemetry.trace import StatusCode
 
+    from routellm.failures import classify
     from routellm.resilience import _status_of
 
     # A per-attempt timeout reaches the attempt as a cancellation.
@@ -415,6 +416,7 @@ def _fail(span, exc: BaseException) -> None:
         _clean(
             {
                 "routellm.attempt.outcome": outcome,
+                "routellm.attempt.failure_class": classify(exc).value,
                 "error.type": type(exc).__name__,
                 "http.response.status_code": _status_of(exc),
             }

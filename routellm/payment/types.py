@@ -7,6 +7,25 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+class PaymentRefused(RuntimeError):
+    """A payment this process declined to make.
+
+    Raised before anything is signed, so retrying the same endpoint
+    would be refused the same way.
+
+    Attributes
+    ----------
+    reason : str
+        Which rule refused: `"cap"` (the per-payment limit), `"budget"`
+        (the cumulative budget) or `"scope"` (the endpoint may not
+        charge the wallet).
+    """
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 @dataclass
 class PaymentChallenge:
     """Challenge requesting payment for API access.

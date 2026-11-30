@@ -69,6 +69,8 @@ CONFIG_KEYS = frozenset({"enabled", "sink", "path", "hmac_key_env", "hmac_key_fi
 
 #: Longest error-type name kept on a walk entry.
 _MAX_NAME = 128
+#: Walk-entry fields an event keeps: names and fixed enums, never error text.
+_WALK_KEYS = ("endpoint", "outcome", "error", "failure_class", "refusal")
 
 
 class AuditError(Exception):
@@ -198,9 +200,7 @@ def _walk_view(walk: Any) -> list[dict[str, Any]] | None:
     out = []
     for step in walk:
         if isinstance(step, Mapping):
-            out.append(
-                {k: str(step[k])[:_MAX_NAME] for k in ("endpoint", "outcome", "error") if k in step}
-            )
+            out.append({k: str(step[k])[:_MAX_NAME] for k in _WALK_KEYS if k in step})
     return out
 
 

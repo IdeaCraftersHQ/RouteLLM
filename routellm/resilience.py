@@ -8,13 +8,16 @@ import asyncio
 import email.utils
 import json
 import logging
+import random
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from routellm.failures import NOT_RETRIED, attempt_deadline, classify
 
 logger = logging.getLogger(__name__)
 
@@ -172,12 +175,19 @@ class ResilienceConfig(BaseModel):
     false. The retried request may already be running upstream, so a
     paid endpoint can bill the abandoned attempt as well as the retry;
     set it false where that matters.
+
+    A credential, quota, model-access or payment-refused failure is
+    never retried in place nor counted by the breaker, whatever
+    `retry_on_codes` lists: the walk moves to the next candidate.
+    `retry_jitter` scales each backoff by a uniform factor in
+    [1 - jitter, 1 + jitter]; 0 keeps the exact exponential delay.
     """
 
     max_retries: int = 3
     retry_on_codes: list[int] = [429, 500, 502, 503, 504]
     backoff_factor: float = 2.0
     initial_backoff_ms: int = 500
+    retry_jitter: float = Field(default=0.2, ge=0.0, le=1.0)
     timeout_ms: int = 30000
     retry_on_timeout: bool = True
 
@@ -366,6 +376,24 @@ class Resilience:
         self.cooldowns: dict[str, float] = {}
         #: Wall clock, replaceable so tests can move time.
         self.clock: Callable[[], float] = time.time
+        #: `uniform(low, high)` for backoff jitter, replaceable so tests are exact.
+        self.uniform: Callable[[float, float], float] = random.uniform
+
+    def _backoff(self, attempt: int) -> float:
+        """Seconds to wait before retry number `attempt`, jittered."""
+        wait = (self.config.initial_backoff_ms / 1000) * (
+            self.config.backoff_factor ** (attempt - 1)
+        )
+        jitter = self.config.retry_jitter
+        return wait * self.uniform(1 - jitter, 1 + jitter) if jitter else wait
+
+    def _gives_up(self, model_name: str, error: Exception) -> bool:
+        """Whether `error` ends the attempts on `model_name` uncounted by the breaker."""
+        failure = classify(error)
+        if failure in NOT_RETRIED:
+            logger.info("Not retrying %s: %s failure", model_name, failure.value)
+            return True
+        return False
 
     def cooling(self, name: str) -> float | None:
         """Return when `name` is next tried, or None when it is not cooling."""
@@ -458,9 +486,7 @@ class Resilience:
                 raise Exception(f"Circuit breaker OPEN for {model_name}")
 
             if attempt > 0:
-                wait = (self.config.initial_backoff_ms / 1000) * (
-                    self.config.backoff_factor ** (attempt - 1)
-                )
+                wait = self._backoff(attempt)
                 logger.info(
                     f"Retrying {model_name} "
                     f"(attempt {attempt}/{self.config.max_retries}) in {wait:.2f}s..."
@@ -468,7 +494,12 @@ class Resilience:
                 await asyncio.sleep(wait)
 
             try:
-                res = await asyncio.wait_for(fn(*args, **kwargs), timeout=timeout_s)
+                async with asyncio.timeout(timeout_s) as deadline:
+                    token = attempt_deadline.set(deadline)
+                    try:
+                        res = await fn(*args, **kwargs)
+                    finally:
+                        attempt_deadline.reset(token)
                 if self.config.cb_enabled and not defer_success:
                     cb.record_success()
                 return res
@@ -481,7 +512,7 @@ class Resilience:
                     raise
             except Exception as e:
                 logger.error(f"Error calling {model_name}: {e!s}")
-                if self.note_rate_limit(model_name, e):
+                if self.note_rate_limit(model_name, e) or self._gives_up(model_name, e):
                     raise
                 if self.config.cb_enabled:
                     cb.record_failure(e)
@@ -506,9 +537,7 @@ class Resilience:
                 raise Exception(f"Circuit breaker OPEN for {model_name}")
 
             if attempt > 0:
-                wait = (self.config.initial_backoff_ms / 1000) * (
-                    self.config.backoff_factor ** (attempt - 1)
-                )
+                wait = self._backoff(attempt)
                 logger.info(
                     f"Retrying {model_name} "
                     f"(attempt {attempt}/{self.config.max_retries}) in {wait:.2f}s..."
@@ -525,7 +554,7 @@ class Resilience:
                 return res
             except Exception as e:
                 logger.error(f"Error calling {model_name}: {e!s}")
-                if self.note_rate_limit(model_name, e):
+                if self.note_rate_limit(model_name, e) or self._gives_up(model_name, e):
                     raise
                 if self.config.cb_enabled:
                     cb.record_failure(e)

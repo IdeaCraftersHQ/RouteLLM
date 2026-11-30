@@ -4,6 +4,6 @@ Provides HTTP 402 Payment Required protocol and blockchain payment handling.
 """
 
 from .gateway import PaymentGateway
-from .types import PaymentChallenge, PaymentReceipt
+from .types import PaymentChallenge, PaymentReceipt, PaymentRefused
 
-__all__ = ["PaymentChallenge", "PaymentGateway", "PaymentReceipt"]
+__all__ = ["PaymentChallenge", "PaymentGateway", "PaymentReceipt", "PaymentRefused"]

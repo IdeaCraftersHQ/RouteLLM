@@ -471,3 +471,55 @@ emit({{
     served = {"tier": "default", "endpoint": "a", "outcome": "served", "status_class": "2xx"}
     assert value(text, "routellm_requests_total", **served) == 1
     assert value(text, "routellm_input_tokens_total", endpoint="a") == 3
+
+
+def _failed_attempt(memory, call, **resilience):
+    import asyncio
+
+    from routellm import telemetry
+    from routellm.resilience import Resilience, ResilienceConfig
+
+    traced = telemetry.attempt(
+        call, host=None, endpoint="a", model="openai/m", streaming=False, messages=[], reqs=None
+    )
+    config = ResilienceConfig(max_retries=0, cb_enabled=False, **resilience)
+
+    async def go():
+        await Resilience(config).wrap_acompletion("a", traced)
+
+    with pytest.raises((Exception, asyncio.CancelledError)):
+        asyncio.run(go())
+    (span,) = memory()
+    return span.attributes
+
+
+def test_a_failed_attempt_carries_its_failure_class(memory):
+    class Denied(Exception):
+        status_code = 401
+
+    async def call():
+        raise Denied("no")
+
+    attrs = _failed_attempt(memory, call)
+    assert attrs["routellm.attempt.failure_class"] == "credential"
+
+
+def test_an_attempt_past_its_deadline_is_a_timeout_not_a_cancellation(memory):
+    import asyncio
+
+    async def call():
+        await asyncio.sleep(5)
+
+    attrs = _failed_attempt(memory, call, timeout_ms=20)
+    assert attrs["routellm.attempt.failure_class"] == "timeout"
+
+
+def test_an_attempt_the_caller_abandons_is_cancelled(memory):
+    import asyncio
+
+    async def call():
+        asyncio.current_task().cancel()
+        await asyncio.sleep(5)
+
+    attrs = _failed_attempt(memory, call)
+    assert attrs["routellm.attempt.failure_class"] == "cancelled"
