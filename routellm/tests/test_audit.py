@@ -232,6 +232,8 @@ def test_event_carries_the_decision_fields_and_nothing_else():
         "cache",
         "tokens_in",
         "tokens_out",
+        "cache_read_tokens",
+        "cache_write_tokens",
         "cost_usd",
         "baseline_cost_usd",
         "latency_ms",

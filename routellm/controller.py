@@ -56,6 +56,7 @@ from routellm.payment.gateway import PaymentGateway
 from routellm.payment.types import PaymentChallenge, PaymentRefused
 from routellm.policy import Policy, PolicyDenied
 from routellm.policy_routing import PolicyRouter, RequestAttributes
+from routellm.prompt_cache import auto_inject
 from routellm.quality import QualityManager
 from routellm.resilience import EndpointsCooling, Resilience, ResilienceConfig
 from routellm.routers.embeddings import configure_embeddings, require_embeddings
@@ -2235,6 +2236,7 @@ class Controller:
             # Rewrite the messages for this candidate. A transform that
             # raises ends the request here: no call, no fallback.
             call_src, applied = forward_call(self, kwargs, model_name, reqs, request_id)
+            call_src = auto_inject(self, call_src, model_name, model, curr_api_base, reqs)
             rec_prompt = (
                 requirements_module._prompt_text(call_src["messages"]) if applied.active else prompt
             )
@@ -2597,6 +2599,7 @@ class Controller:
             # Rewrite the messages for this candidate. A transform that
             # raises ends the request here: no call, no fallback.
             call_src, applied = forward_call(self, kwargs, model_name, reqs, request_id)
+            call_src = auto_inject(self, call_src, model_name, model, curr_api_base, reqs)
             rec_prompt = (
                 requirements_module._prompt_text(call_src["messages"]) if applied.active else prompt
             )

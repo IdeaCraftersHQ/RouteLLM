@@ -230,6 +230,14 @@ class Price(BaseModel):
     output: _PerMillion
 
 
+class PromptCache(BaseModel):
+    """An endpoint's provider prompt-cache options (see `routellm.prompt_cache`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    auto_inject: StrictBool = False
+
+
 class Endpoint(BaseModel):
     """A named, individually addressable model endpoint.
 
@@ -315,6 +323,11 @@ class Endpoint(BaseModel):
         `pay: true`: a cap on an endpoint that can never spend is at
         best dead config, and at worst a belief that writing it is
         what authorises paying.
+    prompt_cache : PromptCache
+        `auto_inject: true` adds one provider cache marker to a call
+        that carries none, when the provider takes markers and the
+        request is not redacted. Default off. See
+        `routellm.prompt_cache`.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -339,6 +352,7 @@ class Endpoint(BaseModel):
     kind: str | None = None
     extensions: list[str] | None = None
     kv_slots: StrictInt | None = None
+    prompt_cache: PromptCache = Field(default_factory=PromptCache)
 
     @model_validator(mode="before")
     @classmethod

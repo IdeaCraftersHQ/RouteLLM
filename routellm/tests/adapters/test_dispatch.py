@@ -84,7 +84,7 @@ class Pipeline:
         if self.result is not None:
             return self.result
         if request.stream:
-            frame = framing(self.source, "rid", lambda *a: self.done.append(a), [{"e": "a"}])
+            frame = framing(self.source, "rid", lambda *a, **_: self.done.append(a), [{"e": "a"}])
             return StreamingResponse(
                 frame.content, media_type=frame.media_type, headers=frame.headers
             )

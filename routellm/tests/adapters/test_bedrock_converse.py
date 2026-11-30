@@ -311,7 +311,10 @@ def test_assistant_text_blocks_and_reasoning_history():
             ]
         }
     )
-    assert request.messages[1] == {"role": "assistant", "content": "one"}
+    assert request.messages[1] == {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "one", "cache_control": {"type": "ephemeral"}}],
+    }
 
 
 @pytest.mark.parametrize(
@@ -528,7 +531,10 @@ def test_what_the_upstream_receives(harness):
         0.9,
         ["Z"],
     )
-    assert sent["messages"][0] == {"role": "system", "content": "sys"}
+    assert sent["messages"][0] == {
+        "role": "system",
+        "content": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}],
+    }
 
 
 def test_non_stream_body_shape(harness):

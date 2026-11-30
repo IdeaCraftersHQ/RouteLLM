@@ -87,6 +87,17 @@ class TestLitellmContract:
         assert params(T.translate_anthropic_thinking_to_reasoning_effort) == {"thinking"}
         assert "usage" in params(T.translate_openai_usage_to_anthropic_usage_delta)
 
+    def test_translator_keeps_cache_control_by_model_name_alone(self):
+        # The adapter keeps markers by overriding this hook; the neutral name
+        # alone would lose them.
+        from litellm.llms.anthropic.pass_through.adapters.transformation import (
+            LiteLLMAnthropicMessagesAdapter as T,
+        )
+
+        assert inspect.ismethod(T.target_consumes_cache_control)
+        assert T.target_consumes_cache_control("claude-x") is True
+        assert T.target_consumes_cache_control("routellm") is False
+
     def test_translator_carries_top_k(self):
         from litellm.llms.anthropic.pass_through.adapters.transformation import (
             LiteLLMAnthropicMessagesAdapter as T,
@@ -231,7 +242,9 @@ class TestDecode:
         assert request.stream is True
         assert request.messages[0] == {
             "role": "system",
-            "content": [{"type": "text", "text": "Be terse."}],
+            "content": [
+                {"type": "text", "text": "Be terse.", "cache_control": {"type": "ephemeral"}}
+            ],
         }
         assert request.tools[0]["function"]["name"] == "f"
         assert call.state["model"] == "default"
@@ -294,7 +307,7 @@ class TestDecode:
         ]
         assert tool == {"role": "tool", "tool_call_id": "toolu_1", "content": "done"}
 
-    def test_cache_control_is_ignored_wherever_it_appears(self):
+    def test_cache_control_is_kept_wherever_it_appears(self):
         cc = {"type": "ephemeral"}
         request, _ = decode(
             base(
@@ -308,7 +321,10 @@ class TestDecode:
                 tools=[{"name": "f", "input_schema": {"type": "object"}, "cache_control": cc}],
             )
         )
-        assert "cache_control" not in json.dumps([request.messages, request.tools])
+        system, user = request.messages
+        assert system["content"] == [{"type": "text", "text": "s", "cache_control": cc}]
+        assert user["content"] == [{"type": "text", "text": "q", "cache_control": cc}]
+        assert request.tools[0]["cache_control"] == cc
 
     def test_long_tool_names_are_shortened_and_remembered(self):
         long = "t" * 80
@@ -1029,7 +1045,9 @@ class TestWire:
         assert sent["stop"] == ["END"]
         assert sent["max_tokens"] == 64 and sent["temperature"] == 0.25
         assert sent["top_k"] == 7
-        assert "cache_control" not in json.dumps(sent["messages"])
+        assert sent["messages"][-1]["content"] == [
+            {"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}
+        ]
 
     def test_mid_conversation_system_message_reaches_the_upstream_in_place(self, harness):
         body = base(

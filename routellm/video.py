@@ -324,7 +324,10 @@ def _log_warnings(result: dict[str, Any]) -> None:
 
 
 def _replace(messages: list, replacements: dict[tuple[int, int], list[dict[str, Any]]]) -> list:
-    """Return `messages` with each video part swapped for its parts, in place."""
+    """Return `messages` with each video part swapped for its parts, in place.
+
+    A prompt-cache marker on the video part moves to the last of its parts.
+    """
     out = []
     for mi, message in enumerate(messages):
         if not any(key[0] == mi for key in replacements):
@@ -332,7 +335,13 @@ def _replace(messages: list, replacements: dict[tuple[int, int], list[dict[str, 
             continue
         content: list[Any] = []
         for pi, part in enumerate(message["content"]):
-            content.extend(replacements.get((mi, pi), [part]))
+            parts = replacements.get((mi, pi))
+            if parts is None:
+                content.append(part)
+                continue
+            if parts and "cache_control" in part:
+                parts = [*parts[:-1], {**parts[-1], "cache_control": part["cache_control"]}]
+            content.extend(parts)
         out.append({**message, "content": content})
     return out
 

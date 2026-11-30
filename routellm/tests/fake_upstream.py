@@ -21,6 +21,11 @@ which is either a string or a callable taking the parsed body:
   `error_body` when set.
 
 `reply` replaces the default answer text of `ok`.
+`usage` replaces the default usage object of an answer (and of a
+stream's usage chunk).
+`native` (a dict, or a callable taking the parsed body) is sent as the
+whole JSON answer of a non-streamed request, in place of the chat
+completion: a provider's own response shape.
 `delay` holds every answer back, before the first byte.
 `headers` adds response headers to every successful answer.
 
@@ -51,6 +56,8 @@ class FakeUpstream:
         self.reply = None  # answer text (or callable(body) -> text) in place of the default
         self.headers = {}  # extra response headers on a 200
         self.error_body = None  # JSON body of an `http_<code>` answer
+        self.usage = None  # usage object in place of the default
+        self.native = None  # whole non-stream answer (or callable(body) -> answer)
         self.hits = []  # (path, headers, body)
         fake = self
 
@@ -193,7 +200,8 @@ class FakeUpstream:
                         self._event(
                             chunk(
                                 {},
-                                usage={
+                                usage=fake.usage
+                                or {
                                     "prompt_tokens": 3,
                                     "completion_tokens": 3,
                                     "total_tokens": 6,
@@ -229,8 +237,11 @@ class FakeUpstream:
                     "created": int(time.time()),
                     "model": model,
                     "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-                    "usage": {"prompt_tokens": 3, "completion_tokens": 3, "total_tokens": 6},
+                    "usage": fake.usage
+                    or {"prompt_tokens": 3, "completion_tokens": 3, "total_tokens": 6},
                 }
+                if fake.native is not None:
+                    out = fake.native(body) if callable(fake.native) else fake.native
                 data = json.dumps(out).encode()
                 self.send_response(200)
                 self.send_header("content-type", "application/json")

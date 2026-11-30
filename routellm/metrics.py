@@ -115,9 +115,9 @@ def observe_stream_end(done: Callable[..., None]) -> Callable[..., None]:
     if obs is None:
         return done
 
-    def end(outcome, reason, tokens_in, tokens_out) -> None:
+    def end(outcome, reason, tokens_in, tokens_out, **usage) -> None:
         obs.outcome = outcome
-        done(outcome, reason, tokens_in, tokens_out)
+        done(outcome, reason, tokens_in, tokens_out, **usage)
 
     return end
 

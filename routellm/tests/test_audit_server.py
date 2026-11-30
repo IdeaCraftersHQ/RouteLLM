@@ -324,6 +324,42 @@ emit({{"seen": seen, "events": final}})
 
 
 @pytest.mark.slow
+def test_cache_token_counts_reach_the_event_whole_and_streamed(tmp_path):
+    out = _run(
+        tmp_path,
+        f"""
+usage = {{"prompt_tokens": 50, "completion_tokens": 3, "total_tokens": 53,
+         "prompt_tokens_details": {{"cached_tokens": 40}}, "cache_creation_input_tokens": 6}}
+A.usage = B.usage = usage
+h = H("{KEY_A}", **{{"X-Data-Class": "open"}})
+client.post("/v1/chat/completions", json=BODY, headers=h)
+body = {{**BODY, "stream": True, "stream_options": {{"include_usage": True}},
+        "messages": [{{"role": "user", "content": "streamed"}}]}}
+with client.stream("POST", "/v1/chat/completions", json=body, headers=h) as r:
+    list(r.iter_lines())
+A.usage = B.usage = None
+client.post("/v1/chat/completions", json={{**BODY, "messages": [{{"role": "user", "content": "x"}}]}},
+            headers=h)
+emit({{"events": events()}})
+""",
+    )
+    whole, decision, outcome, plain = out["events"]
+    assert (whole["tokens_in"], whole["cache_read_tokens"], whole["cache_write_tokens"]) == (
+        50,
+        40,
+        6,
+    )
+    assert (decision["cache_read_tokens"], decision["cache_write_tokens"]) == (None, None)
+    assert outcome["phase"] == "outcome"
+    assert (outcome["tokens_in"], outcome["cache_read_tokens"], outcome["cache_write_tokens"]) == (
+        50,
+        40,
+        6,
+    )
+    assert (plain["cache_read_tokens"], plain["cache_write_tokens"]) == (None, None)
+
+
+@pytest.mark.slow
 def test_stream_that_fails_midway_records_a_failed_outcome(tmp_path):
     out = _run(
         tmp_path,

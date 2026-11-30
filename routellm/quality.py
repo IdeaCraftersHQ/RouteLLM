@@ -16,6 +16,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from routellm.cost import cache_tokens
+
 logger = logging.getLogger(__name__)
 
 # How long a trace-directory listing is trusted before it is re-stat'd.
@@ -272,7 +274,9 @@ class QualityManager:
             `data_class`), handed to `_may_capture`.
         cost_usd : float, optional
             What the call cost, stored as `routellm.cost_usd`; None when
-            the price or the usage is unknown.
+            the price or the usage is unknown. Beside it,
+            `routellm.cache_read_tokens` / `cache_write_tokens` come from
+            the response's usage, None when the provider reported none.
 
         Notes
         -----
@@ -335,6 +339,7 @@ class QualityManager:
                     "router": deepest.get("router"),
                     "win_rate": deepest.get("win_rate"),
                     "cost_usd": cost_usd,
+                    **cache_tokens(response.get("usage") if isinstance(response, dict) else None),
                 },
                 "metadata": {
                     **(metadata or {}),

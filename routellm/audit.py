@@ -3,7 +3,8 @@
 An event never carries content. It names the caller, the declared and
 effective data class, the policy and entry tier, the endpoint that
 answered (with its reach and jurisdiction), the outcome and the refusal
-reason, cache status, token counts, cost, latency, and a keyed
+reason, cache status, token counts (provider cache reads and writes
+included, null when not reported), cost, latency, and a keyed
 HMAC-SHA256 of the prompt. The prompt, the response, placeholder mappings and every key
 stay out; a digest lets two events be tied to the same prompt by whoever
 holds the HMAC key, and nobody else.
@@ -49,6 +50,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from routellm.config import ConfigError
+from routellm.cost import cache_tokens
 
 __all__ = [
     "AuditError",
@@ -249,6 +251,8 @@ class Auditor:
         res: Any = None,
         tokens_in: int | None = None,
         tokens_out: int | None = None,
+        cache_read_tokens: int | None = None,
+        cache_write_tokens: int | None = None,
         cost_usd: float | None = None,
         baseline_cost_usd: float | None = None,
     ) -> dict[str, Any]:
@@ -317,6 +321,8 @@ class Auditor:
             "cache": record.cache,
             "tokens_in": tokens_in,
             "tokens_out": tokens_out,
+            "cache_read_tokens": cache_read_tokens,
+            "cache_write_tokens": cache_write_tokens,
             "cost_usd": cost_usd,
             "baseline_cost_usd": baseline_cost_usd,
             "latency_ms": int((time.monotonic() - record.started) * 1000),
@@ -336,6 +342,7 @@ class Auditor:
             usage = getattr(fields["res"], "usage", None)
             fields["tokens_in"] = getattr(usage, "prompt_tokens", None)
             fields["tokens_out"] = getattr(usage, "completion_tokens", None)
+            fields.update(cache_tokens(usage))
         try:
             self.sink.emit(self.event(record, outcome, **fields))
         except Exception as exc:

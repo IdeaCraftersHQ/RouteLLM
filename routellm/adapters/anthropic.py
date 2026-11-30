@@ -54,11 +54,16 @@ shape ToolSearch's own description promises, `<functions>` with one
 from `tools`. A reference to a tool not in `tools` is refused; Claude Code
 answers a refusal by sending every tool up front.
 
+Prompt-cache markers: `cache_control` on a system block, a content block
+(`text`, `image`, `document`, `tool_use`, `tool_result`) or a tool is kept
+in the chat request, where litellm's translator puts it for a Claude target
+(on the part, the tool call, the tool message, the tool). The routed
+upstream decides what becomes of it; see docs/prompt-caching.md. Cache
+reads and writes a provider reports come back as `cache_read_input_tokens`
+and `cache_creation_input_tokens`.
+
 Accepted and ignored (no effect on the answer):
 
-- `cache_control` on any block, tool or system part: the routed model is not
-  known when the request is translated, so it is dropped. Cached tokens a
-  provider reports still appear as `cache_read_input_tokens`.
 - `context_management` (any shape; logged at debug): server-side context
   editing is not available through chat completions, and clients keep their
   own compaction, which Claude Code sends this field alongside.
@@ -89,7 +94,7 @@ A `role: system` message after the first turn is sent on as a chat
 with it is litellm's provider code; none of them drops the text:
 
 - OpenAI and compatible servers: kept in place (text parts only;
-  `cache_control` dropped).
+  `cache_control` kept for a compatible server, stripped for OpenAI itself).
 - Ollama (chat): kept in place. Ollama's legacy completion path renders it
   as a `### System:` section of the prompt at the same position.
 - Gemini: every system message, the leading one and later ones, is merged
@@ -168,7 +173,21 @@ logger = logging.getLogger(__name__)
 
 _NEUTRAL_MODEL = "routellm"
 
-_TRANSLATOR = LiteLLMAnthropicMessagesAdapter()
+
+class _Translator(LiteLLMAnthropicMessagesAdapter):
+    """litellm's translator, keeping `cache_control` whatever the model name.
+
+    It keeps a marker only for a target it knows to consume one, judged by
+    model name; the neutral name is none of those. Which upstream consumes
+    or drops the marker is litellm's provider code, after routing.
+    """
+
+    @classmethod
+    def target_consumes_cache_control(cls, model: str) -> bool:
+        return True
+
+
+_TRANSLATOR = _Translator()
 
 _SUPPORTED = frozenset(
     {

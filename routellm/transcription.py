@@ -503,15 +503,25 @@ def _fetched(url: str, content_type: str, body: bytes, config: TranscriberConfig
     return body, "wav"
 
 
+def _transcript_part(text: str, audio: dict) -> dict:
+    part = {"type": "text", "text": text}
+    if "cache_control" in audio:
+        part["cache_control"] = audio["cache_control"]
+    return part
+
+
 def _replace(messages: list, replacements: dict[tuple[int, int], str]) -> list:
-    """Return `messages` with each audio part swapped for a text part."""
+    """Return `messages` with each audio part swapped for a text part.
+
+    A prompt-cache marker on the audio part moves to its text part.
+    """
     out = []
     for mi, message in enumerate(messages):
         if not any(key[0] == mi for key in replacements):
             out.append(message)
             continue
         content = [
-            {"type": "text", "text": replacements[(mi, pi)]} if (mi, pi) in replacements else part
+            _transcript_part(replacements[(mi, pi)], part) if (mi, pi) in replacements else part
             for pi, part in enumerate(message["content"])
         ]
         out.append({**message, "content": content})

@@ -40,6 +40,10 @@ Mapped
     requestMetadata                     `metadata` (`data_class`, `operation`)
     route (`converse-stream`)           `stream`
     additionalModelRequestFields        `top_k` when it is the only key, else only when empty
+    cachePoint (messages, system, tools) `cache_control` on the block before it (text,
+                                        image or document part, tool call, tool
+                                        message, tool); none before it: ignored.
+                                        System text with a point stays separate parts
 
 Answer: `output.message` (text, reasoning, toolUse blocks), `stopReason`
 (stop -> end_turn, length -> max_tokens, tool_calls -> tool_use,
@@ -48,7 +52,6 @@ content_filter -> content_filtered), `usage` (cache reads split out of
 reported: the upstream does not say which stop matched.
 
 Ignored (no effect on the answer)
-    cachePoint blocks (messages, system, tools)
     reasoningContent blocks in assistant history
     toolResult.status (an error result keeps its text)
     performanceConfig
@@ -138,6 +141,7 @@ _ERROR_TYPES = {
 UNVERIFIED_SIGV4_ENV = "ROUTELLM_BEDROCK_ALLOW_UNVERIFIED_SIGV4"
 _SIGV4 = re.compile(r"^AWS4-HMAC-SHA256\s.*?Credential=([^/,\s]+)/", re.IGNORECASE)
 
+_CACHE = "cache_control"
 _REQUEST = {
     "messages",
     "system",
@@ -186,9 +190,15 @@ def _document(value: Any, where: str) -> dict:
     return {"type": "file", "file": {"file_data": url, "filename": value.get("name") or "document"}}
 
 
+def _mark(target: dict | None) -> None:
+    """Put a cache marker on `target`, the block a `cachePoint` follows."""
+    if target is not None:
+        target[_CACHE] = {"type": "ephemeral"}
+
+
 def _compact(parts: list[dict]) -> str | list[dict]:
-    """A lone text part is a plain string; anything else stays a part list."""
-    if len(parts) == 1 and parts[0]["type"] == "text":
+    """A lone unmarked text part is a plain string; anything else stays a part list."""
+    if len(parts) == 1 and parts[0]["type"] == "text" and _CACHE not in parts[0]:
         return parts[0]["text"]
     return parts
 
@@ -217,18 +227,25 @@ def _tool_result(value: Any, where: str) -> dict:
 
 def _user_turn(content: list, at: str) -> list[dict]:
     tools, parts = [], []
+    last = None
     for i, block in enumerate(content):
         where = f"{at}.content[{i}]"
         kind, value = _only(block, where)
         if kind == "text":
-            parts.append({"type": "text", "text": value})
+            last = {"type": "text", "text": value}
+            parts.append(last)
         elif kind == "image":
-            parts.append(_image(value, f"{where}.image"))
+            last = _image(value, f"{where}.image")
+            parts.append(last)
         elif kind == "document":
-            parts.append(_document(value, f"{where}.document"))
+            last = _document(value, f"{where}.document")
+            parts.append(last)
         elif kind == "toolResult":
-            tools.append(_tool_result(value, f"{where}.toolResult"))
-        elif kind != "cachePoint":
+            last = _tool_result(value, f"{where}.toolResult")
+            tools.append(last)
+        elif kind == "cachePoint":
+            _mark(last)
+        else:
             refuse(f"Content block `{kind}` is not supported in a user turn", param=where)
     out = tools
     if parts:
@@ -238,11 +255,15 @@ def _user_turn(content: list, at: str) -> list[dict]:
 
 def _assistant_turn(content: list, at: str) -> dict:
     texts, calls = [], []
+    last = None
     for i, block in enumerate(content):
         where = f"{at}.content[{i}]"
         kind, value = _only(block, where)
         if kind == "text":
-            texts.append({"type": "text", "text": value})
+            last = {"type": "text", "text": value}
+            texts.append(last)
+        elif kind == "cachePoint":
+            _mark(last)
         elif kind == "toolUse":
             if (
                 not isinstance(value, Mapping)
@@ -256,8 +277,9 @@ def _assistant_turn(content: list, at: str) -> dict:
                 "type": "function",
                 "function": {"name": value["name"], "arguments": arguments},
             }
+            last = call
             calls.append(call)
-        elif kind not in ("cachePoint", "reasoningContent"):
+        elif kind != "reasoningContent":
             refuse(f"Content block `{kind}` is not supported in an assistant turn", param=where)
     message: dict[str, Any] = {"role": "assistant", "content": _compact(texts) if texts else None}
     if calls:
@@ -285,14 +307,20 @@ def _messages(raw: Any) -> list[dict]:
 
 
 def _system(raw: Any) -> list[dict]:
-    texts = []
+    parts: list[dict] = []
     for i, block in enumerate(raw or []):
         kind, value = _only(block, f"system[{i}]")
         if kind == "text":
-            texts.append(value)
-        elif kind != "cachePoint":
+            parts.append({"type": "text", "text": value})
+        elif kind == "cachePoint":
+            _mark(parts[-1] if parts else None)
+        else:
             refuse(f"System block `{kind}` is not supported", param=f"system[{i}]")
-    return [{"role": "system", "content": "\n\n".join(texts)}] if texts else []
+    if not parts:
+        return []
+    if any(_CACHE in part for part in parts):
+        return [{"role": "system", "content": parts}]
+    return [{"role": "system", "content": "\n\n".join(part["text"] for part in parts)}]
 
 
 def _tools(config: Any) -> dict:
@@ -302,6 +330,7 @@ def _tools(config: Any) -> dict:
     for i, entry in enumerate(config.get("tools") or []):
         kind, spec = _only(entry, f"toolConfig.tools[{i}]")
         if kind == "cachePoint":
+            _mark(tools[-1] if tools else None)
             continue
         if kind != "toolSpec":
             refuse(

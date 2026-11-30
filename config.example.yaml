@@ -334,6 +334,19 @@ endpoints:
     tags: [local, tools]
     quality: 85
 
+  # Provider prompt caching. A caller's `cache_control` markers are always
+  # forwarded; `auto_inject: true` adds one marker to a call that carries
+  # none: on the last block of the leading system prompt, else on the last
+  # tool definition. Only for providers that cache by marker (anthropic/,
+  # bedrock/, openrouter/, an openai/ model on a non-OpenAI api_base), never
+  # for a request under a `redact` treatment. Default false. Unknown keys
+  # are refused. See docs/prompt-caching.md.
+  #
+  # claude:
+  #   model: anthropic/claude-sonnet-4-5
+  #   api_key_env: ANTHROPIC_API_KEY
+  #   prompt_cache: {auto_inject: true}
+
   # colibri (`coli serve`, an OpenAI-compatible MoE engine). `kind: colibri`
   # forwards its request extensions (`cache_slot`, `x_colibri_ignore_leading_stop`)
   # to this endpoint only; every other endpoint drops them. To forward a

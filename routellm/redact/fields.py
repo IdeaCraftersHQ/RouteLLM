@@ -12,7 +12,8 @@ REDACTED    free text: every string in it goes through the redactor.
             Identifiers in it (function, property, `required` names, a
             tool-call id) cannot be swapped without breaking the
             contract with the model, so one the redactor would change
-            is refused instead.
+            is refused instead. A `cache_control` marker on a tool or a
+            tool call is shape-checked and kept.
 REFUSED     known, and not safely redactable.
 (other)     refused, unless unset (`None`, `[]`, `{}`).
 
@@ -69,7 +70,9 @@ _NAMED = frozenset({"properties", "$defs", "definitions", "patternProperties"})
 #: Schema keywords that hold data: keys and strings are all text.
 _DATA = frozenset({"default", "examples", "example", "const", "enum"})
 _MESSAGE_TEXT = frozenset({"refusal", "reasoning_content"})
-_MESSAGE_PLAIN = frozenset({"role", "content", "cache_control"})
+_CACHE = "cache_control"
+_CACHE_TTLS = frozenset({"5m", "1h"})
+_MESSAGE_PLAIN = frozenset({"role", "content", _CACHE})
 
 
 def _unset(value: Any) -> bool:
@@ -150,9 +153,12 @@ class _Walker:
     def tool(self, tool: Any) -> dict:
         if not isinstance(tool, dict) or tool.get("type") != "function":
             raise _bad("a tool that is not a function")
-        if set(tool) - {"type", "function"}:
+        if set(tool) - {"type", "function", _CACHE}:
             raise _bad("a tool field")
-        return {"type": "function", "function": self.function(tool.get("function"), "a tool")}
+        out = {"type": "function", "function": self.function(tool.get("function"), "a tool")}
+        if _CACHE in tool:
+            out[_CACHE] = _cache_marker(tool[_CACHE])
+        return out
 
     # -- fields -------------------------------------------------------------------------
 
@@ -286,10 +292,25 @@ def redact_messages(messages: list[dict], red: Redact) -> None:
                 raise RedactError(f"message field {key!r} is not known to the redactor")
 
 
+def _cache_marker(value: Any) -> Any:
+    """A prompt-cache marker carries no text: only the known type and TTLs pass."""
+    if (
+        not isinstance(value, dict)
+        or value.get("type") != "ephemeral"
+        or set(value) - {"type", "ttl"}
+        or not isinstance(value.get("ttl", "5m"), str)
+        or value.get("ttl", "5m") not in _CACHE_TTLS
+    ):
+        raise _bad("a cache_control marker")
+    return value
+
+
 def _tool_call(walk: _Walker, call: Any) -> None:
     fn = call.get("function") if isinstance(call, dict) else None
-    if not isinstance(fn, dict) or set(call) - {"id", "type", "function", "index"}:
+    if not isinstance(fn, dict) or set(call) - {"id", "type", "function", "index", _CACHE}:
         raise _bad("a tool call")
+    if _CACHE in call:
+        _cache_marker(call[_CACHE])
     if set(fn) - {"name", "arguments"}:
         raise _bad("a tool call function")
     if "id" in call:

@@ -32,6 +32,7 @@ __all__ = [
     "Ledger",
     "LedgerEntry",
     "baseline_side",
+    "cache_tokens",
     "charge_response",
     "price_tokens",
     "request_cost",
@@ -147,6 +148,39 @@ def usage_tokens(usage: Any) -> tuple[int | None, int | None]:
     return getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None)
 
 
+def _field(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
+
+
+def _count(*values: Any) -> int | None:
+    return next((v for v in values if isinstance(v, int) and not isinstance(v, bool)), None)
+
+
+def cache_tokens(usage: Any) -> dict[str, int | None]:
+    """Return `{cache_read_tokens, cache_write_tokens}` of a usage object or mapping.
+
+    litellm's canonical fields are `prompt_tokens_details.cached_tokens`
+    (reads) and `prompt_tokens_details.cache_write_tokens` (writes); the
+    Anthropic-style top-level `cache_read_input_tokens` /
+    `cache_creation_input_tokens` are the fallback. None when not reported.
+    Both are already inside `prompt_tokens`.
+    """
+    if usage is None:
+        return {"cache_read_tokens": None, "cache_write_tokens": None}
+    details = _field(usage, "prompt_tokens_details")
+    details = {} if details is None else details
+    return {
+        "cache_read_tokens": _count(
+            _field(details, "cached_tokens"), _field(usage, "cache_read_input_tokens")
+        ),
+        "cache_write_tokens": _count(
+            _field(details, "cache_write_tokens"),
+            _field(details, "cache_creation_tokens"),
+            _field(usage, "cache_creation_input_tokens"),
+        ),
+    }
+
+
 def response_usage(res: Any) -> tuple[int | None, int | None]:
     """Return the token counts a whole response reported; a response may carry none."""
     return usage_tokens(getattr(res, "usage", None))
@@ -247,13 +281,14 @@ def stream_charger(
     """Return a stream-end callback that prices the stream, then calls `then`.
 
     The callback takes `(outcome, reason, tokens_in, tokens_out)`, the
-    counts the stream reported; `then` gets the same plus `cost_usd` and
+    counts the stream reported, and passes any further keywords (the
+    cache token counts) on; `then` gets all of it plus `cost_usd` and
     `baseline_cost_usd` as keywords.
     """
 
-    def done(outcome, reason, tokens_in, tokens_out) -> None:
+    def done(outcome, reason, tokens_in, tokens_out, **usage) -> None:
         fields = _charge(host, res, principal, tokens_in, tokens_out, ledger)
         if then is not None:
-            then(outcome, reason, tokens_in, tokens_out, **fields)
+            then(outcome, reason, tokens_in, tokens_out, **usage, **fields)
 
     return done

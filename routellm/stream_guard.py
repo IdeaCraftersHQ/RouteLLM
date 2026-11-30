@@ -11,6 +11,8 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, NamedTuple
 
+from routellm.cost import cache_tokens
+
 __all__ = ["StreamFrame", "StreamGuard"]
 
 
@@ -27,9 +29,9 @@ class StreamGuard:
 
     Usage: call `saw` per chunk, `ok` when the stream ended cleanly,
     `failed` on an exception, and `await finish()` in a `finally`.
-    `done(outcome, reason, tokens_in, tokens_out)`, when given, is called
-    once from `finish`: `served`, or `failed` for an upstream error or a
-    caller that went away.
+    `done(outcome, reason, tokens_in, tokens_out, **cache)`, when given, is
+    called once from `finish`: `served`, or `failed` for an upstream error
+    or a caller that went away; `cache` is `routellm.cost.cache_tokens`.
     """
 
     def __init__(self, response: Any, request_id: str, done: Callable[..., None] | None = None):
@@ -68,4 +70,5 @@ class StreamGuard:
                     self.reason,
                     getattr(self.usage, "prompt_tokens", None),
                     getattr(self.usage, "completion_tokens", None),
+                    **cache_tokens(self.usage),
                 )

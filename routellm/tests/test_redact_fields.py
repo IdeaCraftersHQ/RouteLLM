@@ -194,6 +194,42 @@ def test_an_unknown_field_is_refused(transform, fields):
     refused(transform, **fields)
 
 
+MARK = {"type": "ephemeral"}
+
+
+def test_cache_markers_on_tools_and_tool_calls_pass_unchanged(transform):
+    calls = [
+        {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": "{}"},
+            "cache_control": MARK,
+        }
+    ]
+    msgs = [{"role": "assistant", "content": "", "tool_calls": calls}]
+    hour = {"type": "ephemeral", "ttl": "1h"}
+    out, _ = run(transform, tools=[{**TOOL, "cache_control": hour}], messages=msgs)
+    assert out["tools"][0]["cache_control"] == hour
+    assert out["messages"][0]["tool_calls"][0]["cache_control"] == MARK
+    assert leaked(out) == []
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"type": "ephemeral", "note": "Jean Tremblay"},
+        {"type": "Jean Tremblay"},
+        {"type": "ephemeral", "ttl": "Jean Tremblay"},
+        "ephemeral",
+    ],
+)
+def test_a_cache_marker_that_is_not_one_is_refused(transform, marker):
+    refused(transform, tools=[{**TOOL, "cache_control": marker}])
+    call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    msgs = [{"role": "assistant", "content": "", "tool_calls": [{**call, "cache_control": marker}]}]
+    refused(transform, messages=msgs)
+
+
 def test_an_unset_unknown_field_carries_nothing(transform):
     out, _ = run(transform, frobnicate=None, other=[], more={})
     assert out["frobnicate"] is None

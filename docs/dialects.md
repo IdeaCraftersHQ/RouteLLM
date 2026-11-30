@@ -142,8 +142,9 @@ claude
 - `ANTHROPIC_MODEL` and the three `ANTHROPIC_DEFAULT_*_MODEL` variables decide
   what Claude Code puts in the `model` field. Pin all of them: an unpinned alias
   sends a `claude-...` name, which is not a tier and does not route.
-- Claude Code also sends `anthropic-beta`, `context_management` and `cache_control`;
-  all are accepted and ignored. Hosted tools (`web_search_*`, `bash_*`,
+- Claude Code also sends `anthropic-beta` and `context_management`, accepted and
+  ignored, and `cache_control` markers, forwarded (see
+  [prompt-caching.md](prompt-caching.md)). Hosted tools (`web_search_*`, `bash_*`,
   `computer_*`, ...) are refused: only custom tools are carried.
 - `/status` shows the base URL and credential source in use.
 
@@ -333,7 +334,9 @@ source of truth.
   in a tool result becomes a `<functions>` text block with the tool's name,
   description and schema from `tools`. A reference to a tool not in `tools` is
   refused (Claude Code then sends every tool up front on its own).
-- **Ignored:** `cache_control`, `context_management`, `service_tier`,
+- **Forwarded:** `cache_control` on system, content and tool blocks and on tools
+  (see [prompt-caching.md](prompt-caching.md)).
+- **Ignored:** `context_management`, `service_tier`,
   `thinking.display`, `tool_result.is_error` (text still reaches the model),
   `eager_input_streaming`, `output_config.effort` without adaptive thinking;
   headers `anthropic-version`, `anthropic-beta`.
@@ -459,8 +462,9 @@ source of truth.
   `toolResult`), `toolConfig` (`tools[].toolSpec`, `toolChoice`), `inferenceConfig`
   (`maxTokens`, `temperature`, `topP`, `stopSequences`), `requestMetadata`
   (`data_class`, `operation`), `additionalModelRequestFields` as `top_k` when it is
-  the only key.
-- **Ignored:** `cachePoint` blocks, `reasoningContent` in assistant history,
+  the only key; a `cachePoint` block as `cache_control` on the block before it
+  (see [prompt-caching.md](prompt-caching.md)).
+- **Ignored:** `reasoningContent` in assistant history,
   `toolResult.status`, `performanceConfig`.
 - **Refused (400 `ValidationException`):** `additionalModelRequestFields` with any
   key but `top_k`, `additionalModelResponseFieldPaths`, `guardrailConfig`,
