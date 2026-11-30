@@ -67,6 +67,7 @@ served `/v1/models` are not counted.
 | `routellm_output_tokens_total` | counter | `endpoint` | Completion tokens the upstreams reported |
 | `routellm_cost_usd_total` | counter | `endpoint` | List-price cost of priced requests, USD (a cache hit costs 0) |
 | `routellm_unpriced_requests_total` | counter | `endpoint` | Requests whose cost is unknown (no price, or no usage reported) |
+| `routellm_quota_refusals_total` | counter | `reason` | Requests refused by a principal's quota: `rate`, `budget`, `unavailable` (see [quotas.md](quotas.md)) |
 | `routellm_circuit_breaker_state` | gauge | `endpoint`, `state` | 1 for the breaker's state (`closed`, `open`, `half_open`), 0 for the others |
 | `routellm_endpoint_cooling` | gauge | `endpoint` | 1 while the endpoint is rate-limit cooling |
 | `routellm_cooling_endpoints` | gauge | | Endpoints cooling now |

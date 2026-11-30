@@ -53,6 +53,7 @@ from routellm.middleware.intent_model_selector import (
 )
 from routellm.policy import PolicyDenied, build_policy, check_decision_classes
 from routellm.policy_routing import build_policy_routing, current_attributes
+from routellm.quota import build_quota, compare_usage
 from routellm.request_class import (
     RequestClassRefusal,
     check_policy_principals,
@@ -69,6 +70,7 @@ from routellm.server_config import (
     build_embedding_endpoint,
     build_metrics_config,
     build_quality_manager,
+    build_quota_config,
     build_resilience_config,
     build_session_affinity_config,
     build_telemetry_config,
@@ -611,6 +613,10 @@ async def lifespan(app):
     POLICY = build_policy(file_config, loaded.resolve_path)
     # A loaded policy requires an audit trail: no audit, no startup.
     AUDIT = build_audit(file_config, POLICY, loaded.resolve_path)
+    # None unless a policy principal has `limits`: then no store is opened.
+    app.state.quota = build_quota(
+        build_quota_config(file_config), POLICY, config_origin, loaded.resolve_path
+    )
     telemetry.configure(build_telemetry_config(file_config))
     endpoints = build_registry(file_config, config_origin, loaded.resolve_path)
     intents = build_intents(file_config, endpoints)
@@ -714,6 +720,9 @@ async def lifespan(app):
     if AUDIT is not None:
         AUDIT.sink.close()
     AUDIT = None
+    if app.state.quota is not None:
+        app.state.quota.close()
+        app.state.quota = None
 
 
 #: Routes and exception handlers every app built by `create_app` carries.
@@ -1034,6 +1043,33 @@ def _class_refusal(exc: RequestClassRefusal) -> JSONResponse:
     return JSONResponse(ErrorResponse(message=str(exc)).model_dump(), status_code=exc.status)
 
 
+def _admit(http_request: Request, trail: "Trail | None", request_id: str):
+    """None when the caller's quota admits the request; else the settled refusal."""
+    quota = http_request.app.state.quota
+    if quota is None:
+        return None
+    refusal = quota.admit(getattr(http_request.state.principal, "principal", None))
+    if refusal is None:
+        return None
+    metrics = http_request.app.state.metrics
+    if metrics is not None:
+        metrics.quota_refusals.labels(reason=refusal.reason.removeprefix("quota:")).inc()
+    limited = refusal.status == 429
+    response = JSONResponse(
+        {
+            "object": "error",
+            "message": f"{refusal.message} (request id {request_id})",
+            "type": "rate_limit_error" if limited else "server_error",
+            "code": refusal.reason.replace(":", "_"),
+            "request_id": request_id,
+        },
+        status_code=refusal.status,
+        headers={"Retry-After": str(refusal.retry_after)} if refusal.retry_after else None,
+    )
+    outcome = "refused" if limited else "failed"
+    return settle(trail, response, outcome, refusal.status, refusal.reason)
+
+
 def refuse_loops(http_request: Request) -> None:
     """Refuse a request that has already been through a router.
 
@@ -1121,6 +1157,8 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
         return settle(trail, _class_refusal(e), "refused", e.status, "class_refused")
     if trail is not None:
         trail.declared(declared)
+    if (refused := _admit(http_request, trail, request_id)) is not None:
+        return refused
 
     language = http_request.headers.get(TRANSCRIBE_LANGUAGE_HEADER)
 
@@ -1194,6 +1232,8 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
         trail.record.queue_wait_ms = wait
     principal = getattr(getattr(http_request.state, "principal", None), "principal", None)
     ledger = http_request.app.state.ledger
+    if http_request.app.state.quota is not None:
+        ledger = http_request.app.state.quota.charging(ledger)
 
     if request.stream:
         done = observe_stream_end(
@@ -1288,6 +1328,8 @@ async def create_comparison(request: CompareRequest, http_request: Request):
         trail.record.targets = (
             [request.models] if isinstance(request.models, str) else list(request.models)
         )
+    if (refused := _admit(http_request, trail, request_id)) is not None:
+        return refused
 
     forwarded = request.model_dump(exclude_unset=True, exclude_none=True)
     for handled in ("model", "models", "tier", "measure_ttft", "metadata", *EXTENSION_PARAMS):
@@ -1326,6 +1368,9 @@ async def create_comparison(request: CompareRequest, http_request: Request):
         )
         response = JSONResponse({"object": "error", **_error_body(request_id)}, status_code=502)
         return settle(trail, response, "failed", 502, "provider_error")
+    if http_request.app.state.quota is not None:
+        principal = getattr(http_request.state.principal, "principal", None)
+        http_request.app.state.quota.charge(principal, *compare_usage(body))
     return settle(trail, JSONResponse(content=body), "served", 200)
 
 
@@ -1585,6 +1630,7 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     app = fastapi.FastAPI(lifespan=lifespan)
     app.state.settings = settings
     app.state.metrics = None
+    app.state.quota = None
     app.add_middleware(RequestMetrics, state=app.state)
     for exc, handler in EXCEPTION_HANDLERS.items():
         app.add_exception_handler(exc, handler)

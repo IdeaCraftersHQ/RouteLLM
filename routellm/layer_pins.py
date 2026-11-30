@@ -49,6 +49,7 @@ PINNED_KEYS: tuple[str, ...] = (
     "auth",
     "decision",
     "audit",
+    "quota",
     "transcriber",
     "video",
 )

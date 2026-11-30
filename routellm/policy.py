@@ -24,6 +24,12 @@ classes:
     treatment: vault           # every request refused, no model call
 principals:
   analyst: {classes: [public, secret], projects: [research]}
+  batch:
+    classes: [public]
+    limits:                    # optional; needs `quota.path` in the server config
+      budget_usd: 50           # refused once a period's recorded cost reaches it
+      budget_period: month     # month | day, calendar periods in UTC
+      requests_per_minute: 60
 ```
 
 Nothing here reads a request or an endpoint. `Policy` is the loaded,
@@ -36,7 +42,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    ValidationError,
+    model_validator,
+)
 
 from routellm.governance import CLOUD_TAG, REACH_TAGS
 
@@ -46,6 +59,7 @@ __all__ = [
     "PolicyDenied",
     "PolicyError",
     "PolicyRefusal",
+    "PrincipalLimits",
     "PrincipalPolicy",
     "build_policy",
     "check_decision_classes",
@@ -151,15 +165,30 @@ class ClassPolicy(_Strict):
         return self.treatment == "vault"
 
 
+class PrincipalLimits(_Strict):
+    """One principal's quota (`routellm.quota`); each key optional, at least one set."""
+
+    budget_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    budget_period: Literal["month", "day"] = "month"
+    requests_per_minute: StrictInt | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _some(self) -> "PrincipalLimits":
+        if self.budget_usd is None and self.requests_per_minute is None:
+            raise ValueError("limits: set budget_usd, requests_per_minute or both")
+        return self
+
+
 class PrincipalPolicy(_Strict):
     """The classes one principal may send, and the routing policies it may select.
 
     `projects` names `policy_routing` policies a request header may ask
-    for; empty means the default policy only.
+    for; empty means the default policy only. `limits` is its quota.
     """
 
     classes: list[str] = Field(default_factory=list)
     projects: list[str] = Field(default_factory=list)
+    limits: PrincipalLimits | None = None
 
 
 class Policy(_Strict):
@@ -228,6 +257,11 @@ class Policy(_Strict):
         """The routing policies `principal` may select; none for an unknown or absent one."""
         spec = self.principals.get(principal) if principal is not None else None
         return list(spec.projects) if spec is not None else []
+
+    def principal_limits(self, principal: str | None) -> PrincipalLimits | None:
+        """The quota of `principal`; none for an unknown or absent one."""
+        spec = self.principals.get(principal) if principal is not None else None
+        return spec.limits if spec is not None else None
 
     def principal_allows(self, principal: str | None, name: str) -> bool:
         """Whether `principal` may send class `name`; unknown principals may send none."""

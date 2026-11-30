@@ -314,6 +314,12 @@ class Metrics:
             buckets=QUEUE_WAIT_BUCKETS,
             registry=reg,
         )
+        self.quota_refusals = Counter(
+            "routellm_quota_refusals",
+            "Requests refused by a principal's quota, by reason.",
+            ["reason"],
+            registry=reg,
+        )
         reg.register(StateCollector(controller, self.labels, ledger))
 
     def record(self, obs: Observation, seconds: float) -> None:

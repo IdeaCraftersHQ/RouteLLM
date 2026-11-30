@@ -245,6 +245,12 @@ audio_tokens_per_second: 32
 #       treatment: vault           # every request refused, no model call
 #   principals:
 #     analyst: {classes: [public, internal]}
+#     batch:
+#       classes: [public]
+#       limits:                    # optional per-principal quota; needs `quota.path`
+#         budget_usd: 50           # refused (429) once the period's cost reaches it
+#         budget_period: month     # month | day, calendar periods in UTC
+#         requests_per_minute: 60
 #
 # `tiers:` is the class's allowed entry tiers. A request addressing another
 # tier is a 403 naming class and tier. At startup every leaf reachable from
@@ -460,6 +466,16 @@ endpoints:
 #   sink: file
 #   path: /var/log/routellm/audit.jsonl
 #   hmac_key_env: ROUTELLM_AUDIT_KEY      # or hmac_key_file: /etc/routellm/audit.key
+
+# Quota store (pinned to the system layer under a system `policy:`). Where
+# the counters behind the policy's `principals.<name>.limits` are kept:
+# requests, tokens and cost per principal and period, and the current
+# minute's request count. SQLite, 0600 file in a 0700 dir, shared safely by
+# several workers; a restart keeps the counts. Required once any principal
+# has `limits` (startup fails without it); unused, and never opened, when
+# none does. A relative path resolves against this file. See docs/quotas.md.
+# quota:
+#   path: /var/lib/routellm/quota.db
 
 # Policy routing (optional; needs `policy:`). Request attributes, read from
 # headers, pick a routing policy; its rules pick the tier. A request

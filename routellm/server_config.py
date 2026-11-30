@@ -3,8 +3,9 @@
 Top-level sections configure what the server builds around the
 router: `cache:` (the response cache), `resilience:` (retries,
 timeouts, circuit breaker), `embeddings:` (which registry endpoint
-embeds prompts), `transforms:` (request transforms) and `metrics:`
-(the Prometheus endpoint). All are optional. An absent `cache:` means
+embeds prompts), `transforms:` (request transforms), `metrics:`
+(the Prometheus endpoint) and `quota:` (where per-principal quota
+counters are kept). All are optional. An absent `cache:` means
 no cache at all; an absent `resilience:` keeps the `ResilienceConfig`
 defaults.
 
@@ -23,6 +24,7 @@ from routellm.comparison import ComparisonConfig
 from routellm.config import ConfigError
 from routellm.metrics import MetricsConfig
 from routellm.quality import FineTuneConfig, QualityManager
+from routellm.quota import QuotaConfig
 from routellm.resilience import ResilienceConfig
 from routellm.session_affinity import SessionAffinityConfig
 from routellm.telemetry import TelemetryConfig
@@ -40,6 +42,7 @@ SERVER_SECTIONS = (
     "session_affinity",
     "metrics",
     "telemetry",
+    "quota",
 )
 
 
@@ -154,6 +157,11 @@ def build_session_affinity_config(file_config: dict | None) -> SessionAffinityCo
 def build_metrics_config(file_config: dict | None) -> MetricsConfig:
     """Return the metrics settings; disabled unless the config enables it."""
     return _validate(MetricsConfig, "metrics", _section(file_config, "metrics"))
+
+
+def build_quota_config(file_config: dict | None) -> QuotaConfig:
+    """Return the quota store settings; no path unless the config sets one."""
+    return _validate(QuotaConfig, "quota", _section(file_config, "quota"))
 
 
 def build_telemetry_config(file_config: dict | None) -> TelemetryConfig:
