@@ -1029,7 +1029,11 @@ class Controller:
         if scored is None:
             return instance.route(prompt, threshold, pair), None
 
-        return scored(prompt, threshold, pair)
+        # A model-backed router may score with numpy (`numpy.float32`),
+        # which json refuses; the path goes into the response body, the
+        # trace and the metrics, so the score is a builtin float from here.
+        picked, win_rate = scored(prompt, threshold, pair)
+        return picked, None if win_rate is None else float(win_rate)
 
     def _transcriber_for(
         self, kwargs: dict[str, Any], tier: str | None, declared_class: str | None = None
