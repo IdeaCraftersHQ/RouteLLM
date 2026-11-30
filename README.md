@@ -1,22 +1,18 @@
 # RouteLLM
 
-The probabilistic quality router. A framework for serving and evaluating LLM routers.
+A routing server for LLM traffic. It sits in front of your model endpoints, local and hosted, and
+decides per request which one answers: a trained router scores the prompt, tiers and capability
+checks narrow the candidates, and a policy file says where the request may travel. The caller
+declares a data class (`X-Data-Class` header or `metadata.data_class`); the policy maps each class
+to a treatment, a reach, a jurisdiction and the tiers it may enter, and denies anything it does not
+list. Around that: egress gates, reversible PII redaction, a transcriber held to `local` for
+local-only tiers, and an audit log that fails closed under a policy.
 
-[ [Blog](http://lmsys.org/blog/2024-07-01-routellm/) ] [ [Paper](https://arxiv.org/abs/2406.18665) ]
-
-<p align="center">
-  <img src="assets/router.png" width="50%" />
-</p>
-
-Our core features include:
-
-- Drop-in replacement for OpenAI's client (or launch an OpenAI-compatible server) to route simpler queries to cheaper models.
-- Trained routers are provided out of the box, which we have shown to **reduce costs by up to 85%** while maintaining **95% GPT-4 performance** on widely-used benchmarks like MT Bench.
-- Benchmarks also demonstrate that these routers achieve the same performance as commercial offerings while being **>40% cheaper**. 
-- Easily extend the framework to include new routers and compare the performance of routers across multiple benchmarks.
-- **NEW**: Intent-based routing middleware that allows you to route queries to specialized models based on detected intents.
-- **NEW**: Advanced reliability and performance features including auto-retry, circuit breaker, semantic caching, load balancing, and canary testing.
-- **NEW**: Other LLM APIs as clients: Anthropic Messages (Claude Code), OpenAI Responses (Codex) and legacy Completions, Gemini (gemini-cli), Ollama, and AWS Bedrock (boto3, Claude Code Bedrock mode) reach the same routing pipeline unchanged. Setup recipes, field tables and known gaps: [API dialects](docs/dialects.md); writing a new one: [docs/adapters.md](docs/adapters.md).
+This is a fork of [lm-sys/RouteLLM](https://github.com/lm-sys/RouteLLM), the framework behind the
+RouteLLM [paper](https://arxiv.org/abs/2406.18665) and
+[blog post](http://lmsys.org/blog/2024-07-01-routellm/). It keeps upstream's trained routers,
+threshold calibration and evaluation, and builds a governed server around them. Upstream's research
+and benchmark results: [Motivation](#motivation).
 
 ## Advanced Features
 
@@ -248,9 +244,23 @@ For other model providers, find instructions [here](https://litellm.vercel.app/d
 
 Different LLMs vary widely in their costs and capabilities, which leads to a dilemma when deploying them: routing all queries to the most capable model leads to the highest-quality responses but can be very expensive, while routing queries to smaller models can save costs but may result in lower-quality responses. 
 
-*LLM routing* offers a solution to this. We introduce a router that looks at queries and routes simpler queries to smaller, cheaper models, saving costs while maintaining quality. We focus on routing between 2 models: a stronger, more expensive model and a cheaper but weaker model. Each request is also associated with a _cost threshold_ that determines the cost-quality tradeoff of that request - a higher cost threshold leads to lower cost but may lead to lower-quality responses.
+*LLM routing* offers a solution to this. Upstream RouteLLM introduced a router that looks at queries and routes simpler queries to smaller, cheaper models, saving costs while maintaining quality. It focuses on routing between 2 models: a stronger, more expensive model and a cheaper but weaker model. Each request is also associated with a _cost threshold_ that determines the cost-quality tradeoff of that request - a higher cost threshold leads to lower cost but may lead to lower-quality responses.
 
-The research in this repository was conducted in [collaboration with Anyscale](https://www.anyscale.com/blog/building-an-llm-router-for-high-quality-and-cost-effective-responses), and we are grateful for their help and support.
+<p align="center">
+  <img src="assets/router.png" width="50%" />
+</p>
+
+### Upstream RouteLLM results
+
+These are upstream RouteLLM results, from the paper and blog post, for the original trained routers
+on one model pair (`gpt-4-1106-preview` strong, `mixtral-8x7b-instruct-v0.1` weak). They describe
+those routers on that pair; they make no claim about this fork's other features:
+
+- costs reduced by up to 85% while keeping 95% of GPT-4 performance on widely used benchmarks such
+  as MT Bench;
+- the same performance as commercial offerings at more than 40% lower cost.
+
+The research behind upstream RouteLLM was conducted in [collaboration with Anyscale](https://www.anyscale.com/blog/building-an-llm-router-for-high-quality-and-cost-effective-responses), with thanks for their help and support.
 
 ## Server
 
