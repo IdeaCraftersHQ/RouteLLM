@@ -91,6 +91,7 @@ class RoutedStream:
         self._stream = stream
         self._closed = False
         self._on_end = on_end
+        self._also: list[Callable[[list, Exception | None], Any]] = []
         self._ended = False
         self._hidden_params: dict[str, Any] = {}
         # The upstream's response headers, as litellm records them on its
@@ -156,16 +157,21 @@ class RoutedStream:
                 await self.aclose()
                 raise
 
+    def also_on_end(self, hook: Callable[[list, Exception | None], Any]) -> None:
+        """Call `hook(chunks, error)` as well when the stream ends, after `on_end`."""
+        self._also.append(hook)
+
     def _finish(self, error: Exception | None) -> None:
         if self._ended:
             return
         self._ended = True
-        if self._on_end is None:
-            return
-        try:
-            self._on_end(self._chunks, error)
-        except Exception as e:
-            logger.error(f"Stream end hook failed: {e!s}")
+        for hook in (self._on_end, *self._also):
+            if hook is None:
+                continue
+            try:
+                hook(self._chunks, error)
+            except Exception as e:
+                logger.error(f"Stream end hook failed: {e!s}")
 
     async def aclose(self) -> None:
         """Close the upstream stream, once, if it has a way to be closed."""

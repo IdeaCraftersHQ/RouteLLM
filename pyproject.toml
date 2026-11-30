@@ -79,6 +79,17 @@ redact-encrypt = ["cryptography==50.0.2"]
 # released 2026-07-24, prometheus/client_python; rsx analyze PASS; no
 # required dependencies; no advisories on OSV or PyPI).
 metrics = ["prometheus-client==0.26.0"]
+# `telemetry`: OpenTelemetry spans for the request pipeline
+# (`telemetry.enabled`), imported only when enabled. Exact pins, one
+# release train: api, sdk and the OTLP/HTTP exporter 1.45.2 (Apache-2.0,
+# released 2026-10-29, open-telemetry/opentelemetry-python; rsx analyze
+# PASS; no advisories on OSV for these nor for the 1.45.2 / 0.66b2
+# packages they pin). No gRPC exporter is vetted.
+telemetry = [
+	"opentelemetry-api==1.45.2",
+	"opentelemetry-sdk==1.45.2",
+	"opentelemetry-exporter-otlp-proto-http==1.45.2",
+]
 # A direct-URL dependency is rejected by PyPI, so this extra blocks an
 # upload of the package. Replace it with a version pin once hop-top-aim
 # is published.

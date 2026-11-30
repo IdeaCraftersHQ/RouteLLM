@@ -19,7 +19,7 @@ from litellm import acompletion, completion, stream_chunk_builder
 from tqdm import tqdm
 
 from routellm import requirements as requirements_module
-from routellm import transcription, video
+from routellm import telemetry, transcription, video
 from routellm.audit import note as audit_note
 from routellm.auth import Principal, current_principal
 from routellm.caching import Cache, CacheConfig, cache_namespace, context_key, conversation_key
@@ -583,11 +583,13 @@ class Controller:
         if self.decision is None:
             return None
         try:
-            decision = await self.decision.classify(
-                kwargs["messages"],
-                declared_class=declared_class,
-                conversation_id=conversation_id,
-                user=kwargs.get("user"),
+            decision = await telemetry.decide(
+                self.decision.classify(
+                    kwargs["messages"],
+                    declared_class=declared_class,
+                    conversation_id=conversation_id,
+                    user=kwargs.get("user"),
+                )
             )
         except DecisionRefused as refusal:
             raise RoutingError(str(refusal)) from refusal
@@ -1282,7 +1284,9 @@ class Controller:
 
         gate: list[dict[str, str]] = []
         if forced is None:
-            picked, win_rate, *gate = run(level["router"], level["threshold"], prompt, pair)
+            picked, win_rate, *gate = telemetry.call_router(
+                None, run, level["router"], level["threshold"], prompt, pair
+            )
         else:
             picked, win_rate = forced[0], None
 
@@ -1517,6 +1521,7 @@ class Controller:
             final[-1]["fallback_from"] = sibling_reference or sibling
 
         logger.info("routing path: %s -> %s", final, used)
+        telemetry.routed(final, used, res, self)
 
         try:
             res._hidden_params["routellm_path"] = final
@@ -2456,6 +2461,11 @@ class Controller:
             effective_class=self._request_class(declared_class, decision, effective),
             policy=route_record.policy if route_record is not None else None,
         )
+        telemetry.note(
+            request_id=request_id,
+            entry_tier=tier,
+            effective_class=self._request_class(declared_class, decision, effective),
+        )
         reqs = self._check_entry_tier(tier, declared_class, decision, reqs, effective)
         steer = self._steer(session, sticky, reqs, declared_class, decision, effective)
 
@@ -2595,7 +2605,10 @@ class Controller:
                     api_base=curr_api_base,
                     api_key=curr_api_key,
                     extra_headers=outbound_headers(
-                        extra.get("extra_headers"), kwargs.get("extra_headers"), extra_headers
+                        telemetry.inject(),
+                        extra.get("extra_headers"),
+                        kwargs.get("extra_headers"),
+                        extra_headers,
                     ),
                     **kwargs_copy,
                 )
@@ -2632,7 +2645,15 @@ class Controller:
 
                 res = await self.resilience.wrap_acompletion(
                     model_name,
-                    _open,
+                    telemetry.attempt(
+                        _open,
+                        host=self,
+                        endpoint=model_name,
+                        model=model,
+                        streaming=streaming,
+                        messages=call_src["messages"],
+                        reqs=reqs,
+                    ),
                     timeout_ms=self.endpoints.resolve(model_name).timeout_ms,
                     defer_success=streaming,
                 )

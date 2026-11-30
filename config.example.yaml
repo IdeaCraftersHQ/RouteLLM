@@ -129,6 +129,23 @@ metrics:
   enabled: false
   data_class_label: false # add the request's data class to the request series
 
+# OpenTelemetry spans for each chat request: one server span, with
+# children for the decision step, each router call and each upstream
+# attempt, exported over OTLP/HTTP. Off unless enabled; needs
+# `pip install 'routellm[telemetry]'`. Without `endpoint` the standard
+# OTEL_EXPORTER_OTLP_* variables apply. `headers_env` names a variable
+# holding `key=value,...` headers (an auth token, say): never put the
+# value here. No prompt or answer text is recorded unless
+# `capture_content`, and even then only for a class the policy treats as
+# `raw`. See docs/tracing.md.
+telemetry:
+  enabled: false
+  service_name: routellm
+  # endpoint: http://localhost:4318/v1/traces
+  # headers_env: ROUTELLM_OTLP_HEADERS
+  sample_ratio: 1.0       # share of new traces kept; a caller's sampled flag wins
+  capture_content: false
+
 # Advisory context cost of audio, in tokens per second of audio. The
 # token counter cannot count audio, so without this a long clip would add
 # nothing to the context estimate and could not be refused for size. A WAV

@@ -24,6 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from routellm import telemetry
 from routellm.adapters import mount_adapters
 from routellm.audit import Auditor, build_audit
 from routellm.audit_http import Trail, settle
@@ -70,6 +71,7 @@ from routellm.server_config import (
     build_quality_manager,
     build_resilience_config,
     build_session_affinity_config,
+    build_telemetry_config,
     build_transforms,
 )
 from routellm.session_affinity import opted_out
@@ -609,6 +611,7 @@ async def lifespan(app):
     POLICY = build_policy(file_config, loaded.resolve_path)
     # A loaded policy requires an audit trail: no audit, no startup.
     AUDIT = build_audit(file_config, POLICY, loaded.resolve_path)
+    telemetry.configure(build_telemetry_config(file_config))
     endpoints = build_registry(file_config, config_origin, loaded.resolve_path)
     intents = build_intents(file_config, endpoints)
     decision = build_decision(file_config, endpoints)
@@ -704,6 +707,7 @@ async def lifespan(app):
     yield
     CONTROLLER = None
     AUTH = None
+    telemetry.shutdown()
     if AUDIT is not None:
         AUDIT.sink.close()
     AUDIT = None
@@ -1067,6 +1071,7 @@ async def create_chat_completion(request: ChatCompletionRequest, http_request: R
     return await run_chat_completion(request, http_request)
 
 
+@telemetry.traced_request
 async def run_chat_completion(request: ChatCompletionRequest, http_request: Request, framing=None):
     """The pipeline behind `/v1/chat/completions`, callable in process.
 

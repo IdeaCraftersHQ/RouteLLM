@@ -86,6 +86,42 @@ class FineTuneConfig(BaseModel):
         return data
 
 
+def capture_verdict(
+    capture_content: bool, policy: Any, request_ctx: Any = None
+) -> tuple[bool, str | None]:
+    """Return `(may capture, reason text is withheld)` for one request.
+
+    The one rule for storing prompt and response text anywhere: traces
+    here, span attributes in `routellm.telemetry`. Without
+    `capture_content` the answer is `(False, None)`: digests are the
+    default, nothing was withheld. With it and no policy loaded, text is
+    kept. With a policy, text is kept only for a request whose effective
+    class has treatment `raw`; a `redact`, `block` or `vault` class, and
+    a class the policy does not know (or none at all), keep digests.
+
+    Parameters
+    ----------
+    capture_content : bool
+        The section's opt-in.
+    policy : Policy or None
+        The loaded class policy.
+    request_ctx : str, Requirements or RequestClass, optional
+        The effective class name, or an object whose `data_class`
+        is it.
+    """
+    if not capture_content:
+        return False, None
+    if policy is None:
+        return True, None
+    name = request_ctx if isinstance(request_ctx, str) else getattr(request_ctx, "data_class", None)
+    spec = policy.classes.get(name) if name else None
+    if spec is None:
+        return False, "class_unknown"
+    if spec.treatment != "raw":
+        return False, f"class_treatment:{spec.treatment}"
+    return True, None
+
+
 class QualityManager:
     """Handles canary testing and data collection for fine-tuning."""
 
@@ -125,36 +161,8 @@ class QualityManager:
         return self._capture_verdict(request_ctx)[0]
 
     def _capture_verdict(self, request_ctx: Any = None) -> tuple[bool, str | None]:
-        """Return `(may capture, reason text is withheld)`.
-
-        Without `capture_content` the answer is `(False, None)`: digests
-        are the default, nothing was withheld. With it and no policy
-        loaded, text is kept as before. With a policy, text is kept only
-        for a request whose effective class has treatment `raw`; a
-        `redact`, `block` or `vault` class, and a class the policy does
-        not know (or none at all), keep digests.
-
-        Parameters
-        ----------
-        request_ctx : str, Requirements or RequestClass, optional
-            The effective class name, or an object whose `data_class`
-            is it.
-        """
-        if not self.fine_tune_config.capture_content:
-            return False, None
-        if self.policy is None:
-            return True, None
-        name = (
-            request_ctx
-            if isinstance(request_ctx, str)
-            else getattr(request_ctx, "data_class", None)
-        )
-        spec = self.policy.classes.get(name) if name else None
-        if spec is None:
-            return False, "class_unknown"
-        if spec.treatment != "raw":
-            return False, f"class_treatment:{spec.treatment}"
-        return True, None
+        """Return `(may capture, reason text is withheld)`; see `capture_verdict`."""
+        return capture_verdict(self.fine_tune_config.capture_content, self.policy, request_ctx)
 
     def should_canary(self) -> bool:
         """Determine if this request should be sent to canary model.

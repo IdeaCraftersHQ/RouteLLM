@@ -25,6 +25,7 @@ from routellm.metrics import MetricsConfig
 from routellm.quality import FineTuneConfig, QualityManager
 from routellm.resilience import ResilienceConfig
 from routellm.session_affinity import SessionAffinityConfig
+from routellm.telemetry import TelemetryConfig
 from routellm.transform import load_transforms
 
 SERVER_SECTIONS = (
@@ -38,6 +39,7 @@ SERVER_SECTIONS = (
     "redact",
     "session_affinity",
     "metrics",
+    "telemetry",
 )
 
 
@@ -152,6 +154,11 @@ def build_session_affinity_config(file_config: dict | None) -> SessionAffinityCo
 def build_metrics_config(file_config: dict | None) -> MetricsConfig:
     """Return the metrics settings; disabled unless the config enables it."""
     return _validate(MetricsConfig, "metrics", _section(file_config, "metrics"))
+
+
+def build_telemetry_config(file_config: dict | None) -> TelemetryConfig:
+    """Return the tracing settings; off unless the config enables them."""
+    return _validate(TelemetryConfig, "telemetry", _section(file_config, "telemetry"))
 
 
 def build_quality_manager(

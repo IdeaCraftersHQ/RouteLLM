@@ -21,6 +21,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from routellm import telemetry
 from routellm.endpoints import EndpointRegistry
 from routellm.types import ModelPair
 
@@ -318,7 +319,9 @@ def resolve_tier(
 
     gate: list[dict[str, Any]] = []
     if forced is None:
-        picked, win_rate, *gate = run_router(
+        picked, win_rate, *gate = telemetry.call_router(
+            tier_name,
+            run_router,
             level["router"],
             level["threshold"],
             prompt,
