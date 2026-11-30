@@ -5,8 +5,25 @@ decides per request which one answers: a trained router scores the prompt, tiers
 checks narrow the candidates, and a policy file says where the request may travel. The caller
 declares a data class (`X-Data-Class` header or `metadata.data_class`); the policy maps each class
 to a treatment, a reach, a jurisdiction and the tiers it may enter, and denies anything it does not
-list. Around that: egress gates, reversible PII redaction, a transcriber held to `local` for
-local-only tiers, and an audit log that fails closed under a policy.
+list.
+
+What it does that a plain LLM gateway does not:
+
+| Capability | What you get | Details |
+|---|---|---|
+| Trained routers | `mf`, `bert`, `sw_ranking`, `causal_llm` score each prompt; threshold calibrated to a strong-model share; evals; own routers plug in | [Routers](#routers), [Calibration](#threshold-calibration), [Evaluation](#evaluation) |
+| Tiers and fitness | nested strong/weak pairs; a request needing vision, audio or tools skips sides that cannot serve it; a side may pick by tags and model facts | [Tiers](#tiers), [Capabilities](#capabilities), [Selectors](#selectors) |
+| Data governance | class mapped to treatment, reach, jurisdiction, tiers; startup refuses a tier reaching a leaf outside them; governance set only in the system config layer | [Policy file](#policy-file), [Pins](#governance-pinned-to-the-system-layer) |
+| Egress and policy routing | gates keep classes or model ids off tagged endpoints; rules pick the tier by request attributes; optional classifier | [Egress gates](#egress-gates), [Policy routing](#policy-routing), [Decision step](#decision-step) |
+| Audit log | one content-free event per request, prompt as a keyed HMAC-SHA256 digest; under a policy, a sink failure refuses the request | [Audit events](#audit-events) |
+| Reversible redaction | personal data swapped for placeholders before a non-local call and restored locally on the reply, streams included; a redaction failure refuses the request | [docs/redact.md](docs/redact.md) |
+| Resilience | per-endpoint circuit breaker; on a 429 the endpoint cools until the reset the provider stated and the next candidate answers | [Rate-limit cooldown](#rate-limit-cooldown) |
+| Measurement | shadow calls, sampled experiments with budgets, `POST /v1/compare`, offline replay; traces scored offline into a quality sidecar selectors order on | [Comparison routing](#comparison-routing), [Measured quality](#measured-quality) |
+| Audio and video | audio transcribed, then routed as text; video turned into frames and a transcript by a local preprocessor, then routed as vision | [Transcribe-then-route](#transcribe-then-route), [Video](#video-preprocess-then-route) |
+| Pay-per-call upstreams | `pay: true` endpoints pay x402 (HTTP 402) challenges, scoped to those endpoints, under per-payment caps and a total budget | [docs/payments.md](docs/payments.md) |
+| API dialects | Anthropic Messages, OpenAI Responses, Gemini, Ollama, Bedrock and Cohere clients reach the same pipeline | [docs/dialects.md](docs/dialects.md) |
+
+How a request moves through all of it: [docs/architecture.md](docs/architecture.md).
 
 This is a fork of [lm-sys/RouteLLM](https://github.com/lm-sys/RouteLLM), the framework behind the
 RouteLLM [paper](https://arxiv.org/abs/2406.18665) and
