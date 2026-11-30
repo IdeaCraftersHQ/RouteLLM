@@ -44,6 +44,7 @@ from routellm.class_tiers import (
 )
 from routellm.comparison import ComparisonConfig, ComparisonManager
 from routellm.config import ConfigError
+from routellm.cost import response_usage, served_cost, stream_usage
 from routellm.decision import DecisionRefused, set_decision
 from routellm.egress_gate import EgressGates
 from routellm.endpoints import EndpointRegistry, Selector
@@ -2363,6 +2364,9 @@ class Controller:
                 area=area,
                 comparison=comparison,
                 request_ctx=reqs,
+                # The upstream's own report, not the builder's: it counts
+                # tokens itself when a stream reported none.
+                cost_usd=served_cost(self, model_name, stream_usage(chunks)),
             )
             logger.info("routing path at stream end: %s -> %s", path, model_name)
 
@@ -2518,6 +2522,7 @@ class Controller:
             from litellm.utils import ModelResponse
 
             res = ModelResponse(**cached_res)
+            res._hidden_params["routellm_cached"] = True
             audit_note(cache="hit")
             # Record trace for cached response too
             self.quality_manager.record_trace(
@@ -2532,6 +2537,7 @@ class Controller:
                 latency_ms=0,
                 area=area,
                 request_ctx=reqs,
+                cost_usd=served_cost(self, model_to_use, response_usage(res), cached=True),
             )
             return self._attach_path(res, path, model_to_use, sibling, sibling_reference)
 
@@ -2678,6 +2684,7 @@ class Controller:
                     area=area,
                     comparison=primary_mark,
                     request_ctx=reqs,
+                    cost_usd=served_cost(self, model_name, response_usage(res)),
                 )
 
                 if steer is not None:

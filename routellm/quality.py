@@ -210,6 +210,7 @@ class QualityManager:
         comparison: dict[str, Any] | None = None,
         score: float | None = None,
         request_ctx: Any = None,
+        cost_usd: float | None = None,
     ) -> None:
         """Record one routed request as a fit-ingestible trace.
 
@@ -261,6 +262,9 @@ class QualityManager:
         request_ctx : Any, optional
             The request's effective class (a name, or an object with
             `data_class`), handed to `_may_capture`.
+        cost_usd : float, optional
+            What the call cost, stored as `routellm.cost_usd`; None when
+            the price or the usage is unknown.
 
         Notes
         -----
@@ -322,6 +326,7 @@ class QualityManager:
                     "latency_ms": latency_ms,
                     "router": deepest.get("router"),
                     "win_rate": deepest.get("win_rate"),
+                    "cost_usd": cost_usd,
                 },
                 "metadata": {
                     **(metadata or {}),

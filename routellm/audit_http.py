@@ -91,7 +91,7 @@ class Trail:
         is logged and counted by the auditor.
         """
 
-        def done(outcome: str, reason: str | None, tokens_in, tokens_out) -> None:
+        def done(outcome: str, reason: str | None, tokens_in, tokens_out, **cost) -> None:
             self.write(
                 outcome,
                 phase="outcome",
@@ -100,6 +100,7 @@ class Trail:
                 res=res,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
+                **cost,
             )
 
         return done
@@ -115,7 +116,8 @@ def settle(
 ) -> Any:
     """Write the request's event, then return `response` (or a 503 if it must not go).
 
-    `fields` pass to the event: `phase`, `res`, `tokens_in`, `tokens_out`.
+    `fields` pass to the event: `phase`, `res`, `tokens_in`, `tokens_out`,
+    `cost_usd`, `baseline_cost_usd`.
     """
     if trail is None:
         return response

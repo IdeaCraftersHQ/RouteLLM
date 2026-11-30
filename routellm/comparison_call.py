@@ -11,6 +11,7 @@ from typing import Any
 
 from litellm import acompletion, stream_chunk_builder
 
+from routellm.cost import price_tokens
 from routellm.leaf_params import drop_kwargs, log_dropped
 from routellm.transform import TransformError, forward_call
 
@@ -239,23 +240,13 @@ class CallMixin:
         return res, ttft
 
     def _cost(self, name: str, prompt_tokens, completion_tokens) -> float | None:
-        override = None
-        endpoints = getattr(self.host, "endpoints", None)
-        if endpoints is not None and name in endpoints.names():
-            override = endpoints.get(name).price_override
-        if override is not None:
-            cost_in, cost_out = override
-        else:
-            record = (getattr(self.host, "_catalog_records", None) or {}).get(name)
-            if record is None:
-                return None
-            cost_in = getattr(record, "cost_input", None)
-            cost_out = getattr(record, "cost_output", None)
-        if cost_in is None and cost_out is None:
-            return None
-        return (
-            (prompt_tokens or 0) * (cost_in or 0.0) + (completion_tokens or 0) * (cost_out or 0.0)
-        ) / 1e6
+        return price_tokens(
+            name,
+            prompt_tokens,
+            completion_tokens,
+            getattr(self.host, "endpoints", None),
+            getattr(self.host, "_catalog_records", None),
+        )
 
     # ------------------------------------------------------------- judge
 

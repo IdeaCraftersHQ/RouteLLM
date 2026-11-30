@@ -502,7 +502,7 @@ for entry in out._hidden_params["routellm_path"]:
 {'tier': 'premium', 'router': 'random', 'router_from': 'tier', 'threshold': 0.33, 'threshold_from': 'tier', 'picked': 'cloud_strong'}
 ```
 
-Over the HTTP server the same path arrives on a non-streamed response under a top-level `routellm` key, which OpenAI clients ignore. A streamed response carries it in the server logs only, since its chunks must keep the SSE shape the client parses.
+Over the HTTP server the same path arrives on a non-streamed response under a top-level `routellm` key, which OpenAI clients ignore. Beside `path` the key carries `cost_usd`, the reported token usage priced for the endpoint that answered (its own `price` / `free`, else its catalog record; `0` for a cache hit; `null` when the price or the usage is unknown), and `baseline_cost_usd`, the same tokens priced at the strong side of the entry-level decision (`null` when that side is a tier, the pair came from a traffic rule or middleware, or it is unpriced). A streamed response carries the path in the server logs only, since its chunks must keep the SSE shape the client parses; its cost goes to the audit `outcome` event and the trace when it ends, and is `null` unless the upstream reported usage (send `stream_options: {"include_usage": true}`).
 
 The chat endpoint accepts what agent clients send: nested `tools`, `tool_choice` as a string or object, `tool_calls` and `role: "tool"` turns, null or absent `content`, content parts including `image_url`, and `response_format` of type `json_schema`. These are forwarded unchanged. Besides the sampling fields, an explicit allowlist passes through: `top_k` (a whole number from 0; litellm maps it for Anthropic, Gemini, Ollama and Bedrock leaves, and an OpenAI-compatible server on its own `api_base` takes it as a top-level field), `stream_options`, `max_completion_tokens`, `parallel_tool_calls` and `reasoning_effort`, and the upstream hints `cache_slot` and `x_colibri_ignore_leading_stop` (below). Any other field in a body is dropped.
 
@@ -1182,6 +1182,7 @@ The file sink appends one JSON object per line with `O_APPEND`, to a 0600 file i
 | `outcome`, `status`, `reason` | `served`, `refused` or `failed`; the HTTP status; a short code (`unauthorized`, `class_refused`, `policy_denied`, `routing_error`, `invalid_request`, `loop_detected`, `endpoints_cooling`, `provider_error`, `stream_error`, ...) |
 | `cache` | `hit`, `miss` or `bypass` (streams, uncached classes) |
 | `tokens_in`, `tokens_out`, `latency_ms` | usage and time to the event |
+| `cost_usd`, `baseline_cost_usd` | usage priced at the answering endpoint, and at the strong side of the entry-level decision; as in the [`routellm` response key](#tiers); on a stream's `outcome` event only |
 | `prompt_hmac` | keyed digest of the prompt |
 | `routing` | the decision step's class, source and intent; the routing policy record; the fallback walk; compare targets |
 

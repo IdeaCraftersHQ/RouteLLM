@@ -27,9 +27,11 @@ os.environ["ROUTELLM_SYSTEM_CONFIG"] = {config!r}
 sys.argv = ["x", "--routers", "random"]
 
 A, B = FakeUpstream("A"), FakeUpstream("B")
+EP_EXTRA = {ep_extra!r}
 def ep(name, up):
     return {{"model": "openai/model-" + name, "api_base": up.base, "api_key_env": "FAKE_KEY",
-            "tags": ["local", "jur:ca"], "extra": {{"max_retries": 0}}}}
+            "tags": ["local", "jur:ca"], "extra": {{"max_retries": 0}},
+            **EP_EXTRA.get(name, {{}})}}
 cfg = {{
     "endpoints": {{"a": ep("a", A), "b": ep("b", B)}},
     "tiers": {{
@@ -83,6 +85,7 @@ def _run(
     config_extra=None,
     expect_ok=True,
     keys_text=None,
+    ep_extra=None,
 ):
     extra = {}
     if auth:
@@ -129,6 +132,7 @@ keys:
         extra=extra,
         audit_path=str(audit_path),
         canary=CANARY,
+        ep_extra=ep_extra or {},
     )
     indented = "\n".join("    " + line for line in body.strip("\n").splitlines())
     result = subprocess.run(

@@ -37,6 +37,7 @@ from routellm.chat_request import ChatCompletionRequest
 from routellm.comparison import COMPARE_HEADER
 from routellm.config import layer_summary, load_config
 from routellm.controller import HOP_HEADER, Controller, RoutingError
+from routellm.cost import charge_response, stream_charger
 from routellm.decision import build_decision
 from routellm.egress_gate import build_egress_gates
 from routellm.endpoints import Endpoint, EndpointRegistry, Tier
@@ -988,10 +989,11 @@ async def create_chat_completion(request: ChatCompletionRequest, http_request: R
     `router-<tier>`, or a bare `<tier>`. A tiered request walks the
     tier tree, one router call per level.
 
-    A non-streamed response carries the decision path under a top-level
-    `routellm` key, which OpenAI clients ignore. A streamed response
-    carries it in the server logs only, since its chunks follow the SSE
-    shape the client parses.
+    A non-streamed response carries the decision path and the request's
+    cost under a top-level `routellm` key, which OpenAI clients ignore.
+    A streamed response carries the path in the server logs only, since
+    its chunks follow the SSE shape the client parses; its cost goes to
+    the audit trail and the trace when it ends.
     """
     return await run_chat_completion(request, http_request)
 
@@ -1113,11 +1115,13 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
     wait_headers = {} if wait is None else {QUEUE_WAIT_HEADER: str(wait)}
     if trail is not None:
         trail.record.queue_wait_ms = wait
+    principal = getattr(getattr(http_request.state, "principal", None), "principal", None)
 
     if request.stream:
-        frame = (framing or sse_framing)(
-            res, request_id, trail.stream_done(res) if trail is not None else None, path
+        done = stream_charger(
+            CONTROLLER, res, principal, trail.stream_done(res) if trail is not None else None
         )
+        frame = (framing or sse_framing)(res, request_id, done, path)
         stream = StreamingResponse(
             content=frame.content,
             media_type=frame.media_type,
@@ -1130,10 +1134,13 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
             await res.aclose()
         return settled
 
+    cost = charge_response(CONTROLLER, res, principal)
     body = res.model_dump()
     if path is not None:
-        body["routellm"] = {"path": path}
-    return settle(trail, JSONResponse(content=body, headers=wait_headers), "served", 200, res=res)
+        body["routellm"] = {"path": path, **cost}
+    return settle(
+        trail, JSONResponse(content=body, headers=wait_headers), "served", 200, res=res, **cost
+    )
 
 
 def _compare_prompt(request: "ChatCompletionRequest") -> str | None:

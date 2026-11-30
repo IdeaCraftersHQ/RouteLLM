@@ -3,8 +3,8 @@
 An event never carries content. It names the caller, the declared and
 effective data class, the policy and entry tier, the endpoint that
 answered (with its reach and jurisdiction), the outcome and the refusal
-reason, cache status, token counts, latency, and a keyed HMAC-SHA256 of
-the prompt. The prompt, the response, placeholder mappings and every key
+reason, cache status, token counts, cost, latency, and a keyed
+HMAC-SHA256 of the prompt. The prompt, the response, placeholder mappings and every key
 stay out; a digest lets two events be tied to the same prompt by whoever
 holds the HMAC key, and nobody else.
 
@@ -249,6 +249,8 @@ class Auditor:
         res: Any = None,
         tokens_in: int | None = None,
         tokens_out: int | None = None,
+        cost_usd: float | None = None,
+        baseline_cost_usd: float | None = None,
     ) -> dict[str, Any]:
         """The event for `record`: fixed fields, no content."""
         hidden = getattr(res, "_hidden_params", None)
@@ -315,6 +317,8 @@ class Auditor:
             "cache": record.cache,
             "tokens_in": tokens_in,
             "tokens_out": tokens_out,
+            "cost_usd": cost_usd,
+            "baseline_cost_usd": baseline_cost_usd,
             "latency_ms": int((time.monotonic() - record.started) * 1000),
             "prompt_hmac": record.prompt_hmac,
             "routing": routing,

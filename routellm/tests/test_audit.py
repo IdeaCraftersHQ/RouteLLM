@@ -232,12 +232,23 @@ def test_event_carries_the_decision_fields_and_nothing_else():
         "cache",
         "tokens_in",
         "tokens_out",
+        "cost_usd",
+        "baseline_cost_usd",
         "latency_ms",
         "prompt_hmac",
         "routing",
     }
     assert ev["v"] == 1 and ev["phase"] == "complete" and ev["outcome"] == "served"
     assert ev["tokens_in"] == 3 and ev["status"] == 200
+    assert ev["cost_usd"] is None and ev["baseline_cost_usd"] is None
+
+
+def test_event_carries_the_cost_it_is_given():
+    sink = Mem()
+    a = Auditor(sink, KEY, enforce=True)
+    a.emit(rec(), "served", status=200, cost_usd=0.25, baseline_cost_usd=1.5)
+    (ev,) = sink.events
+    assert (ev["cost_usd"], ev["baseline_cost_usd"]) == (0.25, 1.5)
 
 
 def test_endpoint_reach_and_jur_are_resolved():
