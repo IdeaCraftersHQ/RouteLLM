@@ -11,7 +11,11 @@ with records for the cloud models the example names, so the result does
 not move when models.dev does.
 """
 
+import importlib.util
+import sys
+import types
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 import yaml
@@ -435,3 +439,136 @@ def test_every_area_names_existing_tiers(config):
     assert registry.areas
     for tier, area in registry.areas.items():
         assert tier in areas[area]
+
+
+# ---------------------------------------------------------------------------
+# examples/router_chat.py
+# ---------------------------------------------------------------------------
+#
+# gradio is not a dependency of this project, so the script is loaded
+# against stub `gradio` and `openai` modules placed in `sys.modules`.
+
+ROUTER_CHAT = REPO_ROOT / "examples" / "router_chat.py"
+
+
+class _FakeChatInterface:
+    """Records what the script hands to gradio, launches nothing."""
+
+    instances: ClassVar[list["_FakeChatInterface"]] = []
+
+    def __init__(self, fn, **kwargs):
+        self.fn = fn
+        self.kwargs = kwargs
+        self.launch_kwargs = None
+        _FakeChatInterface.instances.append(self)
+
+    def queue(self):
+        return self
+
+    def launch(self, **kwargs):
+        self.launch_kwargs = kwargs
+
+
+class _FakeOpenAI:
+    """Stands in for `openai.OpenAI`; `create` replays canned chunks."""
+
+    chunks: ClassVar[list] = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.requests: list[dict] = []
+        self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs):
+        self.requests.append(kwargs)
+        return iter(type(self).chunks)
+
+
+def _chunk(model, content):
+    return types.SimpleNamespace(
+        model=model,
+        choices=[types.SimpleNamespace(delta=types.SimpleNamespace(content=content))],
+    )
+
+
+@pytest.fixture
+def router_chat(monkeypatch):
+    """Import the example with gradio and openai stubbed out."""
+    gradio = types.ModuleType("gradio")
+    gradio.ChatInterface = _FakeChatInterface
+    gradio.Number = lambda **kwargs: ("Number", kwargs)
+    gradio.Textbox = lambda **kwargs: ("Textbox", kwargs)
+    gradio.Slider = lambda **kwargs: ("Slider", kwargs)
+    openai = types.ModuleType("openai")
+    openai.OpenAI = _FakeOpenAI
+
+    monkeypatch.setitem(sys.modules, "gradio", gradio)
+    monkeypatch.setitem(sys.modules, "openai", openai)
+    # Importing must not parse the test runner's own argv or launch.
+    monkeypatch.setattr(sys, "argv", ["pytest", "--not-a-router-chat-flag"])
+    _FakeChatInterface.instances = []
+    _FakeOpenAI.chunks = []
+
+    spec = importlib.util.spec_from_file_location("router_chat_example", ROUTER_CHAT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert _FakeChatInterface.instances == [], "the example launches at import"
+    return module
+
+
+ROUTER_CHAT_ARGS = ["--router", "mf", "--threshold", "0.1"]
+
+
+def _launched():
+    assert len(_FakeChatInterface.instances) == 1
+    return _FakeChatInterface.instances[0]
+
+
+def test_router_chat_does_not_share_by_default(router_chat):
+    """No public tunnel unless asked for: the router's keys sit behind it."""
+    router_chat.main(ROUTER_CHAT_ARGS)
+
+    assert _launched().launch_kwargs["share"] is False
+
+
+def test_router_chat_share_flag_opts_in(router_chat):
+    """`--share` is the one way to publish a gradio share link."""
+    router_chat.main([*ROUTER_CHAT_ARGS, "--share"])
+
+    assert _launched().launch_kwargs["share"] is True
+
+
+def test_router_chat_keeps_host_and_port_flags(router_chat):
+    """The existing bind flags still reach gradio unchanged."""
+    router_chat.main([*ROUTER_CHAT_ARGS, "--host", "127.0.0.1", "--port", "9123"])
+
+    kwargs = _launched().launch_kwargs
+    assert kwargs["server_name"] == "127.0.0.1"
+    assert kwargs["server_port"] == 9123
+
+
+def test_router_chat_share_help_warns_it_is_public(router_chat):
+    """The flag's help line says plainly what it exposes."""
+    help_text = router_chat.build_parser().format_help()
+
+    assert "--share" in help_text
+    assert "public" in help_text.lower()
+
+
+def test_router_chat_handler_yields_text_not_chunks(router_chat, capsys):
+    """The handler streams strings, and dumps no raw chunk objects."""
+    _FakeOpenAI.chunks = [
+        _chunk("gpt-x", "Hello"),
+        _chunk("gpt-x", None),
+        _chunk("gpt-x", " world"),
+    ]
+    router_chat.main(ROUTER_CHAT_ARGS)
+    predict = _launched().fn
+
+    out = list(predict("hi", [], 0.1, "mf", 0.5))
+
+    assert out, "the handler yielded nothing"
+    assert all(isinstance(item, str) for item in out)
+    assert out[-1] == "[gpt-x]\nHello world"
+    assert capsys.readouterr().out == ""
