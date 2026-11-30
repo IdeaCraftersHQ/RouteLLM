@@ -1,0 +1,39 @@
+# xrr http routes for the cassette tests (routellm/tests/xrr_upstream.py).
+#
+# A request picks its recorded answer by the parts of its JSON body that
+# say what is asked: model, messages, stream flags, tools. Everything
+# else (sampling knobs, client-library defaults that change between
+# releases) does not take part, and no request header is matched or
+# saved. The saved request file holds exactly this key.
+#
+# Every part is a top-level field named by its pointer: the harness
+# rebuilds a body from a logged key to fetch xrr's nearest-match hint.
+http:
+  routes:
+    - name: chat
+      path: /v1/chat/completions
+      methods: [POST]
+      body:
+        key:
+          - {pointer: /model}
+          - {pointer: /messages}
+          - {pointer: /stream}
+          - {pointer: /stream_options}
+          - {pointer: /tools}
+          - {pointer: /tool_choice}
+    - name: ollama-chat
+      path: /api/chat
+      methods: [POST]
+      body:
+        key:
+          - {pointer: /model}
+          - {pointer: /messages}
+          - {pointer: /stream}
+          - {pointer: /tools}
+    - name: ollama-show
+      path: /api/show
+      methods: [POST]
+      body:
+        key:
+          - {pointer: /model}
+          - {pointer: /name}

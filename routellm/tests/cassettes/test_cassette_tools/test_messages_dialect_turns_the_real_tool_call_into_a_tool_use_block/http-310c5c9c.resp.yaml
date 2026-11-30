@@ -1,0 +1,10 @@
+xrr: "1"
+adapter: http
+fingerprint: 310c5c9c
+recorded_at: "2026-11-30T23:18:29Z"
+payload:
+    status: 200
+    headers:
+        Content-Type: application/json
+    body: |
+        {"id":"chatcmpl-667","object":"chat.completion","created":1796080709,"model":"qwen3:4b-instruct-2507-q4_K_M","system_fingerprint":"fp_ollama","choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"LxSLIlFCR8T5zQp8NbCAiKlnUXYj982R","index":0,"type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":156,"prompt_tokens_details":{"cached_tokens":155},"completion_tokens":20,"total_tokens":176}}

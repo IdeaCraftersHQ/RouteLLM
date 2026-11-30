@@ -1,0 +1,10 @@
+xrr: "1"
+adapter: http
+fingerprint: f339ae5c
+recorded_at: "2026-11-30T23:18:21Z"
+payload:
+    status: 200
+    headers:
+        Content-Type: application/json
+    body: |
+        {"id":"chatcmpl-637","object":"chat.completion","created":1796080701,"model":"qwen3:4b-instruct-2507-q4_K_M","system_fingerprint":"fp_ollama","choices":[{"index":0,"message":{"role":"assistant","content":"ready"},"finish_reason":"stop"}],"usage":{"prompt_tokens":16,"prompt_tokens_details":{"cached_tokens":15},"completion_tokens":2,"total_tokens":18}}

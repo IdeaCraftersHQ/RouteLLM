@@ -1,0 +1,8 @@
+xrr: "1"
+adapter: http
+fingerprint: 091aa996
+recorded_at: "2026-11-30T23:19:22Z"
+payload:
+    method: POST
+    url: http://127.0.0.1:11434/api/show
+    body: '{"key":{"/model":null,"/name":"qwen3:4b-instruct-2507-q4_K_M"}}'

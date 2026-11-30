@@ -1,0 +1,14 @@
+xrr: "1"
+adapter: sse
+fingerprint: "693e9214"
+recorded_at: "2026-11-30T23:18:15Z"
+payload:
+    body: '{"key":{"/messages":[{"content":"Reply with the single word: ready.","role":"user"}],"/model":"qwen3:4b-instruct-2507-q4_K_M","/stream":true,"/stream_options":{"include_usage":true},"/tool_choice":null,"/tools":null}}'
+    headers: {}
+    http_fingerprint: 320c8313
+    method: POST
+    ordinal: 0
+    url: http://127.0.0.1:11434/v1/chat/completions
+stream:
+    type: server
+    frames: []

@@ -1,0 +1,10 @@
+xrr: "1"
+adapter: http
+fingerprint: e76ac2d4
+recorded_at: "2026-11-30T23:18:21Z"
+payload:
+    status: 404
+    headers:
+        Content-Type: application/json
+    body: |
+        {"error":{"message":"model 'no-such-model' not found","type":"not_found_error","param":null,"code":null}}

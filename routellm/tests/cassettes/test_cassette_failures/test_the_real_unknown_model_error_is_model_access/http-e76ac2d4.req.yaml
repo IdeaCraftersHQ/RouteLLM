@@ -1,0 +1,8 @@
+xrr: "1"
+adapter: http
+fingerprint: e76ac2d4
+recorded_at: "2026-11-30T23:18:21Z"
+payload:
+    method: POST
+    url: http://127.0.0.1:11434/v1/chat/completions
+    body: '{"key":{"/messages":[{"content":"Reply with the single word: ready.","role":"user"}],"/model":"no-such-model","/stream":null,"/stream_options":null,"/tool_choice":null,"/tools":null}}'

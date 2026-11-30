@@ -126,3 +126,17 @@ def _isolate_ambient_config(tmp_path_factory, monkeypatch):
     # subprocess still stats the real /etc path, which is absent on
     # every machine this runs on and is skipped as a missing layer.
     yield
+
+
+@pytest.fixture
+def xrr_upstream(request, tmp_path_factory):
+    """`xrr http serve` replaying this test's cassettes; `.url` is its base URL.
+
+    Point an endpoint's `api_base` at `.url` (in process or in a subprocess
+    server). See `xrr_upstream.py` for modes, the binary and the skip rule.
+    """
+    from routellm.tests import xrr_upstream as xu
+
+    proxy = xu.start(request, tmp_path_factory.mktemp("xrr"))
+    yield proxy
+    proxy.close()

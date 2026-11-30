@@ -1,0 +1,8 @@
+xrr: "1"
+adapter: http
+fingerprint: 310c5c9c
+recorded_at: "2026-11-30T23:18:29Z"
+payload:
+    method: POST
+    url: http://127.0.0.1:11434/v1/chat/completions
+    body: '{"key":{"/messages":[{"content":"What is the weather in Paris? Use the tool.","role":"user"}],"/model":"qwen3:4b-instruct-2507-q4_K_M","/stream":null,"/stream_options":null,"/tool_choice":null,"/tools":[{"function":{"description":"Current weather for a city","name":"get_weather","parameters":{"properties":{"city":{"type":"string"}},"required":["city"],"type":"object"}},"type":"function"}]}}'

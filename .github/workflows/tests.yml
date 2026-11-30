@@ -47,6 +47,12 @@ jobs:
   # oldest version verified, and the newest the range allows (capped
   # below 1.107 by the release-age policy). A change
   # to the range there must change the matching entry here.
+  #
+  # These jobs also run the cassette tests (DEVELOPING.md, "Cassette
+  # tests"): the xrr binary is built from the pinned source commit and
+  # ROUTELLM_REQUIRE_XRR=1 turns a missing binary into a failure, so
+  # recorded upstream bytes are replayed through both litellm ends.
+  # Replay only; CI never records. The other jobs skip those tests.
   litellm:
     runs-on: ubuntu-latest
     strategy:
@@ -73,7 +79,27 @@ jobs:
       - name: Show resolved litellm
         run: python -m pip show litellm
 
+      # xrr's HTTP proxy is not in a tagged release yet: build it from
+      # the pinned commit (routellm/tests/xrr_upstream.py, XRR_COMMIT).
+      - uses: actions/checkout@v4
+        with:
+          repository: hop-top/poly-xrr
+          ref: d132584c27077647afe1d869847e86246144707a
+          path: .xrr-src
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .xrr-src/go/go.mod
+          cache-dependency-path: .xrr-src/go/go.sum
+
+      - name: Build xrr
+        working-directory: .xrr-src/go
+        run: go build -o "$RUNNER_TEMP/xrr" ./cmd/xrr
+
       - name: Test
+        env:
+          XRR_BIN: ${{ runner.temp }}/xrr
+          ROUTELLM_REQUIRE_XRR: "1"
         run: python -m pytest routellm/tests -q -rs
 
   # Recall, leak and re-identification harness, pattern engine: gates the

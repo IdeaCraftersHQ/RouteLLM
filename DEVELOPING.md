@@ -49,6 +49,82 @@ may still fail with spurious connection errors; raise it first.
 
 The server (`routellm/openai_server.py` et al.) listens on port 6060.
 
+## Cassette tests
+
+The suite blocks every non-loopback connection, so most server tests
+talk to hand-written fakes on 127.0.0.1. The cassette tests
+(`routellm/tests/test_cassette_*.py`) instead replay bytes a real model
+server produced: the endpoint's `api_base` points at
+[xrr](https://github.com/hop-top/poly-xrr)'s HTTP record/replay proxy
+(`xrr http serve`), which answers from YAML cassettes committed under
+`routellm/tests/cassettes/<test module>/<test name>/`. The harness is
+`routellm/tests/xrr_upstream.py` (fixture `xrr_upstream`, base URL in
+`.url`); it works for in-process tests and for subprocess servers.
+
+They cover what depends on the upstream's real bytes: cost and token
+counts from a real usage object (and the usage chunk at stream end),
+prompt-cache counts, a real error body classified into a failure class,
+a real tool-call answer through chat completions and the Anthropic
+Messages dialect, the `ollama_chat/` native route, and the README
+quickstart request.
+
+**Replay is the default** and the only mode CI uses. The upstream is
+never contacted; a request with no recorded answer fails the test with
+xrr's nearest recorded request. Requests match on the parts of the body
+that say what is asked (model, messages, stream flags, tools; see
+`routellm/tests/xrr_routes.yaml`), so a sampling knob or a client-library
+default that changes between litellm releases does not break a match.
+No request header is matched or saved.
+
+**The binary.** The tests need the `xrr` binary built from
+`hop-top/poly-xrr` at commit `d132584` (`XRR_COMMIT` in
+`xrr_upstream.py`; the HTTP proxy is not in a tagged release yet). It is
+found through `XRR_BIN`, else `PATH`:
+
+```sh
+git clone https://github.com/hop-top/poly-xrr && cd poly-xrr
+git checkout d132584c27077647afe1d869847e86246144707a
+cd go && go build -o ~/.local/bin/xrr ./cmd/xrr
+```
+
+Without it the cassette tests skip, naming how to install it. With
+`ROUTELLM_REQUIRE_XRR=1` they fail instead; the CI `litellm` jobs build
+the binary at the same commit and set it, so the cassettes are replayed
+against both ends of the litellm range.
+
+**Re-recording.** Cassettes were recorded once from a local Ollama
+server (no credentials) serving `qwen3:4b-instruct-2507-q4_K_M` (see
+`routellm/tests/cassette_world.py`). To re-record, with that model
+pulled and Ollama on its default port:
+
+```sh
+XRR_MODE=record ROUTELLM_XRR_UPSTREAM=http://127.0.0.1:11434 \
+  python -m pytest routellm/tests/test_cassette_*.py -q
+```
+
+A recording run refuses to start without `ROUTELLM_XRR_UPSTREAM`, and
+under CI. Each test's directory is rewritten as a whole. Only the proxy
+reaches the upstream; the test process stays behind the socket blocker.
+The prompts are short, use temperature 0 and a fixed seed, and the tests
+assert structure (what the gateway carries against what the upstream
+sent, read back from the cassette), never the model's wording.
+
+**Review before committing.** Read every new or changed cassette file;
+decode the base64 `message_b64` frames of `sse-*` files. Nothing that
+identifies a machine or a person may be committed: no hostnames, user
+names, home or volume paths, keys. Ollama's `/api/show` answer carries
+the local Modelfile path, so the harness keeps only the fields litellm
+reads from it (`SCRUB_ANSWERS`). If anything else turns up, change the
+inputs and re-record rather than editing a recorded answer by hand.
+
+**Not cassette-backed, on purpose.** Metrics, tracing, session affinity
+and quotas do not depend on what the upstream says, only that it
+answered, so fakes test them as well. The overhead benchmark measures
+time, which a replay does not reproduce. Failure modes that must be
+produced on demand (a stream broken midway, rate-limit reset headers,
+timeouts, 5xx retries) stay on the programmable fake
+(`routellm/tests/fake_upstream.py`).
+
 ## Your local instance config
 
 The server discovers its config; it does not read one from the repo.
