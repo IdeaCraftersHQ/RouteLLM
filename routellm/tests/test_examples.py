@@ -10,25 +10,30 @@ The models.dev catalog is never fetched: `_fetch_catalog` is patched
 with records for the cloud models the example names, so the result does
 not move when models.dev does.
 
-The README Quickstart is tested from its own Markdown: the config, the
-server commands and the curl call are read out of the README and run
-against local fakes.
+The README Quickstart and the Python SDK pages are tested from their
+own Markdown: the config, the server commands, the curl call and every
+SDK sample are read out of the docs and run against local fakes.
 """
 
 import json
 import re
+import runpy
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
+import litellm
 import pytest
 import yaml
+from litellm import ModelResponse
 
+import routellm.controller
 from routellm import pairing
 from routellm.endpoints import EndpointRegistry, Selector
 from routellm.pairing import ModelRecord, resolve_registry_pairings
+from routellm.routers.base import Router
 from routellm.routers.embeddings import (
     configure_embeddings,
     require_embeddings,
@@ -455,13 +460,16 @@ def test_every_area_names_existing_tiers(config):
 
 
 # ---------------------------------------------------------------------------
-# Documented samples: README Quickstart
+# Documented samples: README Quickstart, Python SDK pages
 # ---------------------------------------------------------------------------
 #
 # The samples are read out of the Markdown itself, so a doc edit that
 # breaks one fails here. Nothing is copied into the tests.
 
 README = REPO_ROOT / "README.md"
+PYTHON_SDK = REPO_ROOT / "examples" / "python_sdk.md"
+LOCAL_MODELS = REPO_ROOT / "examples" / "routing_to_local_models.md"
+INTENT_SCRIPT = REPO_ROOT / "routellm" / "examples" / "intent_based_routing.py"
 
 SERVER_MODULE = "routellm.openai_server"
 
@@ -650,3 +658,94 @@ def test_quickstart_reaches_a_routed_answer(tmp_path, threshold, side):
     assert step["picked"] == side
     assert out["hit"] == [side]
     assert out["body"]["choices"][0]["message"]["content"] == f"hello from {side}"
+
+
+class _EmbeddingRouter(Router):
+    """Stands in for `mf`: needs an embedding endpoint, scores every prompt strong."""
+
+    requires_embedding = True
+    NO_PARALLEL = True
+
+    def __init__(self, **config):
+        self.config = config
+
+    def calculate_strong_win_rate(self, prompt):
+        return 0.9
+
+
+def _response(content, model="m"):
+    return ModelResponse(
+        model=model,
+        choices=[{"index": 0, "message": {"role": "assistant", "content": content}}],
+    )
+
+
+@pytest.fixture
+def sdk(monkeypatch, tmp_path):
+    """Run documented SDK samples with no model, no network, no torch.
+
+    `mf` is replaced by a router that still demands an embedding
+    endpoint, so a sample that leaves it out fails as it would for real.
+    Every litellm call is answered in process and recorded.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-fake")
+    monkeypatch.setitem(routellm.controller.ROUTER_CLS, "mf", _EmbeddingRouter)
+    calls = []
+
+    def completion(**kwargs):
+        calls.append(kwargs)
+        return _response("routed", kwargs.get("model", "m"))
+
+    async def acompletion(**kwargs):
+        return completion(**kwargs)
+
+    def classify(**kwargs):
+        return _response("coding")
+
+    monkeypatch.setattr(routellm.controller, "completion", completion)
+    monkeypatch.setattr(routellm.controller, "acompletion", acompletion)
+    monkeypatch.setattr(litellm, "completion", classify)
+    yield calls
+    reset_embedding_client()
+
+
+def _run_sample(code, name):
+    namespace = {"__name__": "__sample__"}
+    exec(compile(code, name, "exec"), namespace)
+    return namespace
+
+
+def test_readme_intent_sample_runs(sdk):
+    """The README's intent-based routing sample, as written."""
+    (code,) = _blocks(_section(README, "### Quickstart with Intent-Based Routing"), "python")
+    _run_sample(code, "README intent sample")
+
+    assert sdk, "the sample made no completion call"
+
+
+def test_python_sdk_samples_run(sdk):
+    """Every block on the SDK page, in order, sharing one namespace."""
+    text = PYTHON_SDK.read_text()
+    namespace = {"__name__": "__sample__"}
+    for i, code in enumerate(_blocks(text, "python")):
+        exec(compile(code, f"python_sdk.md block {i}", "exec"), namespace)
+
+    assert len(sdk) == 2, "expected a sync and an async completion"
+    assert "drop-in" not in text, "the controller is not an OpenAI client"
+
+
+def test_local_models_sdk_sample_runs(sdk):
+    """Option A of the local-models guide: the SDK path."""
+    code = "\n".join(_blocks(_section(LOCAL_MODELS, "## Option A: Python SDK"), "python"))
+    _run_sample(code, "routing_to_local_models.md option A")
+
+    assert len(sdk) == 1
+
+
+def test_intent_script_routes_through_the_controller(sdk, monkeypatch, capsys):
+    """`intent_based_routing.py --analyze` reaches `Controller.completion`."""
+    monkeypatch.setattr(sys, "argv", ["intent_based_routing.py", "--analyze", "Write a sort"])
+    runpy.run_path(str(INTENT_SCRIPT), run_name="__main__")
+
+    assert sdk, capsys.readouterr().out

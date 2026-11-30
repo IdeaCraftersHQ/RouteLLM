@@ -1343,38 +1343,56 @@ RouteLLM now supports intent-based routing, which allows you to route queries to
 
 ```python
 from routellm.controller import Controller
-from routellm.middleware.intent_model_selector import IntentModelSelector
+from routellm.endpoints import EndpointRegistry
+from routellm.middleware import IntentModelMapping, IntentModelSelector
+from routellm.types import ModelPair
 
-# Create an intent-based model selector
-intent_selector = IntentModelSelector()
-
-# Add mappings for different intents
-intent_selector.add_mapping(
-    intent="coding",
-    strong_model="gpt-4-1106-preview",
-    weak_model="anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1"
+# Map each intent to the pair that serves it
+intent_selector = IntentModelSelector(
+    intent_mappings=[
+        IntentModelMapping(
+            intent="coding",
+            model_pair=ModelPair(strong="gpt-4o", weak="ollama_chat/qwen3:8b"),
+            description="Writing, explaining or debugging code",
+        ),
+        IntentModelMapping(
+            intent="math",
+            model_pair=ModelPair(strong="gpt-4o", weak="gpt-4o-mini"),
+            description="Calculations and proofs",
+        ),
+    ],
+    # Classifies each prompt; without a model every prompt is "general"
+    intent_detection_model="gpt-4o-mini",
 )
-intent_selector.add_mapping(
-    intent="math",
-    strong_model="gpt-4-1106-preview",
-    weak_model="claude-3-opus-20240229"
+
+# `mf` embeds prompts through the endpoint named `embedding`
+endpoints = EndpointRegistry.from_config(
+    {
+        "endpoints": {
+            "embedding": {
+                "model": "openai/text-embedding-3-small",
+                "api_key_env": "OPENAI_API_KEY",
+            }
+        }
+    }
 )
 
-# Initialize controller with the intent selector as middleware
 client = Controller(
     routers=["mf"],
-    strong_model="gpt-4-1106-preview",
-    weak_model="anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1",
-    middleware=[intent_selector]
+    strong_model="gpt-4o",
+    weak_model="ollama_chat/qwen3:8b",
+    endpoints=endpoints,
+    middleware=[intent_selector],
 )
 
-# Now when you make requests, they'll be routed based on detected intent
-response = client.chat.completions.create(
+# The detected intent picks the pair; `mf` picks its strong or weak side
+response = client.completion(
     model="router-mf-0.11593",
     messages=[
         {"role": "user", "content": "Write a Python function to calculate the Fibonacci sequence"}
-    ]
+    ],
 )
+print(response.choices[0].message.content)
 ```
 
 ### Web UI for Intent-Based Routing
