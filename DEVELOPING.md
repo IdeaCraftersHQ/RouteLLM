@@ -6,7 +6,7 @@ Open this repo in a devcontainer (VS Code: `Reopen in Container`, or
 GitHub Codespaces). Preinstalled:
 
 - `uv` — Python package/venv manager
-- `python 3.12` — matches `requires-python = ">=3.10"`
+- `python 3.12` — within `requires-python = ">=3.11"`
 - `pre-commit` — git hook runner
 - `gh` — GitHub CLI
 - `make` — task runner
@@ -21,18 +21,29 @@ PYTHONPATH=. python -m pytest routellm/tests -q
 
 ## Local setup without the container
 
-```sh
-uv venv --python 3.12 .venv
-source .venv/bin/activate
-uv pip install -e ".[dev,serve]"
-```
-
-`PYTHONPATH` must include the repo root (the package is not installed in
-`src/` layout):
+Needs only `uv`. The Makefile creates a Python 3.11 venv (the floor of
+`requires-python`) with the package installed editable plus the `dev` and
+`serve` extras:
 
 ```sh
-PYTHONPATH=. python -m pytest routellm/tests -q
+make install
+.venv/bin/python -m pytest routellm/tests -q
+make lint
 ```
+
+The editable install puts the package on the path; no `PYTHONPATH` is
+needed. CI runs the suite on Python 3.12.
+
+`make test` runs `uv run --extra dev pytest`. In project mode uv resolves
+every extra, so it fails before any test starts while one extra's git
+URL does not resolve (currently `fit`). The venv above never resolves
+`fit` and is not affected.
+
+Server tests spawn subprocess servers and open many sockets. The test
+session raises its own soft open-file limit (up to 8192, never above the
+hard limit) at start, so a low default such as 256 in a macOS ssh session
+needs no `ulimit -n`. Where the hard limit is itself low, multi-file runs
+may still fail with spurious connection errors; raise it first.
 
 The server (`routellm/openai_server.py` et al.) listens on port 6060.
 
@@ -68,8 +79,7 @@ Install one into the active environment with:
 pip install -e extensions/<name>
 ```
 
-## Follow-ups
+## Make targets
 
-The playbook's target toolchain is `mise.toml` + a `Makefile` with
-`build`/`test`/`lint`/`clean`/`check` targets; neither exists in this repo
-yet.
+`make help` lists them: `install`, `build`, `test`, `lint`, `fmt`,
+`check`, `clean`, `install-hooks`. There is no `mise.toml`.

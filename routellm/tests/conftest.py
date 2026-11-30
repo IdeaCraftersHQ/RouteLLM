@@ -18,6 +18,48 @@ import pytest
 
 import routellm.config as cfg
 
+try:
+    import resource
+except ImportError:  # not on Windows
+    resource = None
+
+NOFILE_CAP = 8192
+
+
+def nofile_soft_target(soft: int, hard: int, infinity: int) -> int | None:
+    """Soft open-file limit to request, or None to leave it as it is.
+
+    Aims for `NOFILE_CAP`, never above the hard limit. `infinity` is the
+    platform's `RLIM_INFINITY`; Linux reports it as -1, so any negative
+    value counts as unlimited too.
+    """
+
+    def unlimited(value: int) -> bool:
+        return value == infinity or value < 0
+
+    if unlimited(soft):
+        return None
+    target = NOFILE_CAP if unlimited(hard) else min(hard, NOFILE_CAP)
+    return target if soft < target else None
+
+
+def pytest_configure(config):
+    """Raise the soft open-file limit for this process and its children.
+
+    Multi-file server runs exhaust 256 descriptors (the macOS default in
+    ssh sessions) and fail with spurious connection errors. Subprocess
+    servers inherit the raised limit. Best effort: a refusal is ignored.
+    """
+    if resource is None:
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        target = nofile_soft_target(soft, hard, resource.RLIM_INFINITY)
+        if target is not None:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (OSError, ValueError):
+        pass
+
 
 def _pairing_installed() -> bool:
     try:
