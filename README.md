@@ -858,7 +858,7 @@ endpoints:
   local_server: {quality: 78, n: 50, by_area: {}}
 ```
 
-`quality_from:` is resolved **relative to the config file**, not to the working directory, so a server started from elsewhere reads the sidecar the operator wrote next to the config. An endpoint's own `quality:` always wins over the sidecar — a hand-set number is a decision, and a measurement never overrides a decision silently. A sidecar naming an endpoint the registry does not carry is a warning naming it, not an error: endpoints come and go faster than measurements do. A missing sidecar file is an error naming the resolved path.
+`quality_from:` is resolved **relative to the config file**, not to the working directory, so a server started from elsewhere reads the sidecar the operator wrote next to the config. By default the sidecar wins over an endpoint's own `quality:`: the measurement replaces a number someone typed once, and each endpoint whose number changes logs one INFO line with the old number, the new one and the sample count. `quality_from_override: false` flips that: an explicit `quality:` stays, the sidecar fills only endpoints that set none, and each override it declines logs one INFO line naming both numbers. A sidecar naming an endpoint the registry does not carry is a WARNING naming it, and that entry is ignored rather than failing: endpoints come and go faster than measurements do. A missing sidecar file raises `FileNotFoundError` naming the resolved path and the `quality_from` key.
 
 `--capabilities` marks each score `(measured)` or `(manual)` so the distinction is visible where the numbers are read.
 
@@ -877,7 +877,7 @@ This whole section is optional and severable: drop it and hand-set `quality:` ke
 `quality:` on an endpoint is a number someone typed once, and every `quality_desc` selector orders on it. Point the config at a sidecar to order on a measurement instead:
 
 ```yaml
-quality_from: ./quality.yaml   # the sidecar wins; set quality_from_override: false to flip it
+quality_from: ./quality.yaml   # precedence and quality_from_override: see "Measured quality (optional)"
 areas:
   coding: [coding, coding_quality, coding_fast]   # per-area numbers, used inside those tiers
 ```

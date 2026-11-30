@@ -591,11 +591,15 @@ tiers:
 # sidecar is the measured one: record traces, score them, aggregate, and
 # point at the result. See docs/runbooks/traces-to-quality.md.
 #
-# The sidecar wins over an endpoint's `quality:`, logging one INFO line
-# per override; set `quality_from_override: false` to make an explicit
-# `quality:` win instead, with the sidecar filling only endpoints that
-# set none. A relative path resolves against this file's directory, and
-# the sidecar is read once, at startup.
+# The sidecar wins over an endpoint's `quality:` by default, logging one
+# INFO line (old, new, sample count) per endpoint whose number changes;
+# set `quality_from_override: false` to make an explicit `quality:` win
+# instead, with the sidecar filling only endpoints that set none and one
+# INFO line per override it declines. An endpoint the sidecar names but
+# this file does not configure is a WARNING and is ignored; a missing
+# sidecar file is an error naming the path. A relative path resolves
+# against this file's directory, and the sidecar is read once, at
+# startup.
 #
 # quality_from: ./quality.yaml
 # quality_from_override: true
