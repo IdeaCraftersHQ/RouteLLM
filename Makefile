@@ -9,7 +9,7 @@ help: ## Show available targets
 install: ## Create the venv and install the package with dev extras
 	@command -v uv >/dev/null 2>&1 || { echo "uv not installed. Run: brew install uv"; exit 1; }
 	uv venv --python 3.11 $(VENV)
-	uv pip install --python $(VENV)/bin/python -e ".[dev,serve]"
+	uv pip install --python $(VENV)/bin/python -e ".[dev,serve,metrics,telemetry]"
 	@echo "Installed. Activate with: source $(VENV)/bin/activate"
 
 build: ## Build the sdist and wheel into dist/
@@ -18,7 +18,7 @@ build: ## Build the sdist and wheel into dist/
 
 test: ## Run the test suite
 	@command -v uv >/dev/null 2>&1 || { echo "uv not installed. Run: brew install uv"; exit 1; }
-	uv run --extra dev pytest routellm/tests -q
+	uv run --extra dev --extra serve --extra metrics --extra telemetry pytest routellm/tests -q
 
 lint: ## Report lint findings without changing anything
 	@command -v uv >/dev/null 2>&1 || { echo "uv not installed. Run: brew install uv"; exit 1; }

@@ -9,6 +9,7 @@ stack is needed; the server runs in a subprocess (it holds module-level
 state) against a local fake upstream.
 """
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -21,6 +22,8 @@ from routellm.tests.subproc import SUBPROCESS_TIMEOUT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCORE = 0.75  # exact in float32, so the coerced value compares equal
+# The win-rate histogram is checked only where the metrics extra is installed.
+HAVE_METRICS = importlib.util.find_spec("prometheus_client") is not None
 
 _SCRIPT = """
 import json, os, sys
@@ -43,7 +46,7 @@ cfg = {{
     "endpoints": {{"a": ep("a"), "b": ep("b")}},
     "tiers": {{"default": {{"router": "float32_stub", "threshold": 0.5,
                             "strong": "a", "weak": "b"}}}},
-    "metrics": {{"enabled": True}},
+    "metrics": {{"enabled": {metrics!r}}},
     "traces": {{"enabled": True, "trace_dir": {traces!r}}},
     "audit": {audit!r},
 }}
@@ -75,6 +78,7 @@ def test_numpy_score_is_served_as_a_builtin_float(tmp_path):
         traces=str(traces),
         audit=audit,
         config=str(tmp_path / "config.json"),
+        metrics=HAVE_METRICS,
     )
     result = subprocess.run(
         [sys.executable, "-c", script],
@@ -111,8 +115,9 @@ def test_numpy_score_is_served_as_a_builtin_float(tmp_path):
     assert events
     assert all((e["status"], e["outcome"]) == (200, "served") for e in events), events
 
-    from routellm.tests.test_metrics import value
+    if HAVE_METRICS:
+        from routellm.tests.test_metrics import value
 
-    rates = {"tier": "default", "router": "float32_stub"}
-    assert value(out["metrics"], "routellm_router_win_rate_count", **rates) == 1
-    assert value(out["metrics"], "routellm_router_win_rate_sum", **rates) == SCORE
+        rates = {"tier": "default", "router": "float32_stub"}
+        assert value(out["metrics"], "routellm_router_win_rate_count", **rates) == 1
+        assert value(out["metrics"], "routellm_router_win_rate_sum", **rates) == SCORE

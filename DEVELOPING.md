@@ -34,10 +34,12 @@ make lint
 The editable install puts the package on the path; no `PYTHONPATH` is
 needed. CI runs the suite on Python 3.12.
 
-`make test` runs `uv run --extra dev pytest`. In project mode uv resolves
-every extra, so it fails before any test starts while one extra's git
-URL does not resolve (currently `fit`). The venv above never resolves
-`fit` and is not affected.
+`make test` runs the suite through `uv run` with the `dev`, `serve`,
+`metrics` and `telemetry` extras. In project mode uv resolves every
+extra, including the git-URL ones (`pairing`, `fit`), so it needs network
+access to those repositories the first time. Tests for an optional
+feature skip when its extra is not installed; CI runs the suite both
+ways.
 
 Server tests spawn subprocess servers and open many sockets. The test
 session raises its own soft open-file limit (up to 8192, never above the

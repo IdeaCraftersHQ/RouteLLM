@@ -6,6 +6,7 @@ report 3 prompt and 3 completion tokens. The quota's clock is pinned
 from the case body, so periods and minutes are under the test's control.
 """
 
+import importlib.util
 from datetime import UTC, datetime
 
 import pytest
@@ -17,6 +18,8 @@ from routellm.tests.test_request_cost_server import COST, PRICED, WEAK_TIERS
 pytestmark = pytest.mark.slow
 
 NO_CACHE = {"cache": {"enabled": False}}
+# The refusal counter is checked only where the metrics extra is installed.
+HAVE_METRICS = importlib.util.find_spec("prometheus_client") is not None
 MID_MINUTE = datetime(2026, 11, 15, 12, 0, 15, tzinfo=UTC).timestamp()  # 45 s to the minute
 MONTH_END = datetime(2026, 11, 30, 23, 59, 30, tzinfo=UTC).timestamp()  # 30 s to December
 DECEMBER = datetime(2026, 12, 1, tzinfo=UTC).timestamp()
@@ -81,7 +84,7 @@ emit({{"sent": sent, "after_refusal": after_refusal, "other": other, "later": la
 """,
         {"requests_per_minute": 2},
         now=MID_MINUTE,
-        config_extra={**NO_CACHE, "metrics": {"enabled": True}},
+        config_extra={**NO_CACHE, **({"metrics": {"enabled": True}} if HAVE_METRICS else {})},
     )
     (s1, _, _), (s2, _, _), (s3, retry, body) = out["sent"]
     assert [s1, s2, s3] == [200, 200, 429]
@@ -102,7 +105,8 @@ emit({{"sent": sent, "after_refusal": after_refusal, "other": other, "later": la
         ("team-a", 429, "chat"),
         ("team-a", 429, "chat"),
     ]
-    assert 'routellm_quota_refusals_total{reason="rate"} 2.0' in out["scrape"]
+    if HAVE_METRICS:
+        assert 'routellm_quota_refusals_total{reason="rate"} 2.0' in out["scrape"]
     assert "team-a" not in out["scrape"]
 
 

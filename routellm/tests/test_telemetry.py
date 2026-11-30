@@ -16,6 +16,8 @@ from routellm.tests.test_audit_server import CANARY, KEY_A, KEY_B, _run
 
 pytestmark = pytest.mark.slow
 
+NEEDS_EXTRA = "the telemetry extra is not installed: pip install -e '.[telemetry]'"
+
 # Swaps the exporter before the app's lifespan configures telemetry, and
 # gives the case body `spans()`: every finished span, as plain data.
 _MEMORY = """
@@ -85,6 +87,8 @@ OPEN = {"X-Data-Class": "open"}
 
 def _traced(monkeypatch, tmp_path, body, *, telemetry=None, insert=_MEMORY, **kwargs):
     """Run `body` in the app with `telemetry:` set (enabled by default)."""
+    if insert is _MEMORY:
+        pytest.importorskip("opentelemetry.sdk", reason=NEEDS_EXTRA)
     monkeypatch.setattr(
         test_audit_server,
         "_PREAMBLE",
@@ -377,6 +381,7 @@ def test_capture_content_never_keeps_text_for_a_class_that_is_not_raw(monkeypatc
 
 @pytest.fixture
 def memory(monkeypatch):
+    pytest.importorskip("opentelemetry.sdk", reason=NEEDS_EXTRA)
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     from routellm import telemetry
