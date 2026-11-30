@@ -98,8 +98,13 @@ pairing = [
 ]
 # Only `routellm.quality_scores score` imports fit, and only inside
 # `build_scorer`. Aggregation and config consumption never do.
+# hop-top-fit 0.1.0-alpha.1 (MIT, first-party, requires httpx and pyyaml).
+# The Python package lives in hop-top/poly-fit under `py/`; hop-top/fit
+# is the Go port and carries no Python. Not on PyPI, so this is pinned
+# to the commit tagged `fit-py/v0.1.0-alpha.1`. Replace it with a version
+# pin once the package is published.
 fit = [
-	"hop-top-fit @ git+https://github.com/hop-top/fit.git#subdirectory=py",
+	"hop-top-fit @ git+https://github.com/hop-top/poly-fit.git@67fb12249e71a9405b4470f250050c7452a3f41c#subdirectory=py",
 ]
 
 [project.urls]
