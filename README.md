@@ -353,6 +353,8 @@ Names match `[A-Za-z0-9_]+`; hyphens are reserved for the model-name grammar bel
 
 Endpoint names are also the cache, resilience, and trace keys. Adopting them therefore changes existing SQLite cache keys, and entries written under the old raw model names go unread.
 
+**Pay-per-call endpoints.** An upstream that charges per request over x402 (a `402` challenge paid from a wallet, then the request retried) is reachable with `pay: true` on its endpoint, `--payment-provider x402`, and a wallet key in the environment variable `--wallet-key-env` names (default `ROUTELLM_WALLET_KEY`). Payment is limited to that endpoint's `api_base` origin and path prefix, capped per payment by `--max-payment` and the endpoint's `max_payment:`, and in total by `--payment-budget` (in memory, per process). `pay: true` endpoints are never comparison targets. Setup, limits, failure modes: [docs/payments.md](docs/payments.md).
+
 #### Governance tags
 
 Tags are free-form, with one rule: a tag written `<ns>:<value>` is namespaced, and its namespace must be known. Two conventions are parsed, not just matched:
