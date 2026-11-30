@@ -45,6 +45,7 @@ from routellm.egress_gate import build_egress_gates
 from routellm.endpoints import Endpoint, EndpointRegistry, Tier
 from routellm.hints import TYPESAFE_INSTALL_HINT
 from routellm.kv_slots import EXTENSION_PARAMS, QUEUE_WAIT_HEADER, queue_wait_ms, session_of
+from routellm.metrics import RequestMetrics, build_metrics, observe_stream_end, unobserved
 from routellm.middleware.intent_model_selector import (
     IntentModelMapping,
     IntentModelSelector,
@@ -65,6 +66,7 @@ from routellm.server_config import (
     build_cache_config,
     build_comparison_config,
     build_embedding_endpoint,
+    build_metrics_config,
     build_quality_manager,
     build_resilience_config,
     build_session_affinity_config,
@@ -698,6 +700,7 @@ async def lifespan(app):
     )
     if AUDIT is not None:
         AUDIT.resolve = _endpoint_facts
+    app.state.metrics = build_metrics(build_metrics_config(file_config), CONTROLLER)
     yield
     CONTROLLER = None
     AUTH = None
@@ -1184,8 +1187,10 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
     principal = getattr(getattr(http_request.state, "principal", None), "principal", None)
 
     if request.stream:
-        done = stream_charger(
-            CONTROLLER, res, principal, trail.stream_done(res) if trail is not None else None
+        done = observe_stream_end(
+            stream_charger(
+                CONTROLLER, res, principal, trail.stream_done(res) if trail is not None else None
+            )
         )
         frame = (framing or sse_framing)(res, request_id, done, path)
         stream = StreamingResponse(
@@ -1407,6 +1412,17 @@ async def health_check():
     return JSONResponse(content={"status": "online"})
 
 
+@api.get("/metrics", include_in_schema=False)
+async def prometheus_metrics(http_request: Request):
+    """Prometheus scrape, under `auth:` like every route; 404 unless `metrics.enabled`."""
+    unobserved()
+    exposed = getattr(http_request.app.state, "metrics", None)
+    if exposed is None:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    require_principal(http_request)
+    return exposed.response()
+
+
 parser = argparse.ArgumentParser(description="An OpenAI-compatible API server for LLM routing.")
 parser.add_argument(
     "--verbose",
@@ -1555,6 +1571,8 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     app = fastapi.FastAPI(lifespan=lifespan)
     app.state.settings = settings
+    app.state.metrics = None
+    app.add_middleware(RequestMetrics, state=app.state)
     for exc, handler in EXCEPTION_HANDLERS.items():
         app.add_exception_handler(exc, handler)
     app.include_router(api)

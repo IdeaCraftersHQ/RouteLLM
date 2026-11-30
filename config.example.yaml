@@ -119,6 +119,16 @@ session_affinity:
   ttl_s: 1800             # idle seconds before a binding is dropped
   max_sessions: 10000     # least recently used dropped beyond this
 
+# Prometheus metrics at `GET /metrics`. Off unless enabled; needs the
+# `metrics` extra (`pip install 'routellm[metrics]'`). The scrape is under
+# `auth:` like every other route. Labels are tier, endpoint and router
+# names from this config plus fixed enums: never a principal, a session
+# id, a model string or any content. Each worker process has its own
+# registry. See docs/metrics.md.
+metrics:
+  enabled: false
+  data_class_label: false # add the request's data class to the request series
+
 # Advisory context cost of audio, in tokens per second of audio. The
 # token counter cannot count audio, so without this a long clip would add
 # nothing to the context estimate and could not be refused for size. A WAV

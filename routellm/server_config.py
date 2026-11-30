@@ -3,7 +3,8 @@
 Top-level sections configure what the server builds around the
 router: `cache:` (the response cache), `resilience:` (retries,
 timeouts, circuit breaker), `embeddings:` (which registry endpoint
-embeds prompts) and `transforms:` (request transforms). All are optional. An absent `cache:` means
+embeds prompts), `transforms:` (request transforms) and `metrics:`
+(the Prometheus endpoint). All are optional. An absent `cache:` means
 no cache at all; an absent `resilience:` keeps the `ResilienceConfig`
 defaults.
 
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from routellm.caching import CacheConfig
 from routellm.comparison import ComparisonConfig
 from routellm.config import ConfigError
+from routellm.metrics import MetricsConfig
 from routellm.quality import FineTuneConfig, QualityManager
 from routellm.resilience import ResilienceConfig
 from routellm.session_affinity import SessionAffinityConfig
@@ -35,6 +37,7 @@ SERVER_SECTIONS = (
     "transforms",
     "redact",
     "session_affinity",
+    "metrics",
 )
 
 
@@ -144,6 +147,11 @@ def build_session_affinity_config(file_config: dict | None) -> SessionAffinityCo
     return _validate(
         SessionAffinityConfig, "session_affinity", _section(file_config, "session_affinity")
     )
+
+
+def build_metrics_config(file_config: dict | None) -> MetricsConfig:
+    """Return the metrics settings; disabled unless the config enables it."""
+    return _validate(MetricsConfig, "metrics", _section(file_config, "metrics"))
 
 
 def build_quality_manager(

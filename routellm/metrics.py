@@ -1,0 +1,448 @@
+"""Prometheus metrics for the server, off unless `metrics.enabled`.
+
+Each app built by `create_app` gets its own `CollectorRegistry`, built at
+startup, so two apps in one process (or repeated test runs) never share
+a counter. The registry is per process: with several workers, each has
+its own and a scrape reaches one of them.
+
+Request series are recorded once per request, when its response has been
+sent: `settle` notes the outcome and the routed response (decision path,
+endpoint served, cache flag), a stream's end callback corrects the
+outcome, and `RequestMetrics` adds the duration and records. Circuit
+breakers, cooling endpoints, session bindings and the cost ledger are
+read at scrape time.
+
+Every label value comes from a bounded set: configured tier, endpoint and
+router names, the request's validated data class, or a fixed enum. A
+value outside its set is `other`, an absent one `none`. No principal,
+session id, model string or content is ever a label.
+
+`prometheus_client` is imported only when metrics are enabled.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+from routellm.config import ConfigError
+from routellm.cost import LEDGER, Ledger
+from routellm.hints import METRICS_INSTALL_HINT
+from routellm.kv_slots import queue_wait_ms
+from routellm.request_class import current_request_class
+
+__all__ = [
+    "Metrics",
+    "MetricsConfig",
+    "RequestMetrics",
+    "build_metrics",
+    "observe_settled",
+    "observe_stream_end",
+    "unobserved",
+]
+
+NONE, OTHER = "none", "other"
+OUTCOMES = frozenset({"served", "refused", "failed"})
+STICKY = frozenset({"hit", "miss", "rebound", "off"})
+
+# LLM calls run from well under a second to minutes.
+DURATION_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0)
+WIN_RATE_BUCKETS = tuple(i / 10 for i in range(1, 11))
+QUEUE_WAIT_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0)
+
+
+class MetricsConfig(BaseModel):
+    """The `metrics:` section.
+
+    Attributes
+    ----------
+    enabled : bool
+        Serve `GET /metrics` and record (default False).
+    data_class_label : bool
+        Add the request's data class as a label on the request series
+        (default False).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    data_class_label: bool = False
+
+
+@dataclass
+class Observation:
+    """What one request's `settle` noted, for `RequestMetrics` to record."""
+
+    settled: bool = False
+    skip: bool = False
+    outcome: str | None = None
+    status: int | None = None
+    path: Any = None
+    endpoint: str | None = None
+    cached: bool = False
+    queue_wait_ms: int | None = None
+    data_class: str | None = None
+
+
+_CURRENT: ContextVar[Observation | None] = ContextVar("routellm_metrics", default=None)
+
+
+def observe_settled(outcome: str, status: int, res: Any = None) -> None:
+    """Note how the current request was answered; nothing when metrics are off."""
+    obs = _CURRENT.get()
+    if obs is None:
+        return
+    hidden = getattr(res, "_hidden_params", None)
+    hidden = hidden if isinstance(hidden, dict) else {}
+    declared = current_request_class.get()
+    obs.settled = True
+    obs.outcome, obs.status = outcome, status
+    obs.path = hidden.get("routellm_path")
+    obs.endpoint = hidden.get("routellm_endpoint")
+    obs.cached = bool(hidden.get("routellm_cached"))
+    obs.queue_wait_ms = queue_wait_ms(res) if res is not None else None
+    obs.data_class = declared.data_class if declared is not None else None
+
+
+def observe_stream_end(done: Callable[..., None]) -> Callable[..., None]:
+    """Wrap a stream-end callback so the stream's own outcome is the one recorded."""
+    obs = _CURRENT.get()
+    if obs is None:
+        return done
+
+    def end(outcome, reason, tokens_in, tokens_out) -> None:
+        obs.outcome = outcome
+        done(outcome, reason, tokens_in, tokens_out)
+
+    return end
+
+
+def unobserved() -> None:
+    """Leave the current request out of the request series (the scrape itself)."""
+    obs = _CURRENT.get()
+    if obs is not None:
+        obs.skip = True
+
+
+class RequestMetrics:
+    """ASGI middleware: times each request and records what `settle` noted.
+
+    Reads `state.metrics` per request, so it costs one attribute lookup
+    while metrics are off. A request never settled (`/health`,
+    `/v1/models`) is not recorded.
+    """
+
+    def __init__(self, app, state):
+        self.app = app
+        self.state = state
+
+    async def __call__(self, scope, receive, send):
+        metrics = getattr(self.state, "metrics", None)
+        if metrics is None or scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        obs = Observation()
+        token = _CURRENT.set(obs)
+        started = time.perf_counter()
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _CURRENT.reset(token)
+            if obs.settled and not obs.skip:
+                metrics.record(obs, time.perf_counter() - started)
+
+
+def build_metrics(config: MetricsConfig, controller: Any) -> Metrics | None:
+    """Return the app's metrics, or None when disabled.
+
+    Raises
+    ------
+    ConfigError
+        If enabled and `prometheus_client` is not installed.
+    """
+    if not config.enabled:
+        return None
+    try:
+        import prometheus_client  # noqa: F401
+    except ImportError as exc:
+        raise ConfigError(METRICS_INSTALL_HINT) from exc
+    return Metrics(config, controller)
+
+
+class Labels:
+    """Maps raw names to bounded label values, from the config the app started with."""
+
+    def __init__(self, controller: Any):
+        from routellm.routers.routers import ROUTER_CLS
+
+        registry = getattr(controller, "endpoints", None)
+        pair = getattr(controller, "default_model_pair", None)
+        policy = getattr(controller, "policy", None)
+        decision = getattr(controller, "decision", None)
+        self.registry = registry
+        self.pair = pair
+        self.tiers = frozenset(registry.tier_names()) if registry is not None else frozenset()
+        self.endpoints = frozenset(registry.names()) if registry is not None else frozenset()
+        if pair is not None:
+            self.endpoints |= {str(pair.strong), str(pair.weak)}
+        self.routers = frozenset(ROUTER_CLS)
+        self.classes = frozenset(getattr(policy, "classes", None) or ()) | frozenset(
+            getattr(getattr(decision, "config", None), "data_classes", None) or ()
+        )
+
+    @staticmethod
+    def _bounded(name: Any, known: frozenset[str]) -> str:
+        if name is None:
+            return NONE
+        return name if isinstance(name, str) and name in known else OTHER
+
+    def tier(self, name: Any) -> str:
+        return self._bounded(name, self.tiers)
+
+    def endpoint(self, name: Any) -> str:
+        return self._bounded(name, self.endpoints)
+
+    def router(self, name: Any) -> str:
+        return self._bounded(name, self.routers)
+
+    def data_class(self, name: Any) -> str:
+        return self._bounded(name, self.classes)
+
+    def side(self, level: Mapping[str, Any]) -> str | None:
+        """`strong` or `weak` for the side a decision level picked, None when unknown.
+
+        A level whose pair came from a traffic rule or middleware does
+        not record that pair, so its side is unknown.
+        """
+        picked, tier = level.get("picked"), level.get("tier")
+        if tier is not None:
+            if self.registry is None or not self.registry.has_tier(tier):
+                return None
+            found = self.registry.get_tier(tier)
+            strong, weak = str(found.strong), str(found.weak)
+        elif "pair_from" not in level and self.pair is not None:
+            strong, weak = str(self.pair.strong), str(self.pair.weak)
+        else:
+            return None
+        if picked == strong:
+            return "strong"
+        return "weak" if picked == weak else None
+
+
+def status_class(status: Any) -> str:
+    if isinstance(status, int) and 100 <= status < 600:
+        return f"{status // 100}xx"
+    return OTHER
+
+
+class Metrics:
+    """One app's registry, its request series and its scrape-time collector."""
+
+    def __init__(self, config: MetricsConfig, controller: Any, ledger: Ledger = LEDGER):
+        from prometheus_client import CollectorRegistry, Counter, Histogram
+
+        self.config = config
+        self.labels = Labels(controller)
+        self.registry = CollectorRegistry()
+        reg = self.registry
+        request = ["tier", "endpoint", "outcome", "status_class"]
+        if config.data_class_label:
+            request.append("data_class")
+        self.requests = Counter(
+            "routellm_requests",
+            "Requests answered, by entry tier, endpoint served, outcome and status class.",
+            request,
+            registry=reg,
+        )
+        self.duration = Histogram(
+            "routellm_request_duration_seconds",
+            "Time from request received to response sent (a stream: to its end).",
+            request,
+            buckets=DURATION_BUCKETS,
+            registry=reg,
+        )
+        self.win_rate = Histogram(
+            "routellm_router_win_rate",
+            "Strong-side win rate a router reported, per decision level.",
+            ["tier", "router"],
+            buckets=WIN_RATE_BUCKETS,
+            registry=reg,
+        )
+        self.picks = Counter(
+            "routellm_router_picks",
+            "Sides picked, per decision level.",
+            ["tier", "side"],
+            registry=reg,
+        )
+        self.forced = Counter(
+            "routellm_capability_forced",
+            "Decision levels where only one side could serve the request.",
+            ["tier"],
+            registry=reg,
+        )
+        self.fallbacks = Counter(
+            "routellm_fallbacks",
+            "Requests served by an endpoint other than the first one tried.",
+            ["tier", "endpoint"],
+            registry=reg,
+        )
+        self.sticky = Counter(
+            "routellm_sticky_routing",
+            "Session-affinity outcomes of requests that named a session.",
+            ["outcome"],
+            registry=reg,
+        )
+        self.cache_hits = Counter(
+            "routellm_cache_hits",
+            "Requests answered from the response cache.",
+            ["tier"],
+            registry=reg,
+        )
+        self.queue_wait = Histogram(
+            "routellm_upstream_queue_wait_seconds",
+            "Queue wait the upstream reported, when it reported one.",
+            ["endpoint"],
+            buckets=QUEUE_WAIT_BUCKETS,
+            registry=reg,
+        )
+        reg.register(StateCollector(controller, self.labels, ledger))
+
+    def record(self, obs: Observation, seconds: float) -> None:
+        """Record one finished request."""
+        lab = self.labels
+        path = obs.path if isinstance(obs.path, list) else []
+        levels = [level for level in path if isinstance(level, Mapping)]
+        entry = levels[0] if levels else {}
+        tier = lab.tier(entry.get("tier"))
+        endpoint = lab.endpoint(obs.endpoint)
+        values = {
+            "tier": tier,
+            "endpoint": endpoint,
+            "outcome": obs.outcome if obs.outcome in OUTCOMES else OTHER,
+            "status_class": status_class(obs.status),
+        }
+        if self.config.data_class_label:
+            values["data_class"] = lab.data_class(obs.data_class)
+        self.requests.labels(**values).inc()
+        self.duration.labels(**values).observe(seconds)
+
+        if obs.cached:
+            self.cache_hits.labels(tier=tier).inc()
+        if obs.queue_wait_ms is not None:
+            self.queue_wait.labels(endpoint=endpoint).observe(obs.queue_wait_ms / 1000)
+        if entry.get("sticky") in STICKY:
+            self.sticky.labels(outcome=entry["sticky"]).inc()
+        for level in levels:
+            level_tier = lab.tier(level.get("tier"))
+            rate = level.get("win_rate")
+            if isinstance(rate, int | float) and not isinstance(rate, bool):
+                router = lab.router(level.get("router"))
+                self.win_rate.labels(tier=level_tier, router=router).observe(rate)
+            side = lab.side(level)
+            if side is not None:
+                self.picks.labels(tier=level_tier, side=side).inc()
+            if level.get("capability_forced"):
+                self.forced.labels(tier=level_tier).inc()
+        # The walk is recorded only when the first endpoint tried did not answer.
+        if levels and (levels[-1].get("walk") or levels[-1].get("fallback_from")):
+            self.fallbacks.labels(tier=tier, endpoint=endpoint).inc()
+
+    def response(self):
+        """The scrape: the registry in the Prometheus text format."""
+        from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+        from starlette.responses import Response
+
+        return Response(generate_latest(self.registry), media_type=CONTENT_TYPE_LATEST)
+
+
+class StateCollector:
+    """Series read at scrape time: breakers, cooling, session bindings, the cost ledger.
+
+    The ledger is the process-wide one, so its series are the same in
+    every app of a process.
+    """
+
+    def __init__(self, controller: Any, labels: Labels, ledger: Ledger):
+        self.controller = controller
+        self.labels = labels
+        self.ledger = ledger
+
+    def collect(self):
+        yield from self._ledger()
+        resilience = getattr(self.controller, "resilience", None)
+        if resilience is not None:
+            yield from self._resilience(resilience)
+        affinity = getattr(self.controller, "session_affinity", None)
+        if affinity is not None:
+            from prometheus_client.core import GaugeMetricFamily
+
+            yield GaugeMetricFamily(
+                "routellm_session_affinity_bindings",
+                "Session bindings held in this process.",
+                value=len(affinity.store),
+            )
+
+    def _ledger(self):
+        from prometheus_client.core import CounterMetricFamily
+
+        totals: dict[str, list[float]] = {}
+        for (_principal, name), entry in self.ledger.snapshot().items():
+            row = totals.setdefault(self.labels.endpoint(name), [0, 0, 0.0, 0])
+            row[0] += entry.tokens_in
+            row[1] += entry.tokens_out
+            row[2] += entry.cost_usd
+            row[3] += entry.unpriced
+        families = [
+            CounterMetricFamily(name, text, labels=["endpoint"])
+            for name, text in (
+                ("routellm_input_tokens", "Prompt tokens the upstreams reported, by endpoint."),
+                ("routellm_output_tokens", "Completion tokens the upstreams reported."),
+                ("routellm_cost_usd", "List-price cost of priced requests, in USD."),
+                ("routellm_unpriced_requests", "Requests whose cost is unknown."),
+            )
+        ]
+        for endpoint, row in sorted(totals.items()):
+            for family, amount in zip(families, row, strict=True):
+                family.add_metric([endpoint], amount)
+        yield from families
+
+    def _resilience(self, resilience):
+        from prometheus_client.core import GaugeMetricFamily
+
+        from routellm.resilience import CircuitState
+
+        labels = self.labels
+        if resilience.config.cb_enabled:
+            state = GaugeMetricFamily(
+                "routellm_circuit_breaker_state",
+                "1 for the breaker's current state, 0 for the others.",
+                labels=["endpoint", "state"],
+            )
+            for name, breaker in sorted(resilience.cb_map.items()):
+                if labels.endpoint(name) != name:
+                    continue
+                for each in CircuitState:
+                    state.add_metric([name, each.value], float(breaker.state == each))
+            yield state
+
+        # Read without `cooling()`, which drops expired entries as it goes.
+        now = resilience.clock()
+        hot = {n for n, until in list(resilience.cooldowns.items()) if until > now}
+        cooling = GaugeMetricFamily(
+            "routellm_endpoint_cooling",
+            "1 while the endpoint is rate-limit cooling.",
+            labels=["endpoint"],
+        )
+        for name in sorted(labels.endpoints):
+            cooling.add_metric([name], float(name in hot))
+        yield cooling
+        yield GaugeMetricFamily(
+            "routellm_cooling_endpoints",
+            "Endpoints rate-limit cooling now.",
+            value=len(hot),
+        )

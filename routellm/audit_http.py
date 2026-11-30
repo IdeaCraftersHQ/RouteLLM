@@ -17,6 +17,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from routellm.audit import Auditor, AuditRecord, AuditUnavailable, current_audit
+from routellm.metrics import observe_settled
 
 logger = logging.getLogger(__name__)
 
@@ -117,10 +118,11 @@ def settle(
     """Write the request's event, then return `response` (or a 503 if it must not go).
 
     `fields` pass to the event: `phase`, `res`, `tokens_in`, `tokens_out`,
-    `cost_usd`, `baseline_cost_usd`.
+    `cost_usd`, `baseline_cost_usd`. The answer that leaves is also noted
+    for the request metrics.
     """
-    if trail is None:
-        return response
-    if trail.write(outcome, status=status, reason=reason, **fields):
-        return response
-    return unavailable(trail.record.request_id)
+    if trail is not None and not trail.write(outcome, status=status, reason=reason, **fields):
+        response = unavailable(trail.record.request_id)
+        outcome, status = "failed", 503
+    observe_settled(outcome, status, fields.get("res"))
+    return response

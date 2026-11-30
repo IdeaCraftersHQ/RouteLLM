@@ -1,0 +1,110 @@
+# Prometheus metrics
+
+The server can expose its request counts, latencies, routing decisions,
+breaker state and spend in the Prometheus text format at `GET /metrics`.
+It is off by default; a server without a `metrics:` section serves no
+such route (404) and never loads the client library.
+
+## Enable it
+
+Install the extra, then turn the section on:
+
+```sh
+pip install 'routellm[metrics]'
+```
+
+```yaml
+metrics:
+  enabled: true
+  data_class_label: false   # see "Labels" below
+```
+
+Unknown keys are refused at startup, as for every other section. With
+`enabled: true` and the package missing, the server refuses to start and
+names the extra to install. In the container image, build with
+`--build-arg EXTRAS=serve,metrics`.
+
+The scrape is authenticated like every other route: with an `auth:`
+section, Prometheus must send a bearer key the keys file knows. Without
+one, anyone who can reach the port can read the metrics.
+
+## Scrape config
+
+```yaml
+scrape_configs:
+  - job_name: routellm
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/routellm.key   # omit without `auth:`
+    static_configs:
+      - targets: ["routellm:6060"]
+```
+
+Give the scraper its own key and principal, so its access can be audited
+and revoked on its own. Scrapes are not counted as requests.
+
+## Metrics
+
+Request series are recorded once per request, when its response has been
+sent (a stream: when it ends). They cover every request answered through
+the routing pipeline and every request refused for its key, caller or
+body before routing (401, 403, 422, 508). Scrapes, `/health` and a
+served `/v1/models` are not counted.
+
+| Metric | Type | Labels | Meaning |
+|--------|------|--------|---------|
+| `routellm_requests_total` | counter | `tier`, `endpoint`, `outcome`, `status_class` | Requests answered |
+| `routellm_request_duration_seconds` | histogram | same | Request received to response sent; a stream to its end |
+| `routellm_router_win_rate` | histogram | `tier`, `router` | Strong-side win rate a router reported, per decision level |
+| `routellm_router_picks_total` | counter | `tier`, `side` | Side picked per decision level (`strong`, `weak`) |
+| `routellm_capability_forced_total` | counter | `tier` | Levels where only one side could serve the request |
+| `routellm_fallbacks_total` | counter | `tier`, `endpoint` | Requests served by an endpoint other than the first one tried |
+| `routellm_sticky_routing_total` | counter | `outcome` | Session affinity: `hit`, `miss`, `rebound`, `off` |
+| `routellm_cache_hits_total` | counter | `tier` | Requests answered from the response cache |
+| `routellm_upstream_queue_wait_seconds` | histogram | `endpoint` | Queue wait the upstream reported, when it did |
+| `routellm_input_tokens_total` | counter | `endpoint` | Prompt tokens the upstreams reported |
+| `routellm_output_tokens_total` | counter | `endpoint` | Completion tokens the upstreams reported |
+| `routellm_cost_usd_total` | counter | `endpoint` | List-price cost of priced requests, USD (a cache hit costs 0) |
+| `routellm_unpriced_requests_total` | counter | `endpoint` | Requests whose cost is unknown (no price, or no usage reported) |
+| `routellm_circuit_breaker_state` | gauge | `endpoint`, `state` | 1 for the breaker's state (`closed`, `open`, `half_open`), 0 for the others |
+| `routellm_endpoint_cooling` | gauge | `endpoint` | 1 while the endpoint is rate-limit cooling |
+| `routellm_cooling_endpoints` | gauge | | Endpoints cooling now |
+| `routellm_session_affinity_bindings` | gauge | | Session bindings held (with `session_affinity:` enabled) |
+
+`outcome` on the request series is `served`, `refused` or `failed`; a
+stream that breaks after its first chunk is `failed` with status class
+`2xx`, since its 200 had already been sent. `status_class` is `2xx`,
+`4xx` or `5xx`. `tier` on the request series is the entry tier; on the
+per-level series, the tier of that level (`none` for a flat pair).
+
+Token, cost and unpriced counts come from the server's cost ledger. The
+breaker, cooling and binding gauges are read when the scrape arrives.
+Retries inside one endpoint call are not counted; a move to another
+endpoint is a fallback.
+
+## Labels
+
+Every label value comes from a bounded set:
+
+- `tier`, `endpoint`, `router`: names from the config (and the
+  `--strong-model` / `--weak-model` pair). A name outside the config is
+  `other`; a request that never reached routing has `none`.
+- `outcome`, `status_class`, `side`, `state`: fixed enums.
+- `data_class`, only with `data_class_label: true`, on the two request
+  series: the request's validated data class (a class of the policy or
+  of the decision classifier), else `other`, or `none` when it has none.
+
+There is no label for the principal, the session id, the requested model
+string or any prompt or response content, and none can be configured.
+
+## Several workers
+
+Each process keeps its own registry. With `--workers N` (or several
+replicas), a scrape reaches one worker and reports that worker's counts
+only; multiprocess aggregation is not supported. Scrape each process on
+its own port, or run one worker per container and let Prometheus sum
+across targets. Counters start from zero when a process restarts.
+
+The cost ledger is per process as well, and shared by every app built in
+that process: its series are the same in each.

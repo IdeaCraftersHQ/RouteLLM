@@ -74,6 +74,11 @@ redact = ["presidio-analyzer==2.2.365", "spacy==3.8.16"]
 # cryptography 50.0.2 (Apache-2.0 OR BSD-3-Clause, released 2026-09-30,
 # pyca/cryptography; rsx analyze PASS; no advisories on OSV or PyPI).
 redact-encrypt = ["cryptography==50.0.2"]
+# `metrics`: the Prometheus endpoint (`metrics.enabled`), imported only
+# when enabled. prometheus-client 0.26.0 (Apache-2.0 AND BSD-2-Clause,
+# released 2026-07-24, prometheus/client_python; rsx analyze PASS; no
+# required dependencies; no advisories on OSV or PyPI).
+metrics = ["prometheus-client==0.26.0"]
 # A direct-URL dependency is rejected by PyPI, so this extra blocks an
 # upload of the package. Replace it with a version pin once hop-top-aim
 # is published.
