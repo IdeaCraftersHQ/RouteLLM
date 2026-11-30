@@ -112,7 +112,7 @@ OpenAPI schema. Rules:
 - a module that fails to import stops startup, naming the module (a dialect
   that silently vanishes is worse than one that refuses to start);
 - adapters import only the standard library, pydantic and `routellm`; never
-  `routellm.openai_server` (it parses `sys.argv` at import);
+  `routellm.openai_server` (`mount_adapters` hands them its pipeline);
 - `ROUTELLM_ADAPTER_MODULES=pkg.mod,other.mod` imports extra modules, for
   adapters kept outside this package (the harness uses it for its
   reference adapter).

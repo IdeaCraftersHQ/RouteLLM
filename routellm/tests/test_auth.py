@@ -164,6 +164,7 @@ if {keys_file!r}:
 open({config!r}, "w").write(json.dumps(cfg))
 
 import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 
 MESSAGES = [{{"role": "user", "content": "hello"}}]
@@ -332,7 +333,7 @@ def test_clear_text_key_file_stops_startup_without_echoing_it(tmp_path):
         f"import sys; sys.argv=['x','--config',{str(config)!r}]\n"
         "import routellm.openai_server as s\n"
         "from fastapi.testclient import TestClient\n"
-        "with TestClient(s.app): pass\n"
+        "with TestClient(s.create_app(s.ServerSettings.from_args(s.parse_args()))): pass\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", code],

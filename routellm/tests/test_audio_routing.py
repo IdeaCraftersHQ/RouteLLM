@@ -252,6 +252,7 @@ import json, sys
 from unittest.mock import AsyncMock, MagicMock
 sys.argv = {argv!r}
 import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 
 res = MagicMock()

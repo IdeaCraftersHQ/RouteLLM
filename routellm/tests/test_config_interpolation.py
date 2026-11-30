@@ -274,6 +274,7 @@ open({config!r}, "w").write(
 )
 sys.argv = ["x", "--config", {config!r}, "--routers", "random"]
 import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 with TestClient(server.app, raise_server_exceptions=False) as client:
     server.CONTROLLER.resilience.config.max_retries = 0

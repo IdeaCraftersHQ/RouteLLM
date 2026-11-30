@@ -39,6 +39,7 @@ open({config!r}, "w").write(json.dumps({{
 }}))
 
 import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 
 TOOLS = [{{"type": "function", "function": {{

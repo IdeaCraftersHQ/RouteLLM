@@ -130,6 +130,7 @@ logging.getLogger().addHandler(Keep())
 logging.getLogger().addHandler(logging.StreamHandler(sys.stderr))
 
 import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 
 plan = json.loads(open(os.path.join(work, "plan.json")).read())

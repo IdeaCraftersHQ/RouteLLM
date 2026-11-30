@@ -1,0 +1,52 @@
+# The gateway in front of one local OpenAI-compatible upstream (Ollama).
+#
+#   docker compose -f examples/compose/compose.yaml up -d --build
+#   curl -s http://127.0.0.1:6060/v1/chat/completions \
+#     -H 'Content-Type: application/json' \
+#     -d '{"model": "default", "messages": [{"role": "user", "content": "Hi"}]}'
+#
+# The first start pulls the model into the `models` volume. See docs/deploy.md.
+
+services:
+  gateway:
+    build: ../..
+    image: routellm:local
+    # Loopback only: config.yaml configures no `auth:`.
+    ports:
+      - "127.0.0.1:6060:6060"
+    volumes:
+      - ./config.yaml:/etc/routellm/config.yaml:ro
+    environment:
+      # Ollama ignores the key; the OpenAI client still wants one set.
+      UPSTREAM_API_KEY: unused
+    depends_on:
+      model:
+        condition: service_completed_successfully
+
+  upstream:
+    image: ollama/ollama:0.13.0
+    # A `local` endpoint must name a non-public host; a bare service name
+    # does not count, an `.internal` one does.
+    networks:
+      default:
+        aliases: [upstream.internal]
+    volumes:
+      - models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # One-shot: pulls the model the config names, then exits.
+  model:
+    image: ollama/ollama:0.13.0
+    environment:
+      OLLAMA_HOST: upstream.internal:11434
+    command: ["pull", "qwen2.5:0.5b"]
+    depends_on:
+      upstream:
+        condition: service_healthy
+
+volumes:
+  models:

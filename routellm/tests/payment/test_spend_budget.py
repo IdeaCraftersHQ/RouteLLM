@@ -1016,6 +1016,7 @@ def in_server(argv, body):
         import json, sys
         sys.argv = {argv!r}
         import routellm.openai_server as server
+        server.args = server.ServerSettings.from_args(server.parse_args())
         """
     ) + textwrap.dedent(body)
 
@@ -1129,6 +1130,7 @@ def test_the_server_hands_one_budget_to_both_seams():
 
         from routellm import openai_server as server
         from routellm.endpoints import EndpointRegistry
+        app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 
         server.build_registry = staticmethod(
             lambda file_config, origin, resolve=None: EndpointRegistry.from_config({CONFIG!r})
@@ -1138,7 +1140,7 @@ def test_the_server_hands_one_budget_to_both_seams():
         )()
 
         async def main():
-            async with server.lifespan(None):
+            async with server.lifespan(app):
                 import litellm
                 transport = litellm.aclient_session._transport
                 controller = server.CONTROLLER

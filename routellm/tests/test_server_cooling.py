@@ -18,6 +18,7 @@ import json, sys
 sys.argv = ["x", "--routers", "random"]
 from fastapi.testclient import TestClient
 import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from routellm.resilience import EndpointsCooling
 
 MESSAGES = [{"role": "user", "content": "hi"}]

@@ -1,0 +1,42 @@
+name: Server Image
+
+# Builds the server image from the root Dockerfile. Build only: nothing is
+# pushed and no registry is logged in to.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "routellm/**"
+      - ".github/workflows/server-image.yml"
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "routellm/**"
+      - ".github/workflows/server-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: routellm:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

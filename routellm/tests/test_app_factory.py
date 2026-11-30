@@ -1,0 +1,247 @@
+"""The application factory and the command line that wraps it.
+
+`create_app` builds the app from explicit settings, so one process can
+build several; importing the module builds nothing and reads no flags.
+`python -m routellm.openai_server` parses its flags into the same
+settings, and `create_app_from_env` serves `uvicorn --factory`.
+"""
+
+import json
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_IMPORT_PROBE = """
+import json, os, sys
+sys.argv = ["x", "--no-such-flag"]
+import routellm.openai_server as server
+print(json.dumps({
+    "has_app": hasattr(server, "app"),
+    "controller": server.CONTROLLER is None,
+    "tokenizers_env": "TOKENIZERS_PARALLELISM" in os.environ,
+}))
+"""
+
+
+@pytest.mark.slow
+def test_import_reads_no_flags_and_builds_nothing(tmp_path):
+    """An argv the parser would reject does not stop the import."""
+    result = subprocess.run(
+        [sys.executable, "-c", _IMPORT_PROBE],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        env={"PYTHONPATH": str(REPO_ROOT), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    probe = json.loads(result.stdout.strip().splitlines()[-1])
+    assert probe == {"has_app": False, "controller": True, "tokenizers_env": False}
+
+
+@pytest.fixture
+def server(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    import routellm.openai_server as module
+
+    return module
+
+
+def _model_ids(app) -> list[str]:
+    with TestClient(app) as client:
+        return [m["id"] for m in client.get("/v1/models").json()["data"]]
+
+
+def test_two_apps_in_one_process_keep_their_own_settings(server):
+    first = server.create_app(routers=["random"], default_threshold=0.25)
+    second = server.create_app(
+        routers=["random"], default_threshold=0.75, strong_model="big", weak_model="small"
+    )
+
+    assert _model_ids(first) == ["router-random-0.25"]
+    assert _model_ids(second) == ["default", "router-random-0.75"]
+    # Built second, served second: the first app still has its own.
+    assert _model_ids(first) == ["router-random-0.25"]
+
+
+def test_factory_reads_the_config_it_is_given(server, tmp_path):
+    config = tmp_path / "gateway.yaml"
+    config.write_text(
+        "endpoints:\n"
+        "  big: {model: m_big}\n"
+        "  small: {model: m_small}\n"
+        "tiers:\n"
+        "  default: {router: random, strong: big, weak: small}\n"
+    )
+
+    app = server.create_app(server.ServerSettings(config=str(config), routers=["random"]))
+
+    assert "default" in _model_ids(app)
+
+
+def test_factory_refuses_half_a_pair(server):
+    with pytest.raises(ValueError, match="--strong-model and --weak-model must be given together"):
+        server.create_app(strong_model="big")
+
+
+def test_a_mounted_app_serves_once_its_parent_runs_its_lifespan(server):
+    from contextlib import asynccontextmanager
+
+    from fastapi import FastAPI
+
+    gateway = server.create_app(default_threshold=0.2)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with gateway.router.lifespan_context(gateway):
+            yield
+
+    parent = FastAPI(lifespan=lifespan)
+    parent.mount("/llm", gateway)
+
+    with TestClient(parent) as client:
+        ids = [m["id"] for m in client.get("/llm/v1/models").json()["data"]]
+    assert ids == ["router-random-0.2"]
+
+
+def test_health_answers(server):
+    with TestClient(server.create_app()) as client:
+        assert client.get("/health").json() == {"status": "online"}
+
+
+def test_adapter_routes_are_mounted_on_every_app(server):
+    app = server.create_app()
+    assert app.url_path_for("create_chat_completion") == "/v1/chat/completions"
+    assert "/v1/messages" in {getattr(r, "path", None) for r in app.routes}
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def launched(server, monkeypatch):
+    """Run `main` with `uvicorn.run` captured instead of serving."""
+    calls = []
+    monkeypatch.setattr(server.uvicorn, "run", lambda app, **kw: calls.append((app, kw)))
+    # Set first so the variable `main` exports is undone after the test.
+    monkeypatch.setenv(server.SERVER_ARGS_ENV, "")
+    monkeypatch.delenv(server.SERVER_ARGS_ENV)
+    return calls
+
+
+def test_cli_hands_its_flags_to_the_factory(server, launched):
+    server.main(
+        [
+            "--routers",
+            "random",
+            "--default-threshold",
+            "0.4",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "7070",
+            "--no-user-config",
+        ]
+    )
+
+    ((app, kw),) = launched
+    assert kw["host"] == "0.0.0.0"
+    assert kw["port"] == 7070
+    settings = app.state.settings
+    assert settings.host == "0.0.0.0"
+    assert settings.default_threshold == 0.4
+    assert settings.no_user_config is True
+    assert _model_ids(app) == ["router-random-0.4"]
+
+
+def test_cli_rejects_half_a_pair(server, launched):
+    with pytest.raises(SystemExit) as exc:
+        server.main(["--strong-model", "big"])
+    assert exc.value.code == 2
+    assert launched == []
+
+
+def test_cli_workers_start_the_env_factory_with_the_same_flags(server, launched, monkeypatch):
+    argv = ["--routers", "random", "--default-threshold", "0.6", "--workers", "2"]
+    server.main(argv)
+
+    ((target, kw),) = launched
+    assert target == "routellm.openai_server:create_app_from_env"
+    assert kw["factory"] is True
+    assert kw["workers"] == 2
+    # A worker process sees the environment main left behind.
+    app = server.create_app_from_env()
+    assert app.state.settings.default_threshold == 0.6
+
+
+def test_env_factory_without_flags_uses_the_defaults(server, monkeypatch):
+    monkeypatch.delenv(server.SERVER_ARGS_ENV, raising=False)
+    assert server.create_app_from_env().state.settings == server.ServerSettings()
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _get(url: str):
+    with urllib.request.urlopen(url, timeout=2) as response:
+        return json.loads(response.read())
+
+
+@pytest.mark.slow
+def test_uvicorn_factory_serves_from_the_environment(tmp_path):
+    port = _free_port()
+    env = {
+        "PYTHONPATH": str(REPO_ROOT),
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+        "ROUTELLM_SYSTEM_CONFIG": str(tmp_path / "none.yaml"),
+        "ROUTELLM_SERVER_ARGS": "--routers random --default-threshold 0.3",
+    }
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "--factory",
+            "routellm.openai_server:create_app_from_env",
+            "--port",
+            str(port),
+        ],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        base = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                health = _get(f"{base}/health")
+                break
+            except OSError:
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    proc.kill()
+                    pytest.fail(proc.stdout.read())
+                time.sleep(0.2)
+        assert health == {"status": "online"}
+        models = [m["id"] for m in _get(f"{base}/v1/models")["data"]]
+        assert models == ["router-random-0.3"]
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)

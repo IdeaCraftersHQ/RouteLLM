@@ -65,6 +65,7 @@ import json, sys
 from unittest.mock import MagicMock
 sys.argv = ["x", "--config", {str(config)!r}, "--routers", "random"]
 import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 
 seen = {{}}

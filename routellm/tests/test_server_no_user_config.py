@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import sys
-from argparse import Namespace
 
 import pytest
 import yaml
@@ -40,13 +39,9 @@ def _boot(server, monkeypatch, tmp_path, no_user_config):
         raise RuntimeError("stop")
 
     monkeypatch.setattr(server, "build_registry", stop)
-    monkeypatch.setattr(
-        server,
-        "args",
-        Namespace(config=None, no_user_config=no_user_config, strict_registry=False),
-    )
+    app = server.create_app(config=None, no_user_config=no_user_config, strict_registry=False)
     with pytest.raises(RuntimeError, match="stop"):
-        with TestClient(server.app):
+        with TestClient(app):
             pass
     return seen["data"]
 

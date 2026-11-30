@@ -772,6 +772,7 @@ def test_the_server_builds_limits_from_the_flag_and_the_config():
         import json, sys
         sys.argv = ["openai_server", "--max-payment", "$0.01"]
         import routellm.openai_server as server
+        server.args = server.ServerSettings.from_args(server.parse_args())
         from routellm.endpoints import EndpointRegistry
 
         registry = EndpointRegistry.from_config({CONFIG!r})
@@ -828,6 +829,7 @@ def test_the_server_hands_the_limits_to_both_seams():
 
         import routellm.openai_server as server
         from routellm.endpoints import EndpointRegistry
+        app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 
         server.build_registry = (
             lambda file_config, origin, resolve=None: EndpointRegistry.from_config({CONFIG!r})
@@ -837,7 +839,7 @@ def test_the_server_hands_the_limits_to_both_seams():
         )()
 
         async def main():
-            async with server.lifespan(None):
+            async with server.lifespan(app):
                 import litellm
                 transport = litellm.aclient_session._transport
                 controller = server.CONTROLLER

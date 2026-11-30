@@ -1,14 +1,17 @@
 .git
 .github
-__pycache__
-*.pyc
-*.pyo
+**/__pycache__
+**/*.pyc
+**/*.pyo
 *.egg-info
 dist/
 build/
-.pytest_cache
+.venv*
+**/.pytest_cache
 .mypy_cache
-.ruff_cache
+**/.ruff_cache
+.xray*
+*.db
 *.onnx
 !models/triton/**/*.onnx
 .env
@@ -17,6 +20,10 @@ build/
 assets/
 benchmarks/
 examples/
+extensions/
 docs/
 *.md
+# The package metadata names README.md as its readme; the build needs it.
+!README.md
 !models/export/requirements.txt
+routellm/tests/

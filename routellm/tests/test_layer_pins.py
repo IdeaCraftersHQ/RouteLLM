@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import sys
-from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -319,12 +318,7 @@ def server():
 
 
 def _boot(server, monkeypatch):
-    monkeypatch.setattr(
-        server,
-        "args",
-        Namespace(config=None, no_user_config=False, strict_registry=False),
-    )
-    with TestClient(server.app):
+    with TestClient(server.create_app(config=None, no_user_config=False, strict_registry=False)):
         pass
 
 

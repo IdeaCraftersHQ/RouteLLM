@@ -21,6 +21,7 @@ import json, sys
 from unittest.mock import MagicMock
 sys.argv = {argv!r}
 import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 
 seen = {{}}
@@ -246,7 +247,7 @@ def test_host_flag_is_accepted_and_defaults_to_loopback():
         "import json, sys;"
         "sys.argv = {argv!r};"
         "import routellm.openai_server as server;"
-        "print(json.dumps({{'host': server.args.host}}))"
+        "print(json.dumps({{'host': server.parse_args().host}}))"
     )
 
     def _host(argv):

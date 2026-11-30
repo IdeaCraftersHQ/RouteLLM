@@ -8,9 +8,11 @@ import json
 import logging
 import math
 import os
+import shlex
 import sys
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal
 
 import fastapi
@@ -74,7 +76,6 @@ from routellm.transcription import TranscriptionError
 from routellm.transform import TransformError
 from routellm.video import VideoError, has_video
 
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
 CONTROLLER = None
 #: The loaded `policy:` file, or None when the config names none.
 POLICY = None
@@ -95,6 +96,58 @@ IMPLICIT_WEAK = "implicit_weak"
 #: registered as an endpoint and never advertised on `/v1/models`.
 LEGACY_STRONG = "gpt-4-1106-preview"
 LEGACY_WEAK = "anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1"
+
+
+#: Told when only one of the two model flags is given. One alone would
+#: silently pair with the historic default for the other, which is never
+#: what the caller meant.
+HALF_PAIR = (
+    "--strong-model and --weak-model must be given together: one alone "
+    "cannot form a pair. Pass both, or neither and define a 'default' "
+    "tier in --config."
+)
+
+
+@dataclass
+class ServerSettings:
+    """The settings a server app is built from.
+
+    Field names and defaults match the command-line flags, less the ones
+    that only concern the process (`--port`, `--workers`, `--verbose`).
+
+    `host` binds nothing here; the runner binds. It is the interface the
+    server is told it listens on, so a wider one without `auth:` is
+    warned about at startup.
+    """
+
+    config: str | None = None
+    no_user_config: bool = False
+    host: str = "127.0.0.1"
+    routers: list[str] = field(default_factory=lambda: ["random"])
+    base_url: str | None = None
+    api_key: str | None = None
+    strong_model: str | None = None
+    weak_model: str | None = None
+    strict_registry: bool = False
+    allow_remote_embeddings: bool = False
+    default_threshold: float = 0.5
+    payment_provider: str | None = None
+    wallet_key_env: str = "ROUTELLM_WALLET_KEY"
+    payment_budget: str | None = None
+    max_payment: str | None = None
+
+    def __post_init__(self):
+        if bool(self.strong_model) != bool(self.weak_model):
+            raise ValueError(HALF_PAIR)
+
+    @classmethod
+    def from_args(cls, namespace: argparse.Namespace) -> "ServerSettings":
+        """The settings a parsed command line describes."""
+        return cls(**{f.name: getattr(namespace, f.name) for f in fields(cls)})
+
+
+#: Settings of the app being served: set by its lifespan, defaults until then.
+args = ServerSettings()
 
 
 def legacy_pair() -> tuple[str, str]:
@@ -517,7 +570,8 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 @asynccontextmanager
 async def lifespan(app):
-    global CONTROLLER
+    global CONTROLLER, args
+    args = app.state.settings
 
     # The config is discovered, not named: system, user, project, then
     # ROUTELLM_CONFIG and `--config`, each merged onto the last. The
@@ -652,7 +706,19 @@ async def lifespan(app):
     AUDIT = None
 
 
-app = fastapi.FastAPI(lifespan=lifespan)
+#: Routes and exception handlers every app built by `create_app` carries.
+api = fastapi.APIRouter()
+EXCEPTION_HANDLERS: dict[type[Exception], Callable] = {}
+
+
+def _handles(exc: type[Exception]):
+    """Register the decorated function as the handler for `exc`."""
+
+    def register(handler):
+        EXCEPTION_HANDLERS[exc] = handler
+        return handler
+
+    return register
 
 
 class Unauthorized(Exception):
@@ -703,7 +769,7 @@ def _early_trail(request: Request) -> "Trail | None":
     return Trail.start(AUDIT, request, None, "compare" if path == "/v1/compare" else "chat")
 
 
-@app.exception_handler(Unauthorized)
+@_handles(Unauthorized)
 async def _unauthorized(request: Request, _exc: Unauthorized) -> JSONResponse:
     response = JSONResponse(
         {"object": "error", "message": "Missing or invalid bearer key"},
@@ -713,7 +779,7 @@ async def _unauthorized(request: Request, _exc: Unauthorized) -> JSONResponse:
     return settle(_early_trail(request), response, "refused", 401, "unauthorized")
 
 
-@app.exception_handler(ClientNotListed)
+@_handles(ClientNotListed)
 async def _client_not_listed(request: Request, exc: ClientNotListed) -> JSONResponse:
     response = JSONResponse(
         {
@@ -725,7 +791,7 @@ async def _client_not_listed(request: Request, exc: ClientNotListed) -> JSONResp
     return settle(_early_trail(request), response, "refused", 403, "client_not_listed")
 
 
-@app.exception_handler(RequestValidationError)
+@_handles(RequestValidationError)
 async def _invalid_request(request: Request, exc: RequestValidationError):
     from fastapi.exception_handlers import request_validation_exception_handler
 
@@ -968,7 +1034,7 @@ def refuse_loops(http_request: Request) -> None:
         raise LoopDetected
 
 
-@app.exception_handler(LoopDetected)
+@_handles(LoopDetected)
 async def _loop_detected(request: Request, _exc: LoopDetected) -> JSONResponse:
     response = JSONResponse(
         ErrorResponse(message=f"Loop detected: request already carries {HOP_HEADER}").model_dump(),
@@ -977,7 +1043,7 @@ async def _loop_detected(request: Request, _exc: LoopDetected) -> JSONResponse:
     return settle(_early_trail(request), response, "refused", 508, "loop_detected")
 
 
-@app.post(
+@api.post(
     "/v1/chat/completions",
     dependencies=[fastapi.Depends(require_principal), fastapi.Depends(refuse_loops)],
 )
@@ -1166,7 +1232,7 @@ class CompareRequest(ChatCompletionRequest):
     measure_ttft: bool | None = None
 
 
-@app.post(
+@api.post(
     "/v1/compare",
     dependencies=[fastapi.Depends(require_principal), fastapi.Depends(refuse_loops)],
 )
@@ -1245,7 +1311,7 @@ async def create_comparison(request: CompareRequest, http_request: Request):
     return settle(trail, JSONResponse(content=body), "served", 200)
 
 
-@app.get("/v1/models", dependencies=[fastapi.Depends(require_principal)])
+@api.get("/v1/models", dependencies=[fastapi.Depends(require_principal)])
 async def list_models():
     """List every model name this server answers to.
 
@@ -1335,14 +1401,10 @@ def _routellm_extension(model_id: str, tier_names: set) -> dict:
     return extension
 
 
-@app.get("/health")
+@api.get("/health")
 async def health_check():
     """Health check endpoint."""
     return JSONResponse(content={"status": "online"})
-
-
-# Every module of `routellm/adapters/` mounts its dialect's routes here.
-mount_adapters(app, sys.modules[__name__])
 
 
 parser = argparse.ArgumentParser(description="An OpenAI-compatible API server for LLM routing.")
@@ -1474,25 +1536,84 @@ parser.add_argument(
         "lower it. Unset keeps the payment library's own default ceiling."
     ),
 )
-args = parser.parse_args()
 
-# A flat pair needs both sides. One alone would silently pair with the
-# historic default for the other, which is never what the caller meant.
-if bool(args.strong_model) != bool(args.weak_model):
-    parser.error(
-        "--strong-model and --weak-model must be given together: one alone "
-        "cannot form a pair. Pass both, or neither and define a 'default' "
-        "tier in --config."
+
+def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastapi.FastAPI:
+    """Build the server app from `settings`, with any field overridden by keyword.
+
+    Nothing is loaded until the app's lifespan starts: the config, the
+    registry and the controller are built then, from these settings. The
+    controller and the other per-request state live at module level, so
+    one process serves one app at a time; build several, serve one.
+
+    Raises
+    ------
+    ValueError
+        If only one of `strong_model` and `weak_model` is set.
+    """
+    settings = replace(settings or ServerSettings(), **overrides)
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    app = fastapi.FastAPI(lifespan=lifespan)
+    app.state.settings = settings
+    for exc, handler in EXCEPTION_HANDLERS.items():
+        app.add_exception_handler(exc, handler)
+    app.include_router(api)
+    # Every module of `routellm/adapters/` mounts its dialect's routes here.
+    mount_adapters(app, sys.modules[__name__])
+    return app
+
+
+#: Command-line flags `create_app_from_env` reads, as one shell-quoted string.
+SERVER_ARGS_ENV = "ROUTELLM_SERVER_ARGS"
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the server's flags, exiting with a usage error as argparse does."""
+    namespace = parser.parse_args(argv)
+    if bool(namespace.strong_model) != bool(namespace.weak_model):
+        parser.error(HALF_PAIR)
+    return namespace
+
+
+def create_app_from_env() -> fastapi.FastAPI:
+    """Build the app from the flags in `ROUTELLM_SERVER_ARGS`, or the defaults.
+
+    The factory for `uvicorn --factory routellm.openai_server:create_app_from_env`.
+    The config itself is discovered as usual (system, user, project,
+    `ROUTELLM_CONFIG`). `--port` and `--workers` are ignored: the runner
+    binds and forks.
+    """
+    namespace = parse_args(shlex.split(os.environ.get(SERVER_ARGS_ENV, "")))
+    if namespace.verbose:
+        logging.basicConfig(level=logging.INFO)
+    return create_app(ServerSettings.from_args(namespace))
+
+
+def main(argv: list[str] | None = None) -> None:
+    """`python -m routellm.openai_server`: parse the flags and serve."""
+    namespace = parse_args(argv)
+    if namespace.verbose:
+        logging.basicConfig(level=logging.INFO)
+    print("Launching server with routers:", namespace.routers)
+    if namespace.workers > 1:
+        # Each worker imports the app in a fresh process, so the flags
+        # reach it through the environment.
+        os.environ[SERVER_ARGS_ENV] = shlex.join(sys.argv[1:] if argv is None else argv)
+        app, factory = "routellm.openai_server:create_app_from_env", True
+    else:
+        app, factory = create_app(ServerSettings.from_args(namespace)), False
+    uvicorn.run(
+        app,
+        factory=factory,
+        port=namespace.port,
+        host=namespace.host,
+        workers=namespace.workers,
     )
 
-if args.verbose:
-    logging.basicConfig(level=logging.INFO)
 
 if __name__ == "__main__":
-    print("Launching server with routers:", args.routers)
-    uvicorn.run(
-        "routellm.openai_server:app",
-        port=args.port,
-        host=args.host,
-        workers=args.workers,
-    )
+    # Serve from the importable module rather than `__main__`, so its
+    # module-level state is the one `routellm.openai_server` exposes.
+    from routellm.openai_server import main as _main
+
+    _main()

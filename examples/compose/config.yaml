@@ -1,0 +1,22 @@
+# Mounted at /etc/routellm/config.yaml, the system layer.
+#
+# One endpoint on the local upstream, and a `default` tier over it, so a
+# request for model `default` answers. Add a second endpoint (a larger
+# local model, or a hosted one) and point `strong` at it to route between
+# the two.
+
+endpoints:
+  local_small:
+    # `openai/` reaches any OpenAI-compatible server through litellm; the
+    # model id is the one the upstream lists under `/v1/models`.
+    model: openai/qwen2.5:0.5b
+    api_base: http://upstream.internal:11434/v1
+    api_key_env: UPSTREAM_API_KEY
+    tags: [local]
+
+tiers:
+  default:
+    router: random
+    threshold: 0.5
+    strong: local_small
+    weak: local_small

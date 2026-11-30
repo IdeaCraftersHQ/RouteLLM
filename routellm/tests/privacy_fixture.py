@@ -612,6 +612,7 @@ ROUTER_CLS["emb"] = _Emb
 for module in pf.CASE_MODULES:
     importlib.import_module(module)
 import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 out = {{}}
 with TestClient(server.app, raise_server_exceptions=False) as client:
