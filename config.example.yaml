@@ -102,6 +102,23 @@ resilience:
   rate_limit_reset_headers: [retry-after, x-ratelimit-reset]
   rate_limit_daily_markers: [per-day, per day, daily]
 
+# Session-sticky routing. Off unless enabled. A request naming a session
+# (`X-RouteLLM-Session` header, else `metadata.session_id`) is steered
+# by what earlier turns of that session were given, so a conversation
+# stops flipping between models and keeps the provider's prompt cache.
+# `endpoint` reuses the endpoint that served the last turn; `floor` never
+# routes below the strongest side a level has served the session. The
+# binding is keyed on caller, effective data class and session id, and
+# is reused only when it passes every check the request would apply
+# anyway (capabilities, class, gates, cooldown, breaker). Header
+# `X-RouteLLM-Session-Affinity: off` skips it for one request. Bindings
+# are in memory, per process. See docs/sessions.md.
+session_affinity:
+  enabled: false
+  mode: endpoint          # endpoint | floor
+  ttl_s: 1800             # idle seconds before a binding is dropped
+  max_sessions: 10000     # least recently used dropped beyond this
+
 # Advisory context cost of audio, in tokens per second of audio. The
 # token counter cannot count audio, so without this a long clip would add
 # nothing to the context estimate and could not be refused for size. A WAV

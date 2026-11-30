@@ -64,8 +64,10 @@ from routellm.server_config import (
     build_embedding_endpoint,
     build_quality_manager,
     build_resilience_config,
+    build_session_affinity_config,
     build_transforms,
 )
+from routellm.session_affinity import opted_out
 from routellm.stream_guard import StreamFrame, StreamGuard
 from routellm.transcription import TranscriptionError
 from routellm.transform import TransformError
@@ -637,6 +639,7 @@ async def lifespan(app):
         embedding_endpoint=build_embedding_endpoint(file_config),
         allow_remote_embeddings=args.allow_remote_embeddings,
         transforms=build_transforms(file_config, config_origin, loaded.resolve_path),
+        session_affinity=build_session_affinity_config(file_config),
     )
     if AUDIT is not None:
         AUDIT.resolve = _endpoint_facts
@@ -1054,6 +1057,7 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
             compare=http_request.headers.get(COMPARE_HEADER),
             hints=hints,
             session=session_of(http_request.headers, request.metadata),
+            sticky=not opted_out(http_request.headers),
             **forwarded,
         )
     except PolicyDenied as e:

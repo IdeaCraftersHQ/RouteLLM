@@ -22,6 +22,7 @@ from routellm.comparison import ComparisonConfig
 from routellm.config import ConfigError
 from routellm.quality import FineTuneConfig, QualityManager
 from routellm.resilience import ResilienceConfig
+from routellm.session_affinity import SessionAffinityConfig
 from routellm.transform import load_transforms
 
 SERVER_SECTIONS = (
@@ -33,6 +34,7 @@ SERVER_SECTIONS = (
     "embeddings",
     "transforms",
     "redact",
+    "session_affinity",
 )
 
 
@@ -135,6 +137,13 @@ def build_comparison_config(file_config: dict | None) -> ComparisonConfig:
     error rather than a limit that quietly never applied.
     """
     return _validate(ComparisonConfig, "comparison", _section(file_config, "comparison"))
+
+
+def build_session_affinity_config(file_config: dict | None) -> SessionAffinityConfig:
+    """Return the session affinity settings; disabled unless the config enables it."""
+    return _validate(
+        SessionAffinityConfig, "session_affinity", _section(file_config, "session_affinity")
+    )
 
 
 def build_quality_manager(

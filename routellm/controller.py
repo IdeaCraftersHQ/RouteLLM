@@ -65,6 +65,7 @@ from routellm.routing import (
     resolve_tier,
     sibling_of,
 )
+from routellm.session_affinity import SessionAffinity, SessionAffinityConfig, Steer, blocked
 from routellm.streaming import RoutedStream
 from routellm.strict import check_pair, check_strict_registry
 from routellm.traffic import NoAllowedTarget, TrafficManager
@@ -185,6 +186,7 @@ class Controller:
         embedding_endpoint: str | None = None,
         allow_remote_embeddings: bool = False,
         transforms: list | None = None,
+        session_affinity: SessionAffinityConfig | None = None,
     ):
         """Initialize controller with routers and configuration.
 
@@ -276,6 +278,9 @@ class Controller:
             the tier its rules pick, and its effective class also counts
             its routing policy's default. Needs `policy`; validated
             against the registry, the policy and the decision step here.
+        session_affinity : SessionAffinityConfig, optional
+            Session-sticky routing. None, or a disabled config, keeps
+            no bindings and the request path is untouched.
 
         Raises
         ------
@@ -489,6 +494,11 @@ class Controller:
         self.comparison = (
             ComparisonManager(comparison_config, self)
             if comparison_config is not None and comparison_config.enabled
+            else None
+        )
+        self.session_affinity = (
+            SessionAffinity(session_affinity, self.endpoints)
+            if session_affinity is not None and session_affinity.enabled
             else None
         )
 
@@ -1143,6 +1153,7 @@ class Controller:
         reqs=None,
         decision=None,
         route_record=None,
+        steer: Steer | None = None,
     ) -> tuple[str, list[dict[str, Any]], ModelPair | None]:
         """Choose one endpoint for a prompt and record how it was chosen.
 
@@ -1168,6 +1179,9 @@ class Controller:
         reqs : Requirements, optional
             What the request needs. None, or an empty one, leaves every
             level's router call where it was.
+        steer : Steer, optional
+            The session's binding, which may take a level's side in
+            place of its router; see `routellm.session_affinity`.
 
         Returns
         -------
@@ -1193,6 +1207,10 @@ class Controller:
             "default_threshold": self.default_threshold,
         }
 
+        run = functools.partial(self._run_router, data_class=data_class, route_policy=route_policy)
+        if steer is not None:
+            run = steer.wrap(run, self._validate_router_threshold)
+
         # A traffic rule bypasses the tree outright, so it is consulted
         # first: classifying a prompt whose tier is about to be thrown
         # away would be paid for and never used.
@@ -1213,9 +1231,7 @@ class Controller:
                 prompt,
                 inherited,
                 self.endpoints,
-                functools.partial(
-                    self._run_router, data_class=data_class, route_policy=route_policy
-                ),
+                run,
                 requirements=reqs,
                 check=self._can_serve,
                 error_cls=route_error(RoutingError),
@@ -1265,9 +1281,7 @@ class Controller:
 
         gate: list[dict[str, str]] = []
         if forced is None:
-            picked, win_rate, *gate = self._run_router(
-                level["router"], level["threshold"], prompt, pair, data_class, route_policy
-            )
+            picked, win_rate, *gate = run(level["router"], level["threshold"], prompt, pair)
         else:
             picked, win_rate = forced[0], None
 
@@ -1649,6 +1663,24 @@ class Controller:
         if spec is None or spec.treatment != "raw":
             return namespace, "none"
         return namespace, spec.cache or "none"
+
+    def _steer(self, session, sticky, reqs, declared_class, decision, effective) -> Steer | None:
+        """Start the request's session steering; None when it has none.
+
+        Keyed on the caller and the effective class beside the session
+        id, and checked with the same `_can_serve` every candidate passes.
+        """
+        if self.session_affinity is None:
+            return None
+        principal = current_principal.get()
+        return self.session_affinity.begin(
+            session,
+            principal.principal if principal is not None else None,
+            self._request_class(declared_class, decision, effective),
+            enabled=sticky,
+            can_serve=lambda name: self._can_serve(name, reqs),
+            is_blocked=lambda name: blocked(self.resilience, name),
+        )
 
     def batch_calculate_win_rate(self, prompts, router: str, max_workers: int | None = None):
         """Score every prompt's strong win rate with one router.
@@ -2365,6 +2397,7 @@ class Controller:
         attributes: RequestAttributes | None = None,
         hints: dict[str, Any] | None = None,
         session: str | None = None,
+        sticky: bool = True,
         **kwargs,
     ):
         if principal is not None:
@@ -2420,6 +2453,7 @@ class Controller:
             policy=route_record.policy if route_record is not None else None,
         )
         reqs = self._check_entry_tier(tier, declared_class, decision, reqs, effective)
+        steer = self._steer(session, sticky, reqs, declared_class, decision, effective)
 
         # 1. Route: traffic rules and middleware bypass the tree, a tier
         #    walks it, and a bare pair routes flat. Each side is checked
@@ -2433,6 +2467,7 @@ class Controller:
             reqs,
             decision=decision,
             route_record=route_record,
+            steer=steer,
         )
         area = self._area_of(path)
 
@@ -2442,6 +2477,10 @@ class Controller:
         model_to_use, models_to_try, sibling, sibling_reference = self._models_to_try(
             routed_model, path, effective_pair, reqs, denied
         )
+        if steer is not None:
+            routed_model, model_to_use, models_to_try = steer.settle(
+                routed_model, model_to_use, models_to_try, sibling, path, effective_pair
+            )
         is_canary = model_to_use != routed_model
 
         self.model_counts[request_name][model_to_use] += 1
@@ -2592,8 +2631,11 @@ class Controller:
                     defer_success=streaming,
                 )
                 latency_ms = int((time.monotonic() - started) * 1000)
+                canary_served = is_canary and model_name == model_to_use
 
                 if streaming:
+                    if steer is not None:
+                        steer.bind(model_name, path, effective_pair, canary_served)
                     return self._attach_path(
                         res, path, model_name, sibling, sibling_reference, walk
                     )
@@ -2638,6 +2680,8 @@ class Controller:
                     request_ctx=reqs,
                 )
 
+                if steer is not None:
+                    steer.bind(model_name, path, effective_pair, canary_served)
                 res = applied.restore_response(res)
                 return self._attach_path(res, path, model_name, sibling, sibling_reference, walk)
             except TransformError:

@@ -269,7 +269,7 @@ class Auditor:
         if isinstance(first, Mapping):
             if (decision := _decision_view(first.get("decision"))) is not None:
                 routing["decision"] = decision
-            for key in ("policy_routing", "intent_ignored", "tier_from"):
+            for key in ("policy_routing", "intent_ignored", "tier_from", "sticky", "sticky_reason"):
                 if key in first:
                     routing[key] = first[key]
         if isinstance(last, Mapping):
