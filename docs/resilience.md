@@ -153,8 +153,7 @@ any other.
   ... as litellm resolves the model), once per process, in a worker
   thread, again with no socket opened and no endpoint called. The first
   call to any non-OpenAI family builds litellm's provider-config table
-  (about 25 modules); `ollama/` and `ollama_chat/` also build litellm's
-  synchronous HTTP client (about 60 more); `bedrock/` loads boto3 and
+  (about 25 modules), and each family's own config; `bedrock/` loads boto3 and
   botocore's signing and event-stream code (about 150 modules) through
   one streamed Converse call per configured model, signed with
   placeholder keys and answered in memory. Measured through the server
@@ -168,10 +167,10 @@ any other.
   with OpenAI-compatible endpoints only. What remains on a first call
   is the family's own client and first connection, which no warm-up
   can open without calling the endpoint. Not warmed either: real AWS
-  credential resolution (environment, profile, instance role), a
-  `bedrock/invoke/` route's own code, and Ollama's model lookup over
-  HTTP, which litellm makes on its calls to the endpoint and to
-  `OLLAMA_API_BASE` (default `localhost:11434`). A family litellm does
+  credential resolution (environment, profile, instance role) and a
+  `bedrock/invoke/` route's own code. A configured Ollama model is
+  never looked up over HTTP ([Endpoints](../README.md#endpoints)), so
+  its first call needs nothing beyond its family's config. A family litellm does
   not know is skipped; a failed warm-up is logged and the server starts
   anyway.
 - **After a config reload**: families the new config adds are warmed

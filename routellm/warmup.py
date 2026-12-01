@@ -17,12 +17,13 @@ provider family they use (`warm_providers`), at most once per process:
 - every family: litellm's provider-config table, built on the first
   call to any non-OpenAI provider (two dozen modules), and the family's
   own config for each configured model;
-- `ollama`, `ollama_chat`: litellm's synchronous HTTP client, which
-  litellm's Ollama model lookup uses (a configured model is never
-  looked up: `routellm.ollama_models`);
 - `bedrock`: one streamed Converse call with placeholder credentials
   against an in-memory transport, which loads boto3 and botocore's
   signing and event-stream code (about 150 modules).
+
+Ollama needs nothing more: its model lookup was the only user of
+litellm's synchronous HTTP client on a call, and a configured model is
+never looked up (`routellm.ollama_models`).
 
 No step opens a socket, and a family litellm does not know is skipped.
 What stays on a family's first call is its own client and connection.
@@ -100,13 +101,6 @@ def _converse_answer(request):
     )
 
 
-def _sync_client(models: list[str]) -> None:
-    """Build litellm's module-level synchronous client: Ollama's model lookup uses it."""
-    import litellm
-
-    litellm.module_level_client  # noqa: B018  built on first access; no connection
-
-
 def _bedrock(models: list[str]) -> None:
     """One streamed Converse call per configured model, answered in memory.
 
@@ -139,7 +133,7 @@ def _bedrock(models: list[str]) -> None:
 
 #: What a family's first call loads beyond its provider config, and how
 #: to load it here without a socket. Absent: the config is all there is.
-_EXTRA = {"ollama": _sync_client, "ollama_chat": _sync_client, "bedrock": _bedrock}
+_EXTRA = {"bedrock": _bedrock}
 
 #: Families warmed in this process, whether or not that succeeded.
 _warmed: set[str] = set()

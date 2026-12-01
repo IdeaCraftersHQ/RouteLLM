@@ -61,13 +61,18 @@ import asyncio, json, os, socket, sys
 from routellm.tests.fake_wire import WireUpstream
 
 UP = WireUpstream()
-# litellm's Ollama path also asks its default base for model info; keep
-# that on the fake rather than on whatever listens on this host.
+# Were an Ollama model looked up, the lookup would go to litellm's
+# default base: keep it on the fake, where it shows in `hits`.
 os.environ["OLLAMA_API_BASE"] = UP.base
 from litellm import acompletion
+from routellm.ollama_models import contain
 from routellm.warmup import warm_up
 
 model, suffix, extra = json.loads(sys.argv[1])
+# As the server's registry does for every configured model. The fake
+# answers as model `m`, and litellm prices a streamed answer under the
+# name the server reports, so that name is contained too.
+contain([model, model.split("/", 1)[0] + "/m"])
 base = None if suffix is None else UP.base + suffix
 extra = {k: (UP.base if v == "<base>" else v) for k, v in extra.items()}
 
@@ -122,11 +127,14 @@ def test_a_warmed_family_leaves_nothing_for_its_first_call_to_load(family, tmp_p
     # Warmed without opening a connection or resolving a name; the real
     # call then reached the fake (no client left behind by the warm-up)
     # and loaded nothing (cold, it loads dozens of modules: about 25
-    # for anthropic, 85 for ollama, 150 for bedrock).
+    # for anthropic, 150 for bedrock). An Ollama model is contained, so
+    # its first call is never looked up and needs nothing beyond its
+    # provider config.
     assert out["warmed"] is True
     assert out["opened"] == []
     assert out["text"] == "ok"
     assert out["hits"]
+    assert not [h for h in out["hits"] if "/api/show" in str(h)]
     assert out["loaded"] == []
 
 
@@ -170,14 +178,11 @@ def test_a_family_no_endpoint_uses_is_not_warmed(tmp_path):
 
 @pytest.fixture
 def fresh(monkeypatch):
-    """A process that has warmed nothing yet, and a record of each family's extra step."""
+    """A process that has warmed nothing yet, and a record of each family it warms."""
     calls = []
     monkeypatch.setattr(warmup, "_warmed", set())
-    monkeypatch.setattr(
-        warmup,
-        "_EXTRA",
-        {name: (lambda models, name=name: calls.append(name)) for name in warmup._EXTRA},
-    )
+    monkeypatch.setattr(warmup, "_configs", lambda family, models: not calls.append(family))
+    monkeypatch.setattr(warmup, "_EXTRA", {name: (lambda models: None) for name in warmup._EXTRA})
     return calls
 
 
@@ -204,7 +209,7 @@ def test_a_failing_family_is_logged_and_never_raised(fresh, monkeypatch, caplog)
         [("bedrock/anthropic.claude-3-haiku-20240307-v1:0", None), ("ollama/m", None)]
     )
     # Bedrock failed and is logged; Ollama, after it, was still warmed.
-    assert fresh == ["ollama"]
+    assert fresh == ["bedrock", "ollama"]
     (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert "bedrock" in record.getMessage() and "no luck" in record.getMessage()
     # Not retried: once per process, failed or not.
@@ -284,7 +289,7 @@ with TestClient(server.app, raise_server_exceptions=False) as client:
         out["first"] = stream(client, "t_new")
         print("@@" + json.dumps(out))
         sys.exit(0)
-    out["startup_left_ollama_alone"] = "h11" not in sys.modules
+    out["startup_left_ollama_alone"] = "litellm.llms.ollama.common_utils" not in sys.modules
     if BLOCK:
         real = server.warm_providers
         def held(models):
