@@ -299,6 +299,25 @@ endpoints:
     tags: [cloud, tools]
     quality: 90
 
+  # Several keys for one endpoint, in place of `api_key_env`: the endpoint
+  # stays one routing identity (tiers, price, tags, cost, metrics), and a
+  # key is drawn by `weight` (default 1) among those usable now. With
+  # `resilience.rate_limit_cooldown`, a 429 cools that key only and the
+  # next key is tried before the walk leaves the endpoint; a 401/403/404
+  # or exhausted quota skips the key for that request. `name` (default:
+  # the variable's name) is what the path, audit, logs and traces show;
+  # key values never appear. A key may set its own `api_base` (held to the
+  # `local` rule; refused on a `pay: true` endpoint). See
+  # docs/keys-and-groups.md. Commented out:
+  #
+  # cloud_keys:
+  #   model: openai/gpt-4o
+  #   tags: [cloud]
+  #   keys:
+  #     - {api_key_env: OPENAI_KEY_A, weight: 3}
+  #     - {api_key_env: OPENAI_KEY_B}
+  #     - {name: second_region, api_key_env: OPENAI_KEY_C, api_base: https://gateway.example.com/v1}
+
   # A metered upstream that answers 402 and is meant to be paid.
   # Commented out: the sample should authorise nothing by default.
   #
@@ -596,6 +615,23 @@ tiers:
 #   threshold: 0.12
 #   strong: cloud_strong
 #   weak: {select: "tag:gateway free:true", order: quality_desc, pool: 3}
+
+# Groups: a weighted set of sibling endpoints usable as a tier side. Per
+# request one member is drawn by weight among those that may serve it
+# (class, gates, capabilities) and are not cooling; the others follow in
+# the order written, before the walk moves to the other side. Each member
+# keeps its own identity for cost, metrics, cooldown, breaker and audit;
+# the path also records the group. A group name shares the namespace of
+# endpoints and tiers; members must be endpoints (a member may use `keys:`).
+# Every startup check that walks a tier's endpoints sees the members.
+# Commented out:
+#
+# groups:
+#   cloud_pool:
+#     members: {cloud_strong: 3, cloud_keys: 1}
+#
+# tiers:
+#   pooled: {router: mf, threshold: 0.12, strong: cloud_pool, weak: ollama_qwen}
 
 # Comparison routing: send a request to 2+ models at once and record TTFT,
 # latency, tokens/s, token counts, cost, errors and output per model into

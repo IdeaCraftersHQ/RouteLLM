@@ -281,7 +281,7 @@ class EgressGates:
 
     def _leaves_of(self, registry, name: str) -> tuple[str, ...]:
         if not registry.has_tier(name):
-            return (name,)
+            return tuple(registry.expand(name))
         if name not in self._leaves:
             self._leaves[name] = tuple(reachable_leaves(registry, name))
         return self._leaves[name]

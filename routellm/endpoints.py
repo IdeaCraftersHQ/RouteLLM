@@ -80,6 +80,7 @@ import difflib
 import ipaddress
 import logging
 import os
+import random
 import re
 from functools import cached_property
 from typing import Annotated, Any, Literal
@@ -106,6 +107,7 @@ from routellm.governance import (
 )
 from routellm.kv_slots import EXTENSION_PARAMS, KIND_EXTENSIONS, MAX_KV_SLOTS
 from routellm.requirements import DEFAULT_AUDIO_TOKENS_PER_SECOND
+from routellm.targets import EndpointKey, Group, check_keys, weighted_order
 from routellm.transcription import LOCAL_TAG, TranscriberConfig
 from routellm.video import VideoConfig
 
@@ -328,6 +330,10 @@ class Endpoint(BaseModel):
         that carries none, when the provider takes markers and the
         request is not redacted. Default off. See
         `routellm.prompt_cache`.
+    keys : list[EndpointKey], optional
+        Several credentials for this one endpoint, in place of
+        `api_key_env`; each may carry its own `api_base` and weight.
+        See `routellm.targets`.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -336,6 +342,7 @@ class Endpoint(BaseModel):
     model: str
     api_base: str | None = None
     api_key_env: str | None = None
+    keys: list[EndpointKey] | None = Field(default=None, min_length=1)
     tags: list[str] = Field(default_factory=list)
     quality: int | None = Field(default=None, ge=0, le=100)
     extra: dict[str, Any] = Field(default_factory=dict)
@@ -473,26 +480,43 @@ class Endpoint(BaseModel):
         judged as written, after `${VAR}` expansion and with no DNS
         lookup: a public name that happens to resolve privately is not
         trusted, and a load never touches the network. `allow_public_base`
-        is the explicit opt-out.
+        is the explicit opt-out. With `keys:`, every key's base (its own,
+        else the endpoint's) is held to the same rule.
         """
         if LOCAL_TAG not in self.tags:
             return self
-        if not self.api_base:
+        if self.keys:
+            bases = [
+                (f"key {k.name!r} of endpoint {self.name!r}", k.api_base or self.api_base)
+                for k in self.keys
+            ]
+        else:
+            bases = [(f"endpoint {self.name!r}", self.api_base)]
+        for who, api_base in bases:
+            if not api_base:
+                raise ValueError(
+                    f"{who} is tagged `local` but sets no `api_base`; "
+                    "without one the call would go to the provider's default (public) "
+                    "base. Set `api_base`, or drop the `local` tag."
+                )
+            if self.allow_public_base or is_non_public_base(api_base):
+                continue
             raise ValueError(
-                f"endpoint {self.name!r} is tagged `local` but sets no `api_base`; "
-                "without one the call would go to the provider's default (public) "
-                "base. Set `api_base`, or drop the `local` tag."
+                f"{who} is tagged `local` but its `api_base` "
+                f"{api_base!r} is not a loopback, private, link-local, "
+                ".local, .internal, .lan or single-label host, so its prompts "
+                "would leave the machine or network. Point `api_base` at a local "
+                "host, drop the `local` tag, or set `allow_public_base: true` "
+                "(dangerous: it lets a `local` endpoint reach a public host)."
             )
-        if self.allow_public_base or is_non_public_base(self.api_base):
-            return self
-        raise ValueError(
-            f"endpoint {self.name!r} is tagged `local` but its `api_base` "
-            f"{self.api_base!r} is not a loopback, private, link-local, "
-            ".local, .internal, .lan or single-label host, so its prompts "
-            "would leave the machine or network. Point `api_base` at a local "
-            "host, drop the `local` tag, or set `allow_public_base: true` "
-            "(dangerous: it lets a `local` endpoint reach a public host)."
-        )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_keys(self) -> "Endpoint":
+        """`keys` replaces `api_key_env`; names unique; a payable endpoint keeps one base."""
+        if self.keys is not None:
+            check_keys(self.name, self.keys, self.api_key_env, self.pay)
+        return self
 
     @model_validator(mode="after")
     def _validate_price_or_free(self) -> "Endpoint":
@@ -524,10 +548,27 @@ class Endpoint(BaseModel):
             )
         return self
 
+    def key_named(self, name: str | None) -> EndpointKey | None:
+        """Return the listed key called `name`; with None, one drawn by weight.
+
+        None for an endpoint without `keys:`. The draw serves callers
+        outside the fallback walk (decision step, embeddings, intent
+        detector, comparison), which pick no key themselves.
+        """
+        if not self.keys:
+            return None
+        if name is None:
+            name = weighted_order([(k.name, k.weight) for k in self.keys], random.random)[0]
+        for key in self.keys:
+            if key.name == name:
+                return key
+        raise KeyError(f"endpoint {self.name!r} has no key named {name!r}")
+
     def credentials(
         self,
         default_base: str | None,
         default_key: str | None,
+        key: str | None = None,
     ) -> tuple[str | None, str | None]:
         """Resolve the base URL and API key for a call to this endpoint.
 
@@ -542,6 +583,9 @@ class Endpoint(BaseModel):
         default_key : str, optional
             API key to use when this endpoint names no environment
             variable.
+        key : str, optional
+            Which of the endpoint's `keys:` to use; one drawn by weight
+            when None. Ignored by an endpoint without `keys:`.
 
         Returns
         -------
@@ -554,16 +598,17 @@ class Endpoint(BaseModel):
             If `api_key_env` is set but that variable is not in the
             environment.
         """
-        api_base = self.api_base or default_base
+        listed = self.key_named(key)
+        api_base = (listed.api_base if listed else None) or self.api_base or default_base
+        env = listed.api_key_env if listed else self.api_key_env
 
-        if self.api_key_env is None:
+        if env is None:
             return api_base, default_key
 
-        api_key = os.environ.get(self.api_key_env)
+        api_key = os.environ.get(env)
         if api_key is None:
             raise ValueError(
-                f"Endpoint {self.name!r} needs environment variable "
-                f"{self.api_key_env!r}, which is not set."
+                f"Endpoint {self.name!r} needs environment variable {env!r}, which is not set."
             )
         return api_base, api_key
 
@@ -703,6 +748,7 @@ class EndpointRegistry:
         tag_namespaces: list[str] | None = None,
         strict_registry: bool = False,
         video: dict[str, Any] | None = None,
+        groups: dict[str, Group] | None = None,
     ):
         """Initialize the registry.
 
@@ -714,16 +760,21 @@ class EndpointRegistry:
             Tiers keyed by name. Empty when None. Validated here, so a
             registry built directly is held to the same rules as one
             built from a config.
+        groups : dict[str, Group], optional
+            Weighted groups of endpoints, usable as tier sides. Empty
+            when None.
 
         Raises
         ------
         ValueError
-            If a name is both an endpoint and a tier, a tier side names
-            neither, the tier graph has a cycle, or it nests deeper than
+            If a name is both an endpoint and a tier (or a group), a
+            group member is not an endpoint, a tier side names none of
+            them, the tier graph has a cycle, or it nests deeper than
             `MAX_TIER_DEPTH`.
         """
         self._endpoints: dict[str, Endpoint] = dict(endpoints or {})
         self._tiers: dict[str, Tier] = dict(tiers or {})
+        self._groups: dict[str, Group] = dict(groups or {})
         self._warned: set[str] = set()
 
         # Measured per-area quality, `{endpoint: {area: quality}}`,
@@ -764,6 +815,7 @@ class EndpointRegistry:
         self.known_namespaces: frozenset[str] = check_tag_namespaces_config(tag_namespaces)
 
         self._validate_governance_tags()
+        self._validate_groups()
         self._validate_tiers()
         self._validate_transcribers()
         self._validate_videos()
@@ -777,7 +829,7 @@ class EndpointRegistry:
     ) -> "EndpointRegistry":
         """Build a registry from a loaded config dict.
 
-        Reads the `endpoints:`, `tiers:` and `quality_from:` keys;
+        Reads the `endpoints:`, `tiers:`, `groups:` and `quality_from:` keys;
         every other top-level key is left to its own owner.
 
         `quality_from:` names a measured-quality sidecar, resolved
@@ -829,6 +881,11 @@ class EndpointRegistry:
         raw_tiers = config.get("tiers") or {}
         tiers = {name: Tier(name=name, **(spec or {})) for name, spec in raw_tiers.items()}
 
+        raw_groups = config.get("groups") or {}
+        if not isinstance(raw_groups, dict):
+            raise ValueError("`groups:` must be a mapping of group name to `{members: ...}`")
+        groups = {name: Group(name=name, **(spec or {})) for name, spec in raw_groups.items()}
+
         raw_transcriber = config.get("transcriber")
         if raw_transcriber is not None and not isinstance(raw_transcriber, dict):
             raise ValueError("`transcriber:` must be a mapping")
@@ -855,6 +912,7 @@ class EndpointRegistry:
             tag_namespaces=config.get("tag_namespaces"),
             strict_registry=config.get("strict_registry", False),
             video=raw_video,
+            groups=groups,
         )
 
         # The sidecar merges HERE, on the built registry, so every
@@ -948,9 +1006,34 @@ class EndpointRegistry:
         ValueError
             On the same conditions as construction.
         """
+        self._validate_groups()
         self._validate_tiers()
         self._validate_transcribers()
         self._validate_videos()
+
+    def _validate_groups(self) -> None:
+        """Groups share the endpoint and tier namespace; members are endpoints."""
+        for kind, others in (("an endpoint", self._endpoints), ("a tier", self._tiers)):
+            collisions = sorted(set(self._groups) & set(others))
+            if collisions:
+                raise ValueError(
+                    f"Names are both a group and {kind}: {', '.join(collisions)}. "
+                    "Group, tier and endpoint names must be distinct."
+                )
+        for group in self._groups.values():
+            for member in group.members:
+                if member in self._endpoints:
+                    continue
+                if member in self._tiers:
+                    kind = "a tier"
+                elif member in self._groups:
+                    kind = "a group"
+                else:
+                    kind = "not configured"
+                raise ValueError(
+                    f"Group {group.name!r} member {member!r} is {kind}; a group's members "
+                    f"must be endpoints. Known endpoints: {', '.join(self.names()) or '<none>'}"
+                )
 
     def _validate_governance_tags(self) -> None:
         """Hold every endpoint's tags to the governance grammar.
@@ -996,10 +1079,12 @@ class EndpointRegistry:
                     continue
                 if reference in self._tiers or reference in self._endpoints:
                     continue
+                if reference in self._groups:
+                    continue
                 # A tier may not name itself: that is a one-node cycle
                 # the walk below rejects, so never suggest it.
                 others = sorted(set(self._tiers) - {tier.name})
-                known = ", ".join(others + self.names()) or "<none>"
+                known = ", ".join(others + self.names() + self.group_names()) or "<none>"
                 raise ValueError(
                     f"Tier {tier.name!r} names unknown {side} {reference!r}. "
                     f"Known tiers and endpoints: {known}"
@@ -1279,7 +1364,7 @@ class EndpointRegistry:
                 if side in self._tiers:
                     stack.append(side)
                 else:
-                    leaves.add(side)
+                    leaves.update(self.expand(side))
         return leaves
 
     @property
@@ -1304,6 +1389,36 @@ class EndpointRegistry:
     def has_tier(self, name: str) -> bool:
         """Return whether `name` is a configured tier."""
         return name in self._tiers
+
+    def has_group(self, name: str) -> bool:
+        """Return whether `name` is a configured group."""
+        return name in self._groups
+
+    def group_names(self) -> list[str]:
+        """Return the configured group names, sorted."""
+        return sorted(self._groups)
+
+    def get_group(self, name: str) -> Group:
+        """Return the group registered under `name`; KeyError when there is none."""
+        return self._groups[name]
+
+    def group_members(self, name: str) -> list[str]:
+        """Return a group's members in declared order; empty for any other name."""
+        group = self._groups.get(name)
+        return list(group.members) if group is not None else []
+
+    def expand(self, name: str) -> list[str]:
+        """Return the endpoints `name` stands for: a group's members, else `[name]`.
+
+        A tier is not expanded; walk it with `_leaves` or
+        `class_tiers.reachable_leaves`.
+        """
+        return self.group_members(name) or [name]
+
+    def keys_for(self, name: str) -> list[EndpointKey]:
+        """Return a configured endpoint's `keys:`, empty when it lists none."""
+        endpoint = self._endpoints.get(name)
+        return list(endpoint.keys or []) if endpoint is not None else []
 
     def payable_bases(self, default_base: str | None = None) -> list[str]:
         """Return the base URLs the configured endpoints may be charged on.

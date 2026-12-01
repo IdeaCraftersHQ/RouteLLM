@@ -435,7 +435,7 @@ def _registry_endpoint(registry: EndpointRegistry, name: str | None, key: str):
 def build_router_config(file_config: dict | None) -> dict | None:
     """Return the router config, with the keys other owners claim removed.
 
-    `endpoints:` and `tiers:` belong to the registry, `intents:` to the
+    `endpoints:`, `tiers:` and `groups:` belong to the registry, `intents:` to the
     intent middleware, and `quality_from:` / `quality_from_override:`
     to the sidecar merge. Everything else stays router config. Leaving
     any of them in hands an unknown key to every configured router.
@@ -455,6 +455,7 @@ def build_router_config(file_config: dict | None) -> dict | None:
     for key in (
         "endpoints",
         "tiers",
+        "groups",
         "intents",
         "decision",
         "quality_from",

@@ -682,6 +682,8 @@ def build_tier_index(
     index: dict[str, Capabilities] = {}
 
     def _walk(name: str) -> Capabilities:
+        if registry.has_group(name):
+            return union([_walk(member) for member in registry.group_members(name)])
         if not registry.has_tier(name):
             return capabilities_for(registry.resolve(name), records.get(name))
 
@@ -725,10 +727,17 @@ def side_capabilities(
     Returns
     -------
     Capabilities
-        The side's capabilities, optimistic for a tier.
+        The side's capabilities, optimistic for a tier or a group.
     """
     if registry.has_tier(name):
         return tier_index.get(name, Capabilities())
+    if registry.has_group(name):
+        return union(
+            [
+                side_capabilities(member, registry, tier_index, records)
+                for member in registry.group_members(name)
+            ]
+        )
 
     return capabilities_for(registry.resolve(name), (records or {}).get(name))
 

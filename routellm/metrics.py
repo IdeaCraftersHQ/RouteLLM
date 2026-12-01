@@ -238,6 +238,43 @@ class Labels:
         return "weak" if picked == weak else None
 
 
+def _key_slots(labels: Labels) -> dict[str, list[str]]:
+    """Endpoint name to the resilience names of its `keys:`, for keyed endpoints."""
+    from routellm.targets import slot
+
+    registry = labels.registry
+    if registry is None or not hasattr(registry, "keys_for"):
+        return {}
+    found = {
+        name: [slot(name, k.name) for k in registry.keys_for(name)] for name in labels.endpoints
+    }
+    return {name: slots for name, slots in found.items() if slots}
+
+
+#: Breaker states from most to least usable; a keyed endpoint shows its best key's.
+_BREAKER_ORDER = ("closed", "half_open", "open")
+
+
+def _by_endpoint(cb_map: Mapping[str, Any], labels: Labels) -> dict[str, Any]:
+    """Breakers by endpoint label: a keyed endpoint's is its most usable key's."""
+    out = dict(cb_map)
+    for name, slots in _key_slots(labels).items():
+        breakers = [cb_map[s] for s in slots if s in cb_map]
+        if breakers:
+            out[name] = min(breakers, key=lambda b: _BREAKER_ORDER.index(b.state.value))
+    return out
+
+
+def _cooling_endpoints(hot: set[str], labels: Labels) -> set[str]:
+    """Cooling names, a keyed endpoint counted (once) only when every key cools."""
+    out = set(hot)
+    for name, slots in _key_slots(labels).items():
+        out -= set(slots)
+        if all(s in hot for s in slots):
+            out.add(name)
+    return out
+
+
 def status_class(status: Any) -> str:
     if isinstance(status, int) and 100 <= status < 600:
         return f"{status // 100}xx"
@@ -433,7 +470,7 @@ class StateCollector:
                 "1 for the breaker's current state, 0 for the others.",
                 labels=["endpoint", "state"],
             )
-            for name, breaker in sorted(resilience.cb_map.items()):
+            for name, breaker in sorted(_by_endpoint(resilience.cb_map, labels).items()):
                 if labels.endpoint(name) != name:
                     continue
                 for each in CircuitState:
@@ -443,6 +480,7 @@ class StateCollector:
         # Read without `cooling()`, which drops expired entries as it goes.
         now = resilience.clock()
         hot = {n for n, until in list(resilience.cooldowns.items()) if until > now}
+        hot = _cooling_endpoints(hot, labels)
         cooling = GaugeMetricFamily(
             "routellm_endpoint_cooling",
             "1 while the endpoint is rate-limit cooling.",

@@ -465,7 +465,10 @@ class PolicyRouter:
         route_policy = self.policies.get(policy_name) if policy_name else None
         if route_policy is None or not route_policy.deny_tags:
             return None
-        leaves = list(reachable_leaves(registry, name)) if registry.has_tier(name) else [name]
+        if registry.has_tier(name):
+            leaves = list(reachable_leaves(registry, name))
+        else:
+            leaves = registry.expand(name)
         for leaf in leaves:
             for tag in sorted(set(registry.get(leaf).tags) & set(route_policy.deny_tags)):
                 return f"policy:{policy_name}:tag:{tag}"

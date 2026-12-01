@@ -1172,9 +1172,9 @@ def _capability_matrix(registry: EndpointRegistry, selects: list[str] | None = N
 
 
 def _leaves(registry: EndpointRegistry, name: str) -> list[str]:
-    """Return every endpoint name reachable from a tier or endpoint."""
+    """Return every endpoint name reachable from a tier, group or endpoint."""
     if not registry.has_tier(name):
-        return [name]
+        return registry.expand(name)
 
     tier = registry.get_tier(name)
     found: list[str] = []

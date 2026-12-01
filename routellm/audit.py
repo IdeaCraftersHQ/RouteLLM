@@ -72,7 +72,7 @@ CONFIG_KEYS = frozenset({"enabled", "sink", "path", "hmac_key_env", "hmac_key_fi
 #: Longest error-type name kept on a walk entry.
 _MAX_NAME = 128
 #: Walk-entry fields an event keeps: names and fixed enums, never error text.
-_WALK_KEYS = ("endpoint", "outcome", "error", "failure_class", "refusal")
+_WALK_KEYS = ("endpoint", "key", "group", "outcome", "error", "failure_class", "refusal")
 
 
 class AuditError(Exception):
@@ -279,7 +279,7 @@ class Auditor:
                 if key in first:
                     routing[key] = first[key]
         if isinstance(last, Mapping):
-            for key in ("fallback_from",):
+            for key in ("fallback_from", "key", "group", "fallback_group"):
                 if key in last:
                     routing[key] = last[key]
         walk = _walk_view(last.get("walk")) if isinstance(last, Mapping) else None

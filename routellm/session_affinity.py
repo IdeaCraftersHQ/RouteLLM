@@ -19,7 +19,9 @@ win; the bound endpoint must also pass every candidate check for this
 request and not be cooling or behind an open breaker, or the request is
 routed normally. The fallback walk is untouched, and the binding is
 written only once an endpoint has answered (for a stream, once its
-first chunk is in), naming whichever endpoint that was.
+first chunk is in), naming whichever endpoint that was. For an endpoint
+with several `keys:` it also names the key, which the next turn tries
+first while it is usable (provider prompt caches are per account).
 
 Bindings live in this process only: they are lost on restart and not
 shared between workers.
@@ -88,10 +90,13 @@ def binding_key(principal: str | None, data_class: str | None, session: str) -> 
 @dataclass
 class Binding:
     """What a session was given: the endpoint that last served it, and
-    per level (keyed by its two sides) the strongest side it reached."""
+    per level (keyed by its two sides) the strongest side it reached.
+    `key` names which of that endpoint's `keys:` served, when it lists
+    several: provider prompt caches are per account."""
 
     endpoint: str | None = None
     floors: dict[str, str] = field(default_factory=dict)
+    key: str | None = None
 
 
 class BindingStore:
@@ -187,6 +192,9 @@ class SessionAffinity:
 
     def _walk(self, side: str) -> set[str]:
         registry = self.registry
+        members = registry.group_members(side)
+        if members:
+            return set().union(*(self._walk(member) for member in members))
         if registry.has_tier(side):
             out: set[str] = set()
             for which in (STRONG, WEAK):
@@ -345,8 +353,15 @@ class Steer:
         else:
             path[0].pop("sticky_reason", None)
 
-    def bind(self, served: str, path, pair, canary: bool = False) -> None:
-        """Bind the session to `served`, which has just answered.
+    def bound_key(self, endpoint: str) -> str | None:
+        """The key the session was last served with on `endpoint`, or None."""
+        binding = self.binding
+        if self.key is None or binding is None or binding.endpoint != endpoint:
+            return None
+        return binding.key
+
+    def bind(self, served: str, path, pair, canary: bool = False, key: str | None = None) -> None:
+        """Bind the session to `served`, which has just answered, with `key`.
 
         A canary is the operator's sample, not the session's endpoint,
         so it leaves the binding as it was.
@@ -366,6 +381,6 @@ class Steer:
         def change(old):
             floors = dict(old.floors) if old is not None else {}
             floors.update(dict.fromkeys(raised, STRONG))
-            return Binding(endpoint=served, floors=floors)
+            return Binding(endpoint=served, floors=floors, key=key)
 
         self.affinity.store.update(self.key, change)

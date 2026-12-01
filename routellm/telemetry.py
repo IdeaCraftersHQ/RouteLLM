@@ -233,6 +233,11 @@ def routed(path: list[dict], used: str, res: Any, host: Any) -> None:
     forced = [e["capability_requirement"] for e in path if e.get("capability_forced")]
     hidden = getattr(res, "_hidden_params", None) or {}
     cached = bool(hidden.get("routellm_cached"))
+    group = None
+    if getattr(host, "endpoints", None) is not None:
+        from routellm.target_walk import attempt_labels
+
+        group = attempt_labels(host.endpoints, path)(used, None).get("group")
     attrs = {
         "routellm.endpoint": used,
         "routellm.cache.hit": cached,
@@ -241,6 +246,8 @@ def routed(path: list[dict], used: str, res: Any, host: Any) -> None:
         "routellm.capability_forced": bool(forced),
         "routellm.capability_requirement": [str(r) for r in forced] or None,
         "routellm.fallback_from": last.get("fallback_from"),
+        "routellm.key": last.get("key"),
+        "routellm.group": group,
     }
     req.span.set_attributes(_clean(attrs))
     if cached:
@@ -297,23 +304,27 @@ def call_router(tier: str | None, run, router: str, threshold: float, prompt: st
         return result
 
 
-def attempt(open_call, *, host, endpoint: str, model: str, streaming: bool, messages, reqs):
+def attempt(
+    open_call, *, host, endpoint: str, model: str, streaming: bool, messages, reqs, labels=None
+):
     """Return `open_call` with each call of it in an upstream attempt span.
 
     `open_call` is what the resilience layer retries: one call is one
-    attempt. A stream's span stays open until the stream ends.
+    attempt. A stream's span stays open until the stream ends. `labels`
+    (`key`, `group`) become `routellm.key` and `routellm.group`: the
+    name of the endpoint key used, never its value.
     """
     if _tracer is None:
         return open_call
 
     async def traced(*args, **kwargs):
         call = functools.partial(open_call, *args, **kwargs)
-        return await _attempt(call, host, endpoint, model, streaming, messages, reqs)
+        return await _attempt(call, host, endpoint, model, streaming, messages, reqs, labels)
 
     return traced
 
 
-async def _attempt(call, host, endpoint, model, streaming, messages, reqs):
+async def _attempt(call, host, endpoint, model, streaming, messages, reqs, labels=None):
     from opentelemetry import trace
 
     req = _current.get()
@@ -331,6 +342,8 @@ async def _attempt(call, host, endpoint, model, streaming, messages, reqs):
         "gen_ai.request.model": model,
         "gen_ai.provider.name": provider,
         "routellm.endpoint": endpoint,
+        "routellm.key": (labels or {}).get("key"),
+        "routellm.group": (labels or {}).get("group"),
         "routellm.attempt.number": number,
         "routellm.attempt.reason": reason,
         "routellm.attempt.after_error": after,

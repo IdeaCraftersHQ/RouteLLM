@@ -76,7 +76,7 @@ def class_denial(policy: Policy, registry, name: str, data_class: str | None) ->
     if registry.has_tier(name):
         leaves = list(reachable_leaves(registry, name))
     else:
-        leaves = [name]
+        leaves = registry.expand(name)
     for leaf in leaves:
         try:
             endpoint = registry.resolve(leaf)
@@ -100,7 +100,9 @@ def redact_aux_denial(policy: Policy, registry, name: str, data_class: str | Non
     spec = policy.classes.get(data_class) if data_class is not None else None
     if spec is None or spec.treatment != "redact":
         return None
-    leaves = list(reachable_leaves(registry, name)) if registry.has_tier(name) else [name]
+    leaves = (
+        list(reachable_leaves(registry, name)) if registry.has_tier(name) else registry.expand(name)
+    )
     for leaf in leaves:
         try:
             reach = registry.resolve(leaf).reach
@@ -303,7 +305,8 @@ def _walk(registry, tier_name: str, found: dict[str, str]) -> None:
             continue
         for i, name in enumerate(members):
             how = f"{side} side of tier {tier_name!r}" + (" pool" if i else "")
-            found.setdefault(name, how)
+            for leaf in registry.expand(name):
+                found.setdefault(leaf, how if leaf == name else f"{how}, group {name!r}")
         _fallback(registry, tier_name, head, found)
 
 
@@ -319,7 +322,9 @@ def _fallback(registry, tier_name: str, picked: str, found: dict[str, str]) -> N
     if sibling is None:
         return
     name, _ = sibling
-    found.setdefault(name, f"fallback sibling of {picked!r} in tier {tier_name!r}")
+    how = f"fallback sibling of {picked!r} in tier {tier_name!r}"
+    for leaf in registry.expand(name):
+        found.setdefault(leaf, how if leaf == name else f"{how}, group {name!r}")
 
 
 def _bypass_targets(traffic_manager, quality_manager, middleware: Iterable[Any]) -> dict[str, str]:

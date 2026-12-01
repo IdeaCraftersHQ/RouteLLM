@@ -9,6 +9,7 @@ import asyncio
 import dataclasses
 import functools
 import logging
+import random
 import time
 import uuid
 from collections import defaultdict
@@ -68,9 +69,17 @@ from routellm.routing import (
     resolve_tier,
     sibling_of,
 )
-from routellm.session_affinity import SessionAffinity, SessionAffinityConfig, Steer, blocked
+from routellm.session_affinity import SessionAffinity, SessionAffinityConfig, Steer
 from routellm.streaming import RoutedStream, assemble_stream
 from routellm.strict import check_pair, check_strict_registry
+from routellm.target_walk import (
+    attempt_labels,
+    attempts,
+    endpoint_blocked,
+    endpoint_cooling,
+    group_order,
+)
+from routellm.targets import slot
 from routellm.traffic import NoAllowedTarget, TrafficManager
 from routellm.transform import TransformError, TransformRunner, context_for, forward_call
 from routellm.transform_stream import RestoringIterator
@@ -360,6 +369,9 @@ class Controller:
         self.payment_limits = payment_limits
         self.payment_budget = payment_budget
         self.resilience = Resilience(resilience_config)
+        #: `() -> float` in [0, 1) for the weighted key and group draws,
+        #: replaceable so tests are exact.
+        self.pick_random = random.random
         self.cache = Cache(cache_config)
         self.traffic_manager = traffic_manager or TrafficManager()
         self.extensions = Extensions()
@@ -1142,7 +1154,14 @@ class Controller:
         A tier reads its cached union and is never strict: a tier is
         not an endpoint, and its union already assumes the best of
         every reachable leaf. See `capabilities.satisfies`.
+
+        A group serves when any member does; which member is then drawn
+        among the ones that pass (`target_walk.group_order`).
         """
+        members = self.endpoints.group_members(name)
+        if members:
+            reasons = [self._can_serve(member, reqs) for member in members]
+            return None if None in reasons else reasons[0]
         denial = self._policy_reason(name, reqs)
         if denial is not None:
             return denial
@@ -1245,6 +1264,9 @@ class Controller:
                 check=self._can_serve,
                 error_cls=route_error(RoutingError),
             )
+            if self.endpoints.has_group(picked):
+                path[-1]["group"] = picked
+                picked = group_order(self, picked, reqs)[0]
             if decision is not None:
                 path[0]["decision"] = decision.as_dict()
             if route_record is not None:
@@ -1382,9 +1404,16 @@ class Controller:
         if not self._walkable(sibling, reqs, denied):
             sibling, reference = None, None
 
+        # A group sibling is walked like the picked side's group: one
+        # member drawn by weight, then the rest, before the walk ends.
+        group_tail: list[str] = []
+        if sibling is not None and self.endpoints.has_group(sibling):
+            path[-1]["fallback_group"] = sibling
+            sibling, *group_tail = group_order(self, sibling, reqs, denied)
+
         if sibling is not None and sibling not in models_to_try:
             models_to_try.append(sibling)
-            for name in self._pool_tail(path, sibling, reqs, denied):
+            for name in group_tail or self._pool_tail(path, sibling, reqs, denied):
                 if name not in models_to_try:
                     models_to_try.append(name)
 
@@ -1422,6 +1451,9 @@ class Controller:
         last = path[-1] if path else None
         if not last or last.get("tier") is None:
             return []
+        group = last.get("group")
+        if group is not None and head in self.endpoints.group_members(group):
+            return group_order(self, group, reqs, denied, head=head)[1:]
         tier = self.endpoints.get_tier(last["tier"])
         for side in ("strong", "weak"):
             if getattr(tier, side) != head:
@@ -1465,7 +1497,11 @@ class Controller:
         not go on where it would have: `PolicyDenied`, never a move to
         another class. Any other mix raises the last real error.
         """
-        cooling = {n: u for n in names if (u := self.resilience.cooling(n)) is not None}
+        cooling = {
+            n: u
+            for n in names
+            if (u := endpoint_cooling(self.resilience, self.endpoints, n)) is not None
+        }
         if cooling and len(cooling) == len(set(names)):
             raise EndpointsCooling(cooling, self.resilience.clock())
         if denied:
@@ -1481,6 +1517,7 @@ class Controller:
         sibling: str | None,
         sibling_reference: str | None,
         walk: list[dict[str, Any]] | None = None,
+        key: str | None = None,
     ):
         """Log the decision path and attach it to a response.
 
@@ -1510,6 +1547,9 @@ class Controller:
             endpoint skipped while cooling or failed. Recorded on the
             last entry as `walk`, ending with the one that served, and
             left off when the pick answered at once.
+        key : str, optional
+            Name of the endpoint key the call used (`keys:`), recorded
+            on the last entry as `key`. Never the key's value.
 
         Returns
         -------
@@ -1521,8 +1561,11 @@ class Controller:
             passed = self.egress_gates.passed(used)
             if passed:
                 final[-1]["egress_gate"] = {"passed": passed}
+        labels = attempt_labels(self.endpoints, path)(used, key)
+        if final and key is not None:
+            final[-1]["key"] = key
         if final and walk:
-            final[-1]["walk"] = [*walk, {"endpoint": used, "outcome": "served"}]
+            final[-1]["walk"] = [*walk, {"endpoint": used, **labels, "outcome": "served"}]
         if final and sibling is not None and used == sibling:
             final[-1]["fallback_from"] = sibling_reference or sibling
 
@@ -1566,6 +1609,7 @@ class Controller:
         reqs=None,
         hints: dict[str, Any] | None = None,
         session: str | None = None,
+        key: str | None = None,
     ) -> tuple[str, str | None, str | None, dict[str, Any]]:
         """Turn a model name into the parameters of one litellm call.
 
@@ -1587,6 +1631,9 @@ class Controller:
         session : str, optional
             The caller's session, pinned to a KV slot on an endpoint
             that has a `kv_slots:` budget.
+        key : str, optional
+            Which of the endpoint's `keys:` the call uses; see
+            `Endpoint.credentials`.
 
         Returns
         -------
@@ -1595,7 +1642,7 @@ class Controller:
             `extra` is the endpoint's, and request kwargs override it.
         """
         endpoint = self.endpoints.resolve(model_name)
-        api_base, api_key = endpoint.credentials(self.api_base, self.api_key)
+        api_base, api_key = endpoint.credentials(self.api_base, self.api_key, key)
 
         # Balancers stay keyed on the routed name, as the cache and
         # trace keys are, so a named endpoint balances under its name.
@@ -1691,7 +1738,7 @@ class Controller:
             self._request_class(declared_class, decision, effective),
             enabled=sticky,
             can_serve=lambda name: self._can_serve(name, reqs),
-            is_blocked=lambda name: blocked(self.resilience, name),
+            is_blocked=lambda name: endpoint_blocked(self.resilience, self.endpoints, name),
         )
 
     def batch_calculate_win_rate(self, prompts, router: str, max_workers: int | None = None):
@@ -2230,12 +2277,12 @@ class Controller:
 
         last_err = None
         walk: list[dict[str, Any]] = []
-        for model_name in models_to_try:
-            if self._cooling_skip(model_name, walk):
-                continue
-
+        labels = attempt_labels(self.endpoints, path)
+        for model_name, key in attempts(self, models_to_try, walk, labels):
             # 3. Resolve the endpoint, then apply load balancing
-            model, curr_api_base, curr_api_key, extra = self._endpoint_call_params(model_name, reqs)
+            model, curr_api_base, curr_api_key, extra = self._endpoint_call_params(
+                model_name, reqs, key=key
+            )
 
             # Rewrite the messages for this candidate. A transform that
             # raises ends the request here: no call, no fallback.
@@ -2263,14 +2310,14 @@ class Controller:
             try:
                 # Wrap with resilience
                 started = time.monotonic()
-                res = self.resilience.wrap_completion(model_name, _call)
+                res = self.resilience.wrap_completion(slot(model_name, key), _call)
                 latency_ms = int((time.monotonic() - started) * 1000)
 
                 if streaming:
                     if applied.active:
                         res = RestoringIterator(res, applied.stream_restore())
                     return self._attach_path(
-                        res, path, model_name, sibling, sibling_reference, walk
+                        res, path, model_name, sibling, sibling_reference, walk, key
                     )
 
                 # Cache the response
@@ -2300,7 +2347,9 @@ class Controller:
                 )
 
                 res = applied.restore_response(res)
-                return self._attach_path(res, path, model_name, sibling, sibling_reference, walk)
+                return self._attach_path(
+                    res, path, model_name, sibling, sibling_reference, walk, key
+                )
             except TransformError:
                 # Not the leaf's fault: no other leaf is tried.
                 raise
@@ -2315,6 +2364,7 @@ class Controller:
                 walk.append(
                     {
                         "endpoint": model_name,
+                        **labels(model_name, key),
                         "outcome": "failed",
                         "error": type(e).__name__,
                         **failure_fields(e),
@@ -2341,6 +2391,7 @@ class Controller:
         area,
         comparison=None,
         reqs=None,
+        key=None,
     ):
         """Record a streamed completion's trace once the stream is over.
 
@@ -2356,7 +2407,7 @@ class Controller:
         """
         # Only now is the stream's outcome known: the breaker and the
         # rate-limit cooldown hear it here, not at the first chunk.
-        self.resilience.record_stream_end(model_name, error)
+        self.resilience.record_stream_end(slot(model_name, key), error)
 
         if error is not None:
             logger.warning(f"Model {model_name} failed mid-stream. Error: {error!s}")
@@ -2591,13 +2642,12 @@ class Controller:
 
         last_err = None
         walk: list[dict[str, Any]] = []
-        for model_name in models_to_try:
-            if self._cooling_skip(model_name, walk):
-                continue
-
+        labels = attempt_labels(self.endpoints, path)
+        prefer = steer.bound_key if steer is not None else None
+        for model_name, key in attempts(self, models_to_try, walk, labels, prefer):
             # 3. Resolve the endpoint, then apply load balancing
             model, curr_api_base, curr_api_key, extra = self._endpoint_call_params(
-                model_name, reqs, hints, session
+                model_name, reqs, hints, session, key
             )
 
             # Rewrite the messages for this candidate. A transform that
@@ -2631,7 +2681,7 @@ class Controller:
             try:
                 started = time.monotonic()
 
-                async def _open(_call=_call, model_name=model_name, applied=applied):
+                async def _open(_call=_call, model_name=model_name, applied=applied, key=key):
                     res = await self._request_with_payment(_call, endpoint=model_name)
                     if not streaming:
                         return res
@@ -2654,12 +2704,13 @@ class Controller:
                             area=area,
                             comparison=primary_mark,
                             reqs=reqs,
+                            key=key,
                         ),
                         restore=applied.stream_restore() if applied.active else None,
                     )
 
                 res = await self.resilience.wrap_acompletion(
-                    model_name,
+                    slot(model_name, key),
                     telemetry.attempt(
                         _open,
                         host=self,
@@ -2668,6 +2719,7 @@ class Controller:
                         streaming=streaming,
                         messages=call_src["messages"],
                         reqs=reqs,
+                        labels=labels(model_name, key),
                     ),
                     timeout_ms=self.endpoints.resolve(model_name).timeout_ms,
                     defer_success=streaming,
@@ -2677,9 +2729,9 @@ class Controller:
 
                 if streaming:
                     if steer is not None:
-                        steer.bind(model_name, path, effective_pair, canary_served)
+                        steer.bind(model_name, path, effective_pair, canary_served, key)
                     return self._attach_path(
-                        res, path, model_name, sibling, sibling_reference, walk
+                        res, path, model_name, sibling, sibling_reference, walk, key
                     )
 
                 # 4. Validate canary if needed
@@ -2724,9 +2776,11 @@ class Controller:
                 )
 
                 if steer is not None:
-                    steer.bind(model_name, path, effective_pair, canary_served)
+                    steer.bind(model_name, path, effective_pair, canary_served, key)
                 res = applied.restore_response(res)
-                return self._attach_path(res, path, model_name, sibling, sibling_reference, walk)
+                return self._attach_path(
+                    res, path, model_name, sibling, sibling_reference, walk, key
+                )
             except TransformError:
                 # Not the leaf's fault: no other leaf is tried.
                 raise
@@ -2741,6 +2795,7 @@ class Controller:
                 walk.append(
                     {
                         "endpoint": model_name,
+                        **labels(model_name, key),
                         "outcome": "failed",
                         "error": type(e).__name__,
                         **failure_fields(e),
