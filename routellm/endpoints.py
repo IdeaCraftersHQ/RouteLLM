@@ -171,6 +171,14 @@ class Selector(BaseModel):
 
 _LOCAL_SUFFIXES = (".local", ".internal", ".localhost")
 
+#: What `is_non_public_base` accepts, as a refusal states it. Kept next
+#: to the check so the two cannot drift apart.
+NON_PUBLIC_HOSTS = (
+    "a loopback, private or link-local address, localhost, or a name ending "
+    ".local, .internal or .localhost (a .lan or single-label name is refused: "
+    "a resolver search domain can send it anywhere)"
+)
+
 # Loopback, RFC 1918, ULA and link-local only. Shared (100.64/10),
 # unspecified, documentation and reserved space are not "this machine or
 # its private network", so they are refused like any public host.
@@ -503,8 +511,7 @@ class Endpoint(BaseModel):
                 continue
             raise ValueError(
                 f"{who} is tagged `local` but its `api_base` "
-                f"{api_base!r} is not a loopback, private, link-local, "
-                ".local, .internal, .lan or single-label host, so its prompts "
+                f"{api_base!r} is not {NON_PUBLIC_HOSTS}, so its prompts "
                 "would leave the machine or network. Point `api_base` at a local "
                 "host, drop the `local` tag, or set `allow_public_base: true` "
                 "(dangerous: it lets a `local` endpoint reach a public host)."
@@ -1196,8 +1203,7 @@ class EndpointRegistry:
             ):
                 raise ValueError(
                     f"invalid {label}: tagged `local` but its `api_base` "
-                    f"{config.api_base!r} is not a loopback, private, link-local, .local, "
-                    ".internal, .lan or single-label host, so audio would leave the "
+                    f"{config.api_base!r} is not {NON_PUBLIC_HOSTS}, so audio would leave the "
                     "machine or network. Point `api_base` at a local host, drop the "
                     "`local` tag, or set `allow_public_base: true` (dangerous)."
                 )
@@ -1301,8 +1307,7 @@ class EndpointRegistry:
             ):
                 raise ValueError(
                     f"invalid {label}: tagged `local` but its `api_base` "
-                    f"{config.api_base!r} is not a loopback, private, link-local, .local, "
-                    ".internal, .lan or single-label host, so videos would leave the "
+                    f"{config.api_base!r} is not {NON_PUBLIC_HOSTS}, so videos would leave the "
                     "machine or network. Point `api_base` at a local host, drop the "
                     "`local` tag, or set `allow_public_base: true` (dangerous)."
                 )
