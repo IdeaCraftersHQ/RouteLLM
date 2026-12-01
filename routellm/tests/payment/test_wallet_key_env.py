@@ -23,10 +23,13 @@ TEST_KEY = "0x" + "11" * 32
 RETIRED = "ROUTELLM_WALLET_KEY"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
+# A started server needs something to route into: a `default` tier.
 CONFIG = {
     "endpoints": {
         "paid": {"model": "gpt-4o", "api_base": "https://paid.example.com/v1", "pay": True},
-    }
+        "other": {"model": "gpt-4o-mini", "api_base": "https://other.example.com/v1"},
+    },
+    "tiers": {"default": {"router": "random", "strong": "paid", "weak": "other"}},
 }
 
 

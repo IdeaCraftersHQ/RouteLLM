@@ -643,6 +643,12 @@ CONFIG = {
         },
     }
 }
+# The server refuses to start with nothing to route into, so the config a
+# started server gets carries a `default` tier over the endpoints.
+SERVER_CONFIG = {
+    **CONFIG,
+    "tiers": {"default": {"router": "random", "strong": "cheap", "weak": "plain"}},
+}
 
 
 class CapturingGateway:
@@ -1132,7 +1138,7 @@ def test_the_server_hands_one_budget_to_both_seams():
         app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 
         server.build_registry = staticmethod(
-            lambda file_config, origin, resolve=None: EndpointRegistry.from_config({CONFIG!r})
+            lambda file_config, origin, resolve=None: EndpointRegistry.from_config({SERVER_CONFIG!r})
         )
         server.load_config = lambda explicit=None, skip_user=None: type(
             "Loaded", (), {{"layers": [], "chain": [], "data": {{}}, "resolve_path": staticmethod(lambda k, p: p)}}
