@@ -274,7 +274,15 @@ def test_a_redact_class_is_never_cached_even_when_its_policy_says_exact(provider
     if db.exists():
         with sqlite3.connect(db) as c:
             tables = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-            assert all(c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] == 0 for t in tables)
+            # `cache_meta` is the store's one row of counters, never content:
+            # every other table must be empty and the counters must say so.
+            assert all(
+                c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] == 0
+                for t in tables
+                if t != "cache_meta"
+            )
+            if "cache_meta" in tables:
+                assert c.execute("SELECT entries, bytes FROM cache_meta").fetchone() == (0, 0)
 
 
 # --- auxiliary calls -------------------------------------------------------------------
