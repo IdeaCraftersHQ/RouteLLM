@@ -1640,17 +1640,21 @@ class Controller:
             walk.extend(seg.skipped)
 
     def _no_inner_retries(self, call_kwargs: dict[str, Any]) -> None:
-        """Stop the client library retrying a call itself under cooldown.
+        """Stop litellm and the provider SDK retrying a call themselves.
 
-        The provider SDK underneath litellm retries a 429 on its own,
-        sleeping for the upstream's `Retry-After`: a call the resilience
-        layer counts once would reach the endpoint several times and
-        hold the request for the wait. With rate-limit cooldown on the
-        resilience layer owns every retry, so the SDK's are switched
-        off unless the request sets its own.
+        The provider SDK underneath litellm retries a 408, 409, 429 or
+        5xx on its own, sleeping for the upstream's `Retry-After`, and
+        litellm retries again when given `num_retries`: a call the
+        resilience layer counts once would reach the endpoint several
+        times and hold the request for the wait, defeating the
+        cooldown, the key rotation and `resilience.max_retries`. The
+        resilience layer owns every retry, so both are forced to zero
+        here, over anything an endpoint's `extra` or the request set.
+        litellm's chat path hands `num_retries` to the SDK as its
+        `max_retries`; both are set so neither can be left non-zero.
         """
-        if self.resilience.config.rate_limit_cooldown:
-            call_kwargs.setdefault("num_retries", 0)
+        call_kwargs["num_retries"] = 0
+        call_kwargs["max_retries"] = 0
 
     async def _take_slot(
         self, name, key, tries, model, streaming, messages, reqs, labels

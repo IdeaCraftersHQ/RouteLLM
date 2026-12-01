@@ -32,10 +32,13 @@ has. What the caller receives does not change: an exhausted walk is
 answered exactly as before, except that a walk whose last candidate
 ended in `first_token_timeout` names it (below).
 
-"Retried" above is the router's own retry. The provider SDK under
-litellm has its own, which retries a 408, 409, 429, 5xx or connection
-error itself unless `rate_limit_cooldown` is on or the endpoint sets
-`extra: {max_retries: 0}`.
+"Retried" above is the router's own retry, and the only one. litellm
+and the provider SDK under it would retry a 408, 409, 429, 5xx or
+connection error in place, sleeping for the upstream's `Retry-After`;
+every call the router makes turns theirs off (`num_retries` and
+`max_retries` set to 0, over any value in an endpoint's `extra` or a
+request), so one attempt is one upstream call and a rate limit reaches
+the cooldown and the next key at once.
 
 Message text is never matched to class a failure. The provider error
 codes read from the body are structured fields. Two consequences:

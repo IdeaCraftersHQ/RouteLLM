@@ -82,8 +82,8 @@ cache:
 # Retries, timeout and circuit breaker for every upstream call. The
 # defaults are shown. `timeout_ms` bounds one attempt; a slow local
 # model needs more. An endpoint may override it with its own
-# `timeout_ms:`. An `openai/` endpoint also retries inside the SDK, so
-# set `extra: {max_retries: 0}` there to keep the count honest.
+# `timeout_ms:`. These are the only retries: the provider SDK's own are
+# always off, whatever an endpoint's `extra` says.
 resilience:
   timeout_ms: 30000
   max_retries: 3

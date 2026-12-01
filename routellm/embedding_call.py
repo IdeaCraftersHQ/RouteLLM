@@ -231,8 +231,7 @@ async def embed(
             host._no_inner_retries(call)
             # Only the resilience layer retries, as on chat: an SDK retry
             # would reach the key again and hold the request for the wait.
-            if call.get("num_retries") == 0 or call.get("max_retries") == 0:
-                call["max_retries"] = NO_RETRIES
+            call["max_retries"] = NO_RETRIES
             return await aembedding(
                 model=model,
                 input=request.input,

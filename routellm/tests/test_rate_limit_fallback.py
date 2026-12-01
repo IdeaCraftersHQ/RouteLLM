@@ -232,13 +232,14 @@ def test_429_does_not_count_toward_the_breaker_when_cooling_is_on():
 
 def test_cooldown_is_off_by_default_and_429_retries_in_place():
     a, _b, config = _pair()
-    controller = _controller(config, rate_limit_cooldown=False)
+    # The breaker would remember the failures; only cooldown is under test.
+    controller = _controller(config, rate_limit_cooldown=False, cb_enabled=False)
     _ask(controller)
     first = len(a.hits)
-    assert first >= 3  # retried in place: one call plus max_retries, at least
+    assert first == 3  # retried in place: one call plus max_retries, one upstream call each
     assert controller.resilience.cooling("a") is None
     _ask(controller)
-    assert len(a.hits) >= first + 3  # nothing is remembered between requests
+    assert len(a.hits) == first + 3  # nothing is remembered between requests
 
 
 def test_sync_completion_skips_a_cooling_endpoint_too():
