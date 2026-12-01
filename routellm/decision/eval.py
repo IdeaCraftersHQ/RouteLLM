@@ -12,6 +12,11 @@ recall is under its floor, 2 on a usage or config error.
 `--recognizers-only` measures the recognizers without a model: none is
 bound or called, and a row no recognizer settles is counted as
 `<no hit>`. Read the recall and precision of the classes they raise.
+
+A `-` is a figure that does not apply: recall for a class with no
+labelled rows, precision for a class nothing was predicted as. A class
+with no rows has no confusion row; one line under the table names it
+(`no_rows` in `--json`).
 """
 
 import argparse
@@ -93,15 +98,23 @@ def _percentile(values: list[float], pct: float) -> float:
 
 
 def summarize(results: list[dict[str, Any]], classes: list[str]) -> dict[str, Any]:
-    """Fold per-row results into per-class metrics, a confusion table, latency."""
+    """Fold per-row results into per-class metrics, a confusion table, latency.
+
+    The confusion table, like its cells, lists only what occurred: a
+    configured class with no labelled rows has no row there and is named
+    in `no_rows`; its recall is None (not applicable), as is the
+    precision of a class nothing was predicted as.
+    """
     confusion: dict[str, Counter] = defaultdict(Counter)
     for r in results:
         confusion[r["expected"]][r["predicted"]] += 1
     per_class = {}
     for name in classes:
-        tp = confusion[name][name]
-        support = sum(confusion[name].values())
-        predicted = sum(row[name] for row in confusion.values())
+        # `.get`: reading the defaultdict would add an empty confusion row.
+        row = confusion.get(name, Counter())
+        tp = row[name]
+        support = sum(row.values())
+        predicted = sum(r[name] for r in confusion.values())
         per_class[name] = {
             "support": support,
             "recall": tp / support if support else None,
@@ -114,6 +127,7 @@ def summarize(results: list[dict[str, Any]], classes: list[str]) -> dict[str, An
         "errors": sum(1 for r in results if r["error"]),
         "per_class": per_class,
         "confusion": {k: dict(v) for k, v in confusion.items()},
+        "no_rows": [name for name in classes if name not in confusion],
         "intent_accuracy": (
             sum(r["intent"] == r["expected_intent"] for r in intent_rows) / len(intent_rows)
             if intent_rows
@@ -149,6 +163,8 @@ def render(report: dict[str, Any]) -> str:
     lines += ["", "confusion (expected -> predicted):"]
     for expected, row in report["confusion"].items():
         lines.append(f"  {expected}: " + ", ".join(f"{k}={v}" for k, v in sorted(row.items())))
+    if report["no_rows"]:
+        lines.append("no rows (recall not applicable): " + ", ".join(report["no_rows"]))
     if report["intent_accuracy"] is not None:
         lines.append(f"\nintent accuracy {report['intent_accuracy']:.3f}")
     if report["latency_ms"]:
@@ -210,7 +226,7 @@ def main(argv: list[str] | None = None, classifier: DecisionClassifier | None = 
             use_model=not args.recognizers_only,
         )
     )
-    print(json.dumps(report, indent=2) if args.json else render(report))
+    print(json.dumps(report, indent=2, allow_nan=False) if args.json else render(report))
     failures = failed_floors(report, floors)
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)

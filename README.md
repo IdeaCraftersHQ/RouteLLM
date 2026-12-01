@@ -1061,7 +1061,7 @@ Measure it on your own prompts with labelled JSONL (`{"text": ..., "data_class":
 python -m routellm.decision.eval --config config.yaml --data labelled.jsonl --min-recall private=0.95
 ```
 
-It prints recall and precision per class, a confusion table and latency percentiles, and exits 1 when a named class's recall is under its floor (`--model-only` skips the recognizers; `--recognizers-only` skips the model, binds no transport and counts a row no recognizer settles as `<no hit>`).
+It prints recall and precision per class, a confusion table and latency percentiles, and exits 1 when a named class's recall is under its floor (`--model-only` skips the recognizers; `--recognizers-only` skips the model, binds no transport and counts a row no recognizer settles as `<no hit>`). A configured class with no labelled rows keeps its line in the per-class table (support 0, recall `-`), has no confusion row, and is named on one line under the confusion table; `--json` lists it under `no_rows`.
 
 ### Egress gates
 

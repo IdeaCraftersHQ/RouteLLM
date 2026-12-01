@@ -127,3 +127,52 @@ def test_model_only_and_recognizers_only_exclude_each_other(tmp_path, capsys):
         main(["--data", labelled(tmp_path, ROWS), "--model-only", "--recognizers-only"], clf)
     assert info.value.code == 2
     assert "not allowed with" in capsys.readouterr().err
+
+
+# -- a configured class with no labelled rows -----------------------------------------
+# The fake config has `general`, `internal`, `private`; ROWS label no `internal`.
+
+
+def _confusion_lines(out):
+    lines = out.splitlines()
+    return lines[lines.index("confusion (expected -> predicted):") + 1 :]
+
+
+@pytest.mark.parametrize("only", [[], ["--recognizers-only"]])
+def test_a_class_with_no_rows_has_no_confusion_row_and_is_named_under_it(tmp_path, capsys, only):
+    clf, _ = make_classifier(by_text({"alpha": "private"}), [_Marker()])
+    assert main(["--data", labelled(tmp_path, ROWS), *only], clf) == 0
+    out = capsys.readouterr().out
+    assert not any(line.strip() == "internal:" for line in out.splitlines())
+    confusion = _confusion_lines(out)
+    assert not any(line.lstrip().startswith("internal:") for line in confusion)
+    assert "no rows (recall not applicable): internal" in confusion
+    # The per-class row keeps its zero support; recall and precision read `-`.
+    assert ["internal", "0", "-", "-"] in [line.split() for line in out.splitlines()]
+
+
+@pytest.mark.parametrize("only", [[], ["--recognizers-only"]])
+def test_the_json_report_names_classes_with_no_rows_and_stays_valid(tmp_path, capsys, only):
+    clf, _ = make_classifier(by_text({"alpha": "private"}), [_Marker()])
+    assert main(["--data", labelled(tmp_path, ROWS), "--json", *only], clf) == 0
+    out = capsys.readouterr().out
+    report = json.loads(out, parse_constant=lambda c: pytest.fail(f"non-JSON constant {c}"))
+    assert "internal" not in report["confusion"]
+    assert report["no_rows"] == ["internal"]
+    assert report["per_class"]["internal"] == {"support": 0, "recall": None, "precision": None}
+
+
+def test_a_class_with_no_rows_but_predictions_has_precision_zero_and_no_recall():
+    clf, _ = make_classifier(by_text({"alpha": "private", "beta": "internal"}))
+    report = asyncio.run(run_eval(clf, ROWS))
+    assert report["per_class"]["internal"] == {"support": 0, "recall": None, "precision": 0.0}
+    assert report["confusion"]["private"] == {"private": 2, "internal": 1}
+    assert "internal" not in report["confusion"] and report["no_rows"] == ["internal"]
+
+
+def test_every_class_with_rows_leaves_no_rows_empty_and_prints_no_note(tmp_path, capsys):
+    clf, _ = make_classifier(by_text({"alpha": "private", "beta": "internal"}))
+    rows = [*ROWS, {"text": "beta four", "data_class": "internal"}]
+    assert main(["--data", labelled(tmp_path, rows)], clf) == 0
+    assert "no rows" not in capsys.readouterr().out
+    assert asyncio.run(run_eval(clf, rows))["no_rows"] == []
