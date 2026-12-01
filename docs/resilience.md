@@ -4,7 +4,8 @@ This page covers how an upstream failure is classed and what each class
 does, the time-to-first-token cutoff for streams, the per-endpoint
 concurrency limit, and the jitter on retry backoff. The rest of the `resilience:`
 section (retries, timeout, circuit breaker, rate-limit cooldown) is
-described in `config.example.yaml`.
+described in `config.example.yaml`. Fallbacks a caller names on a request
+are described in [request-fallbacks.md](request-fallbacks.md).
 
 ## Failure classes
 

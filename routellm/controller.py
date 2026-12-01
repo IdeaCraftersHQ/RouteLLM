@@ -20,8 +20,8 @@ from typing import Any
 from litellm import acompletion, completion
 from tqdm import tqdm
 
+from routellm import request_fallbacks, telemetry, transcription, video
 from routellm import requirements as requirements_module
-from routellm import telemetry, transcription, video
 from routellm.attempts import Attempts
 from routellm.audit import note as audit_note
 from routellm.auth import Principal, current_principal
@@ -56,13 +56,14 @@ from routellm.failures import FailureClass, failure_fields, payment_refusal
 from routellm.hints import TYPESAFE_INSTALL_HINT
 from routellm.kv_slots import Extensions
 from routellm.leaf_params import drop_kwargs, log_dropped
-from routellm.metrics import observe_failed_candidate
+from routellm.metrics import observe_failed_candidate, observe_request_fallback
 from routellm.payment.gateway import PaymentGateway
 from routellm.payment.types import PaymentChallenge, PaymentRefused
 from routellm.policy import Policy, PolicyDenied
 from routellm.policy_routing import PolicyRouter, RequestAttributes
 from routellm.prompt_cache import auto_inject
 from routellm.quality import QualityManager
+from routellm.request_fallbacks import Segment
 from routellm.resilience import EndpointsCooling, Resilience, ResilienceConfig
 from routellm.routers.embeddings import configure_embeddings, require_embeddings
 from routellm.routers.routers import ROUTER_CLS
@@ -141,6 +142,11 @@ def outbound_headers(*sources: dict[str, str] | None) -> dict[str, str]:
     merged = {k: v for k, v in merged.items() if k.lower() != HOP_HEADER.lower()}
     merged[HOP_HEADER] = "1"
     return merged
+
+
+def _fallback_labels(labels, fallback: str, name: str, key: str | None) -> dict[str, str]:
+    """`labels(name, key)` plus the request fallback the candidate came from."""
+    return {**labels(name, key), "request_fallback": fallback}
 
 
 class RoutingError(Exception):
@@ -420,6 +426,9 @@ class Controller:
                 quality_manager=self.quality_manager,
                 middleware=self.middleware,
             )
+
+        if policy is not None:
+            request_fallbacks.check_principal_names(policy, self.endpoints)
 
         # Policy routing: its rules, tiers and classes are checked now.
         self.policy_routing = policy_routing
@@ -1282,14 +1291,7 @@ class Controller:
         """
         data_class = getattr(reqs, "data_class", None)
         route_policy = getattr(reqs, "route_policy", None)
-        inherited = {
-            "parent_router": None,
-            "parent_threshold": None,
-            "request_router": router,
-            "request_threshold": threshold,
-            "default_router": self.default_router,
-            "default_threshold": self.default_threshold,
-        }
+        inherited = self._inherited(router, threshold)
 
         run = functools.partial(self._run_router, data_class=data_class, route_policy=route_policy)
         if steer is not None:
@@ -1405,6 +1407,50 @@ class Controller:
 
         return picked, [entry], pair
 
+    def _inherited(self, router: str | None, threshold: float | None) -> dict[str, Any]:
+        """What a tier walk inherits: the request's router and threshold, then the defaults."""
+        return {
+            "parent_router": None,
+            "parent_threshold": None,
+            "request_router": router,
+            "request_threshold": threshold,
+            "default_router": self.default_router,
+            "default_threshold": self.default_threshold,
+        }
+
+    def _fallback_steps(
+        self, tier: str, prompt: str, reqs, router, threshold, error_cls
+    ) -> Generator[Score, Any, tuple[str, list[dict[str, Any]]]]:
+        """Walk a tier a request named as a fallback, as a routed tier is walked.
+
+        Every level's router runs on the original prompt and every side
+        passes `_can_serve`. Traffic rules, middleware and the session
+        are not consulted: the caller named this tier. `error_cls` is
+        what a level with no side left raises.
+        """
+        run = functools.partial(
+            self._run_router,
+            data_class=getattr(reqs, "data_class", None),
+            route_policy=getattr(reqs, "route_policy", None),
+        )
+        picked, path = yield from walk_tier(
+            tier,
+            prompt,
+            self._inherited(router, threshold),
+            self.endpoints,
+            run,
+            requirements=reqs,
+            check=self._can_serve,
+            error_cls=error_cls,
+        )
+        if self.endpoints.has_group(picked):
+            path[-1]["group"] = picked
+            order = group_order(self, picked, reqs)
+            if not order:
+                raise error_cls(f"group {picked!r} on fallback tier {tier!r}: no member can serve")
+            picked = order[0]
+        return picked, path
+
     def _models_to_try(
         self,
         picked: str,
@@ -1412,6 +1458,7 @@ class Controller:
         pair: ModelPair | None,
         reqs=None,
         denied: list[str] | None = None,
+        canary: bool = True,
     ) -> tuple[str, list[str], str | None, str | None]:
         """Build the fallback chain for one request.
 
@@ -1439,6 +1486,9 @@ class Controller:
             Receives the `policy:` or `gate:` reason of every candidate
             dropped for its class or by a gate, so a walk that ends with none left can
             refuse 403 instead of reporting an upstream error.
+        canary : bool
+            Whether the canary may fire; False for a request fallback's
+            stretch, which is never sampled.
 
         Returns
         -------
@@ -1449,11 +1499,11 @@ class Controller:
         """
         if denied is None:
             denied = []
-        canary = self.quality_manager.canary_config.canary_model
-        if self.quality_manager.should_canary() and self._walkable(canary, reqs, denied):
-            model_to_use = canary
-            if path and canary != picked:
-                path[-1]["canary"] = canary
+        sample = self.quality_manager.canary_config.canary_model
+        if canary and self.quality_manager.should_canary() and self._walkable(sample, reqs, denied):
+            model_to_use = sample
+            if path and sample != picked:
+                path[-1]["canary"] = sample
         else:
             model_to_use = picked
 
@@ -1530,6 +1580,36 @@ class Controller:
             pool = self.endpoints.pool_for(tier.name, side)
             return [name for name in pool[1:] if self._walkable(name, reqs, denied)]
         return []
+
+    async def _candidates(self, routed: Segment, fallbacks, walk, prefer, tried, route):
+        """Yield `(endpoint, key, segment, labels)` for each call the walk may make.
+
+        The routed stretch first, then each request fallback's, built
+        only when the walk reaches it (a fallback tier's routers run
+        then). A name already in `tried` is not called again; every name
+        handed out is added to it. `route` is `(prompt, reqs, router,
+        threshold, denied)`. Walk entries of a request fallback's stretch
+        carry `request_fallback`.
+        """
+        seg: Segment = routed
+        pending = list(fallbacks or ())
+        while True:
+            fresh = [n for n in seg.names if n not in tried]
+            tried.extend(fresh)
+            labels = attempt_labels(self.endpoints, seg.path)
+            if seg.fallback is not None:
+                labels = functools.partial(_fallback_labels, labels, seg.fallback)
+            keyed = prefer if seg.fallback is None else None
+            for name, key in attempts(self, fresh, walk, labels, keyed):
+                yield name, key, seg, labels
+            if not pending:
+                return
+            observe_request_fallback("tried")
+            prompt, reqs, router, threshold, denied = route
+            seg = await request_fallbacks.segment(
+                self, pending.pop(0), prompt, reqs, router, threshold, denied
+            )
+            walk.extend(seg.skipped)
 
     def _no_inner_retries(self, call_kwargs: dict[str, Any]) -> None:
         """Stop the client library retrying a call itself under cooldown.
@@ -1674,6 +1754,10 @@ class Controller:
             if passed:
                 final[-1]["egress_gate"] = {"passed": passed}
         labels = attempt_labels(self.endpoints, path)(used, key)
+        # A path naming a request fallback was served from that fallback's stretch.
+        named = [e["request_fallback"] for e in path if "request_fallback" in e]
+        if named:
+            labels["request_fallback"] = named[0]
         if final and key is not None:
             final[-1]["key"] = key
         if final and walk:
@@ -2585,10 +2669,14 @@ class Controller:
         hints: dict[str, Any] | None = None,
         session: str | None = None,
         sticky: bool = True,
+        fallbacks: list[str] | None = None,
         **kwargs,
     ):
         if principal is not None:
             current_principal.set(principal)
+        # Fallbacks the caller named: permission, shape and names first,
+        # before anything reads the request (`routellm.request_fallbacks`).
+        fallbacks = request_fallbacks.admit(fallbacks, principal, self.policy, self.endpoints)
         tier = None
         request_name = kwargs.get("model")
         if request_name is not None:
@@ -2645,6 +2733,10 @@ class Controller:
             effective_class=self._request_class(declared_class, decision, effective),
         )
         reqs = self._check_entry_tier(tier, declared_class, decision, reqs, effective)
+        # The class is final: every named fallback is held to it now, so
+        # a refused one stops the request before any router or upstream.
+        if fallbacks:
+            request_fallbacks.check_policy(self, fallbacks, reqs)
         steer = self._steer(session, sticky, reqs, declared_class, decision, effective)
 
         # 1. Route: traffic rules and middleware bypass the tree, a tier
@@ -2759,10 +2851,22 @@ class Controller:
 
         last_err = None
         walk: list[dict[str, Any]] = []
-        labels = attempt_labels(self.endpoints, path)
         tries = Attempts()
         prefer = steer.bound_key if steer is not None else None
-        for model_name, key in attempts(self, models_to_try, walk, labels, prefer):
+        tried: list[str] = []
+        candidates = self._candidates(
+            Segment(models_to_try, path, sibling, sibling_reference),
+            fallbacks,
+            walk,
+            prefer,
+            tried,
+            (prompt, reqs, router, threshold, denied),
+        )
+        async for model_name, key, seg, labels in candidates:
+            # A request fallback's stretch is recorded after the routed
+            # path; its own path entries name the fallback.
+            served_path = path if seg.fallback is None else [*path, *seg.path]
+            canary_try = is_canary and model_name == model_to_use and seg.fallback is None
             # 3. Resolve the endpoint, then apply load balancing
             model, curr_api_base, curr_api_key, extra = self._endpoint_call_params(
                 model_name, reqs, hints, session, key
@@ -2797,7 +2901,7 @@ class Controller:
                 )
 
             cutoff = (
-                self.endpoints.ttft_timeout_ms(model_name, [e.get("tier") for e in path])
+                self.endpoints.ttft_timeout_ms(model_name, [e.get("tier") for e in seg.path])
                 if streaming
                 else None
             )
@@ -2827,7 +2931,13 @@ class Controller:
                 started = time.monotonic()
 
                 async def _start(
-                    _call=_call, model_name=model_name, applied=applied, key=key, cutoff=cutoff
+                    _call=_call,
+                    model_name=model_name,
+                    applied=applied,
+                    key=key,
+                    cutoff=cutoff,
+                    served_path=served_path,
+                    canary_try=canary_try,
                 ):
                     res = await self._request_with_payment(_call, endpoint=model_name)
                     if not streaming:
@@ -2844,8 +2954,8 @@ class Controller:
                             prompt=rec_prompt,
                             messages=call_src["messages"],
                             model_name=model_name,
-                            is_canary=is_canary and model_name == model_to_use,
-                            path=path,
+                            is_canary=canary_try,
+                            path=served_path,
                             request_name=request_name,
                             session_id=session_id,
                             started=started,
@@ -2891,17 +3001,21 @@ class Controller:
                 else:
                     lease.release()
                 latency_ms = int((time.monotonic() - started) * 1000)
-                canary_served = is_canary and model_name == model_to_use
+                # A session never binds to a request fallback: it was
+                # asked for by this request alone.
+                binds = steer is not None and seg.fallback is None
+                if seg.fallback is not None:
+                    observe_request_fallback("served")
 
                 if streaming:
-                    if steer is not None:
-                        steer.bind(model_name, path, effective_pair, canary_served, key)
+                    if binds:
+                        steer.bind(model_name, path, effective_pair, canary_try, key)
                     return self._attach_path(
-                        res, path, model_name, sibling, sibling_reference, walk, key
+                        res, served_path, model_name, seg.sibling, seg.reference, walk, key
                     )
 
                 # 4. Validate canary if needed
-                if is_canary and model_name == model_to_use:
+                if canary_try:
                     passed = await self.quality_manager.validate_canary(
                         res.choices[0].message.content, rec_prompt
                     )
@@ -2929,8 +3043,8 @@ class Controller:
                     rec_prompt,
                     model_name,
                     res.model_dump(),
-                    {"is_canary": is_canary and model_name == model_to_use},
-                    path=path,
+                    {"is_canary": canary_try},
+                    path=served_path,
                     request_model=request_name,
                     endpoint=model_name,
                     session_id=session_id,
@@ -2941,11 +3055,11 @@ class Controller:
                     cost_usd=served_cost(self, model_name, getattr(res, "usage", None)),
                 )
 
-                if steer is not None:
-                    steer.bind(model_name, path, effective_pair, canary_served, key)
+                if binds:
+                    steer.bind(model_name, path, effective_pair, canary_try, key)
                 res = applied.restore_response(res)
                 return self._attach_path(
-                    res, path, model_name, sibling, sibling_reference, walk, key
+                    res, served_path, model_name, seg.sibling, seg.reference, walk, key
                 )
             except TransformError:
                 # Not the leaf's fault: no other leaf is tried.
@@ -2977,4 +3091,4 @@ class Controller:
                     lease.release()
 
         audit_note(walk=walk)
-        self._raise_exhausted(models_to_try, last_err, denied, walk)
+        self._raise_exhausted(tried or models_to_try, last_err, denied, walk)

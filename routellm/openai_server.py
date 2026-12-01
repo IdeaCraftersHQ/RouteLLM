@@ -70,6 +70,8 @@ from routellm.request_class import (
     current_request_class,
     declare,
 )
+from routellm.request_fallbacks import FallbackDenied, FallbackInvalid
+from routellm.request_fallbacks import requested as requested_fallbacks
 from routellm.requirements import _prompt_text
 from routellm.resilience import EndpointsCooling
 from routellm.routers.routers import ROUTER_CLS
@@ -1172,6 +1174,11 @@ def _attributes(http_request: Request):
     return attrs
 
 
+def _fallback_refusal(exc: FallbackDenied | FallbackInvalid) -> JSONResponse:
+    """A refused request fallback list: 400 malformed or unknown, 403 not allowed."""
+    return JSONResponse(ErrorResponse(message=str(exc)).model_dump(), status_code=exc.status)
+
+
 def _class_refusal(exc: RequestClassRefusal) -> JSONResponse:
     return JSONResponse(ErrorResponse(message=str(exc)).model_dump(), status_code=exc.status)
 
@@ -1290,6 +1297,10 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
         return settle(trail, _class_refusal(e), "refused", e.status, "class_refused")
     if trail is not None:
         trail.declared(declared)
+    try:
+        fallbacks = requested_fallbacks(http_request.headers, request.metadata)
+    except FallbackInvalid as e:
+        return settle(trail, _fallback_refusal(e), "refused", e.status, "fallback_invalid")
     if (refused := _admit(http_request, trail, request_id)) is not None:
         return refused
 
@@ -1308,8 +1319,13 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
             hints=hints,
             session=session_of(http_request.headers, request.metadata),
             sticky=not opted_out(http_request.headers),
+            fallbacks=fallbacks,
             **forwarded,
         )
+    except FallbackDenied as e:
+        return settle(trail, _fallback_refusal(e), "refused", e.status, "fallback_denied")
+    except FallbackInvalid as e:
+        return settle(trail, _fallback_refusal(e), "refused", e.status, "fallback_invalid")
     except PolicyDenied as e:
         response = JSONResponse(ErrorResponse(message=str(e)).model_dump(), status_code=e.status)
         return settle(trail, response, "refused", e.status, "policy_denied")

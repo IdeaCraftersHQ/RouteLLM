@@ -265,6 +265,13 @@ audio_tokens_per_second: 32
 #         budget_usd: 50           # refused (429) once the period's cost reaches it
 #         budget_period: month     # month | day, calendar periods in UTC
 #         requests_per_minute: 60
+#       fallbacks: [backup]        # optional: may name request fallbacks
+#                                  # (`X-RouteLLM-Fallbacks` header or
+#                                  # `metadata.fallbacks`); true = any tier or
+#                                  # endpoint, a list = only those; default
+#                                  # false refuses them (403). Every name is
+#                                  # still held to the class, gates and
+#                                  # capabilities. See docs/request-fallbacks.md.
 #
 # `tiers:` is the class's allowed entry tiers. A request addressing another
 # tier is a 403 naming class and tier. At startup every leaf reachable from

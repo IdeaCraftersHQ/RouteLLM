@@ -60,6 +60,7 @@ served `/v1/models` are not counted.
 | `routellm_router_picks_total` | counter | `tier`, `side` | Side picked per decision level (`strong`, `weak`), a traffic-rule or middleware pair included |
 | `routellm_capability_forced_total` | counter | `tier` | Levels where only one side could serve the request |
 | `routellm_fallbacks_total` | counter | `tier`, `endpoint` | Requests served by an endpoint other than the first one tried |
+| `routellm_request_fallbacks_total` | counter | `outcome` | Requests whose walk reached fallbacks the request named: `served` (one answered) or `tried` (none did); see [request-fallbacks.md](request-fallbacks.md) |
 | `routellm_candidate_failures_total` | counter | `endpoint`, `failure_class` | Candidates the fallback walk gave up on, by failure class (see [resilience.md](resilience.md)), `first_token_timeout` and `saturated` among them |
 | `routellm_upstream_retries_total` | counter | `endpoint`, `reason` | Upstream calls retried in place (same endpoint, same key); `reason` is the failure class of the call retried |
 | `routellm_sticky_routing_total` | counter | `outcome` | Session affinity: `hit`, `miss`, `rebound`, `off` |

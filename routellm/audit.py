@@ -72,7 +72,17 @@ CONFIG_KEYS = frozenset({"enabled", "sink", "path", "hmac_key_env", "hmac_key_fi
 #: Longest error-type name kept on a walk entry.
 _MAX_NAME = 128
 #: Walk-entry fields an event keeps: names and fixed enums, never error text.
-_WALK_KEYS = ("endpoint", "key", "group", "outcome", "error", "failure_class", "refusal")
+_WALK_KEYS = (
+    "endpoint",
+    "key",
+    "group",
+    "outcome",
+    "error",
+    "failure_class",
+    "refusal",
+    "request_fallback",
+    "reason",
+)
 
 
 class AuditError(Exception):
@@ -298,6 +308,14 @@ class Auditor:
             ):
                 if key in last:
                     routing[key] = last[key]
+        # A request fallback's stretch begins with an entry naming it.
+        named = [
+            e["request_fallback"]
+            for e in path
+            if isinstance(e, Mapping) and "request_fallback" in e
+        ]
+        if named:
+            routing["request_fallback"] = str(named[0])[:_MAX_NAME]
         walk = _walk_view(last.get("walk")) if isinstance(last, Mapping) else None
         walk = walk if walk is not None else _walk_view(record.walk)
         if walk:

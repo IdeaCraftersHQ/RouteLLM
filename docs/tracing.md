@@ -108,6 +108,7 @@ Server span:
 | `routellm.sticky`, `routellm.sticky_reason` | session affinity outcome, when enabled |
 | `routellm.capability_forced`, `routellm.capability_requirement` | a level's side was forced by what the request needs |
 | `routellm.fallback_from` | set when the sibling, not the pick, answered |
+| `routellm.request_fallback` | the request fallback that answered (request span) or that the attempt belongs to (attempt span); see [request-fallbacks.md](request-fallbacks.md) |
 | `routellm.pair_from`, `routellm.traffic_rule` | a traffic rule (`traffic_rule`, with the rule's name or index) or a middleware chose the pair, not the tier tree |
 | `routellm.canary` | the canary endpoint this request was sent to first |
 | `routellm.cost_usd` | what the answer cost; 0 for a cache hit; absent when unpriced |

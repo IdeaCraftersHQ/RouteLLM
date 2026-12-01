@@ -30,6 +30,7 @@ principals:
       budget_usd: 50           # refused once a period's recorded cost reaches it
       budget_period: month     # month | day, calendar periods in UTC
       requests_per_minute: 60
+    fallbacks: [backup]        # optional; true = any tier or endpoint; default false
 ```
 
 Nothing here reads a request or an endpoint. `Policy` is the loaded,
@@ -46,6 +47,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     ValidationError,
     model_validator,
@@ -184,11 +186,28 @@ class PrincipalPolicy(_Strict):
 
     `projects` names `policy_routing` policies a request header may ask
     for; empty means the default policy only. `limits` is its quota.
+    `fallbacks` is whether its requests may name fallbacks of their own
+    (`routellm.request_fallbacks`): false (the default) refuses them,
+    true allows any configured tier or endpoint, a list allows only
+    the tiers and endpoints it names.
     """
 
     classes: list[str] = Field(default_factory=list)
     projects: list[str] = Field(default_factory=list)
     limits: PrincipalLimits | None = None
+    fallbacks: StrictBool | list[str] = False
+
+    @model_validator(mode="after")
+    def _fallback_names(self) -> "PrincipalPolicy":
+        if isinstance(self.fallbacks, list):
+            if not self.fallbacks:
+                raise ValueError("fallbacks: list at least one name, or use false")
+            for name in self.fallbacks:
+                if not name:
+                    raise ValueError("fallbacks: empty name")
+            if len(set(self.fallbacks)) != len(self.fallbacks):
+                raise ValueError("fallbacks: a name is listed twice")
+        return self
 
 
 class Policy(_Strict):
@@ -262,6 +281,13 @@ class Policy(_Strict):
         """The quota of `principal`; none for an unknown or absent one."""
         spec = self.principals.get(principal) if principal is not None else None
         return spec.limits if spec is not None else None
+
+    def principal_fallbacks(self, principal: str | None) -> bool | frozenset[str]:
+        """What request fallbacks `principal` may name: False (none), True (any) or a set."""
+        spec = self.principals.get(principal) if principal is not None else None
+        if spec is None or spec.fallbacks is False:
+            return False
+        return True if spec.fallbacks is True else frozenset(spec.fallbacks)
 
     def principal_allows(self, principal: str | None, name: str) -> bool:
         """Whether `principal` may send class `name`; unknown principals may send none."""

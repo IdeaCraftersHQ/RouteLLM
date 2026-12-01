@@ -45,6 +45,7 @@ __all__ = [
     "build_metrics",
     "observe_attempt",
     "observe_failed_candidate",
+    "observe_request_fallback",
     "observe_settled",
     "observe_stream_end",
     "observing",
@@ -54,6 +55,8 @@ __all__ = [
 NONE, OTHER = "none", "other"
 OUTCOMES = frozenset({"served", "refused", "failed"})
 STICKY = frozenset({"hit", "miss", "rebound", "off"})
+#: How a request's own fallbacks ended: one served, or the walk reached them and none did.
+REQUEST_FALLBACK = frozenset({"served", "tried"})
 FAILURE_CLASSES = frozenset(c.value for c in FailureClass)
 
 # LLM calls run from well under a second to minutes.
@@ -97,6 +100,8 @@ class Observation:
     failed: list[tuple[str, str]] = field(default_factory=list)
     #: `(endpoint, failure class)` of each upstream call retried in place.
     retries: list[tuple[str, str | None]] = field(default_factory=list)
+    #: `served` or `tried` once the walk reached a request fallback; None before.
+    request_fallback: str | None = None
 
 
 _CURRENT: ContextVar[Observation | None] = ContextVar("routellm_metrics", default=None)
@@ -124,6 +129,13 @@ def observe_failed_candidate(endpoint: str, failure_class: str) -> None:
     obs = _CURRENT.get()
     if obs is not None:
         obs.failed.append((endpoint, failure_class))
+
+
+def observe_request_fallback(outcome: str) -> None:
+    """Note that the walk reached the request's own fallbacks (`tried`) or one served."""
+    obs = _CURRENT.get()
+    if obs is not None and outcome in REQUEST_FALLBACK:
+        obs.request_fallback = outcome
 
 
 def observing() -> bool:
@@ -253,6 +265,8 @@ class Labels:
         its side; a tier level's side is read from that tier's config.
         """
         picked, tier = level.get("picked"), level.get("tier")
+        if "request_fallback" in level and tier is None:
+            return None
         if "pair_from" in level:
             side = level.get("side")
             return side if side in ("strong", "weak") else None
@@ -364,6 +378,13 @@ class Metrics:
             ["tier", "endpoint"],
             registry=reg,
         )
+        self.request_fallbacks = Counter(
+            "routellm_request_fallbacks",
+            "Requests whose walk reached a fallback the request named, by outcome "
+            "(served: one of them answered; tried: none did).",
+            ["outcome"],
+            registry=reg,
+        )
         self.sticky = Counter(
             "routellm_sticky_routing",
             "Session-affinity outcomes of requests that named a session.",
@@ -432,6 +453,8 @@ class Metrics:
             self.retries.labels(endpoint=lab.endpoint(name), reason=reason).inc()
         if obs.queue_wait_ms is not None:
             self.queue_wait.labels(endpoint=endpoint).observe(obs.queue_wait_ms / 1000)
+        if obs.request_fallback in REQUEST_FALLBACK:
+            self.request_fallbacks.labels(outcome=obs.request_fallback).inc()
         if entry.get("sticky") in STICKY:
             self.sticky.labels(outcome=entry["sticky"]).inc()
         for level in levels:

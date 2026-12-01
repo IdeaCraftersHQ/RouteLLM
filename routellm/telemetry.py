@@ -255,6 +255,9 @@ def routed(path: list[dict], used: str, res: Any, host: Any) -> None:
         "routellm.pair_from": last.get("pair_from"),
         "routellm.traffic_rule": last.get("traffic_rule"),
         "routellm.canary": last.get("canary"),
+        "routellm.request_fallback": next(
+            (e["request_fallback"] for e in path if "request_fallback" in e), None
+        ),
         "routellm.key": last.get("key"),
         "routellm.group": group,
     }
@@ -359,6 +362,7 @@ async def _attempt(
         "routellm.endpoint": endpoint,
         "routellm.key": (labels or {}).get("key"),
         "routellm.group": (labels or {}).get("group"),
+        "routellm.request_fallback": (labels or {}).get("request_fallback"),
         "routellm.attempt.number": seen.number,
         "routellm.attempt.reason": seen.reason,
         "routellm.attempt.after_error": seen.after_error,

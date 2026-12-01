@@ -386,6 +386,7 @@ classes:
     treatment: vault
 principals:
   analyst: {classes: [public, internal], projects: [research]}  # projects: policy_routing policies a header may select
+  batch: {classes: [public], fallbacks: [backup]}  # fallbacks: may name request fallbacks (true = any; default false)
 ```
 
 - `cache` defaults to `exact` for `raw` and `none` for the other treatments.
@@ -636,6 +637,8 @@ tiers:
 ```
 
 `pool` defaults to 1. A pool applies to tier sides only; a side that names an endpoint, and a flat `strong_model`/`weak_model` pair, has none. A side's pool is built from its own `select`, so a tier whose sides select `tag:local` can never list a cloud endpoint, whatever its pool size.
+
+A request may also name fallbacks of its own, tried after all of the above: header `X-RouteLLM-Fallbacks: <tier or endpoint>, ...` or `metadata.fallbacks`, at most 4, allowed only for a principal whose policy entry sets `fallbacks:`, each held to the same class, capability, gate, cooling and concurrency checks, and refused as a whole (`403`, nothing called) when one may not be used. See [docs/request-fallbacks.md](docs/request-fallbacks.md).
 
 The decision path records the walk on its last entry, `walk`: each endpoint skipped as `cooling` (with its `until`) or `failed`, ending with the one that `served`. It is absent when the pick answered at once.
 
@@ -1213,7 +1216,7 @@ The file sink appends one JSON object per line with `O_APPEND`, to a 0600 file i
 | `cache_read_tokens`, `cache_write_tokens` | the cached part of `tokens_in` the provider reported, null when it reported none; see [prompt caching](docs/prompt-caching.md#cache-token-counts) |
 | `cost_usd`, `baseline_cost_usd` | usage priced at the answering endpoint, and at the strong side of the entry-level decision, cached prompt tokens at each side's cache rates ([prompt caching](docs/prompt-caching.md#cost)); as in the [`routellm` response key](#tiers); on a stream's `outcome` event only |
 | `prompt_hmac` | keyed digest of the prompt |
-| `routing` | the decision step's class, source and intent; the routing policy record; for a traffic-rule or middleware pair, `pair_from`, `pair` and `side`; the fallback walk; compare targets |
+| `routing` | the decision step's class, source and intent; the routing policy record; for a traffic-rule or middleware pair, `pair_from`, `pair` and `side`; the fallback walk; the request fallback that served (`request_fallback`); compare targets |
 
 Every request that reaches a route writes an event: served, refused (401, 400, 403, 422, 508) and failed (500, 502, 503), including the refusals made before the handler runs. A non-stream event is written before the response is returned. A stream writes its `decision` event once its route is final and before the first byte, and its `outcome` event as it ends (`failed` with `stream_error` or `client_disconnect` when it does not finish).
 
