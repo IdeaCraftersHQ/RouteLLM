@@ -33,6 +33,15 @@ also covers a load balancer's raw target model; and the callers that
 hand litellm a model of their own (the intent middleware, the router
 embedding call, a `judge:` scorer).
 
+litellm can replace its whole map after the registry was built: it
+adopts a fetched map from a background retry when its fetch at import
+failed and `LITELLM_LOCAL_MODEL_COST_MAP` was not true (routellm sets
+it true unless the environment already sets it, but a process that
+imported litellm before routellm keeps litellm's default), and a caller
+may assign one. `contain` notices the new map by identity and starts
+over, so the next call through `contain_call` writes its model's row
+again before litellm sees the call.
+
 Rows are written into `litellm.model_cost` directly:
 `litellm.register_model` itself looks the model up once before it
 writes.

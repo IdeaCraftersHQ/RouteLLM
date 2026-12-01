@@ -164,3 +164,62 @@ def test_a_contained_model_costs_a_call_no_write(cost_map, monkeypatch):
     for _ in range(3):
         ollama_models.contain_call(call)
     ollama_models.contain_call({"model": "openai/gpt-x"})
+
+
+# ---------------------------------------------------------------------------
+# litellm replacing its cost map after the registry was built
+# ---------------------------------------------------------------------------
+
+
+def test_a_call_after_litellm_adopts_a_new_map_is_still_not_looked_up(sentinel, cost_map):
+    import litellm
+    from litellm.litellm_core_utils.get_model_cost_map import adopt_model_cost_map
+
+    from routellm.endpoints import EndpointRegistry
+
+    fake = FakeOllama("E")
+    registry = EndpointRegistry.from_config(
+        {
+            "endpoints": {"o": {"model": "ollama_chat/swap-o:8b", "api_base": fake.base}},
+            "tiers": {
+                "default": {"router": "random", "threshold": 0.0, "strong": "o", "weak": "o"}
+            },
+        }
+    )
+    controller = _controller(endpoints=registry, strong_model=None, weak_model=None)
+    # What litellm's background fetch does with the map it fetched.
+    fresh = {k: v for k, v in cost_map.items() if k != "ollama_chat/swap-o:8b"}
+    adopt_model_cost_map(fresh)
+    assert litellm.model_cost is fresh
+
+    res = controller.completion(model="default", messages=MESSAGES)
+
+    assert res.choices[0].message.content == "hello from E"
+    assert sentinel.accepted == 0, sentinel.paths
+    assert "ollama_chat/swap-o:8b" in fresh
+
+
+def test_routellm_keeps_litellm_from_fetching_a_map_to_swap_in(tmp_path):
+    """Importing routellm first forces litellm's local map: no background fetch can replace it."""
+    import subprocess
+    import sys
+
+    from routellm.tests.test_ollama_model_lookup import REPO_ROOT, _env
+
+    env = _env(tmp_path)
+    env.pop("LITELLM_LOCAL_MODEL_COST_MAP")
+    env["LITELLM_MODEL_COST_MAP_URL"] = "http://127.0.0.1:9/unreachable.json"
+    probe = (
+        "import routellm, litellm, threading\n"
+        "from litellm.litellm_core_utils.get_model_cost_map import"
+        " get_model_cost_map_source_info as info\n"
+        "i = info()\n"
+        "print(i['source'], i['is_env_forced'],"
+        " any(t.name == 'litellm-model-cost-map-retry' for t in threading.enumerate()))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", probe], cwd=REPO_ROOT, env=env, capture_output=True, text=True
+    )
+
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split() == ["local", "True", "False"]
