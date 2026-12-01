@@ -508,7 +508,7 @@ fields) runs the `/v1/embeddings` pipeline ([embeddings.md](embeddings.md)).
 | `texts` | mapped: the inputs |
 | `inputs` | mapped when each holds one `text` block; image or several blocks refused |
 | `output_dimension` | mapped: `dimensions` |
-| `embedding_types` | `float` only (absent means float); `int8`, `uint8`, `binary`, `ubinary` refused (no quantisation), `base64` refused (byte layout not fixed by Cohere's reference) |
+| `embedding_types` | `float` only (absent means float); `int8`, `uint8`, `binary`, `ubinary` refused (no quantisation), `base64` refused (Cohere's reference says only that the float bytes are appended and encoded, not their width or byte order, and the official SDK has no decoder that would fix them) |
 | `input_type`, `max_tokens` | sent to a Cohere model; refused for any other (they change the vector) |
 | `input_type` absent or null | refused for a Cohere model (Cohere requires it; litellm would send `search_document`); accepted for any other |
 | `truncate` | sent to a Cohere model; dropped for any other (routellm never truncates) |

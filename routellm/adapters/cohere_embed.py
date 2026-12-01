@@ -28,8 +28,10 @@ Requests (`/v2/embed`)
   refused   images and image or multi-block inputs (`/v1/embeddings`
             carries text only); embedding_types other than float: int8,
             uint8, binary and ubinary would need a quantisation routellm
-            does not perform, and base64's byte layout is not fixed by
-            Cohere's reference, so neither is approximated; any other field
+            does not perform; base64 is "the float embedding bytes
+            appended together" in Cohere's reference, with neither the
+            float width nor the byte order stated, and the official SDK
+            does not decode it, so neither is approximated; any other field
 `/v1/embed` takes the v1 subset (model, texts, images, input_type,
 embedding_types, truncate) under the same rules.
 
