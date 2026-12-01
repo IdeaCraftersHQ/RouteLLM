@@ -170,7 +170,8 @@ class ServerSettings:
     """The settings a server app is built from.
 
     Field names and defaults match the command-line flags, less the ones
-    that only concern the process (`--port`, `--workers`, `--verbose`).
+    that only concern the process (`--port`, `--workers`,
+    `--timeout-worker-healthcheck`, `--verbose`).
 
     `host` binds nothing here; the runner binds. It is the interface the
     server is told it listens on, so a wider one without `auth:` is
@@ -1040,6 +1041,11 @@ async def reload_config(app) -> bool:
 STARTUP_FAILURE_ENV = "ROUTELLM_STARTUP_FAILURE_FILE"
 #: Exit status of a failed start, the one uvicorn uses for a single process.
 STARTUP_FAILURE_EXIT = 3
+
+#: Default for `--timeout-worker-healthcheck`. uvicorn's own default (5 s)
+#: is shorter than a worker's start on a busy host: the parent then gives
+#: up on a replacement worker and aborts the restart.
+WORKER_HEALTHCHECK_TIMEOUT = 30
 
 
 @asynccontextmanager
@@ -2032,6 +2038,17 @@ parser.add_argument(
 )
 parser.add_argument("--workers", type=int, default=0)
 parser.add_argument(
+    "--timeout-worker-healthcheck",
+    type=int,
+    default=WORKER_HEALTHCHECK_TIMEOUT,
+    help=(
+        "With --workers: seconds the parent waits for a worker to answer a "
+        "health check, and for a replacement worker to finish starting when "
+        "the parent restarts them. A worker loads the config and its routers "
+        "before it serves, so raise this when routers are slow to load."
+    ),
+)
+parser.add_argument(
     "--config",
     type=str,
     default=None,
@@ -2250,6 +2267,7 @@ def main(argv: list[str] | None = None) -> None:
                 port=namespace.port,
                 host=namespace.host,
                 workers=namespace.workers,
+                timeout_worker_healthcheck=namespace.timeout_worker_healthcheck,
             )
         finally:
             os.environ.pop(STARTUP_FAILURE_ENV, None)

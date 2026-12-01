@@ -98,8 +98,9 @@ app = create_app(config="config.yaml", strong_model="big", weak_model="small")
 `ServerSettings` has one field per command-line flag (`config`,
 `no_user_config`, `routers`, `strong_model`, `weak_model`,
 `default_threshold`, `strict_registry`, the payment options, ...), with
-the same names and defaults; `--port`, `--workers` and `--verbose`
-concern the process and are not settings. `host` binds nothing: it is
+the same names and defaults; `--port`, `--workers`,
+`--timeout-worker-healthcheck` and `--verbose` concern the process and
+are not settings. `host` binds nothing: it is
 what the server is told it listens on, so set it to the address you bind
 and the `auth:` warning above stays accurate.
 
@@ -253,6 +254,16 @@ restarting every worker: that is a restart, not a reload, and a config
 that fails to start then stops the server. Signal a process only once
 it is serving: before its startup completes, `SIGHUP` still ends it.
 Several replicas behind a load balancer are signalled one by one.
+
+On that restart the parent starts each replacement worker and waits for
+it to finish starting before it retires the old one. A worker loads the
+config and its routers before it serves; if that takes longer than
+`--timeout-worker-healthcheck` (seconds, default 30) the parent logs
+`New child process was not ready in time`, keeps the old worker and
+stops the restart there, so some workers may still hold the old config.
+Raise the flag when routers are slow to load. The same value is how long
+the parent waits for a running worker to answer a health check before it
+replaces it.
 
 Where the platform has no `SIGHUP` (Windows) there is no reload; the
 server starts and serves as usual.

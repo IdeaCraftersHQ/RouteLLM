@@ -258,9 +258,19 @@ def test_cli_workers_start_the_env_factory_with_the_same_flags(server, launched,
     assert target == "routellm.openai_server:create_app_from_env"
     assert kw["factory"] is True
     assert kw["workers"] == 2
+    assert kw["timeout_worker_healthcheck"] == server.WORKER_HEALTHCHECK_TIMEOUT == 30
     # A worker process sees the environment main left behind.
     app = server.create_app_from_env()
     assert app.state.settings.default_threshold == 0.6
+
+
+def test_cli_workers_pass_the_healthcheck_timeout_to_the_supervisor(server, launched):
+    server.main(["--routers", "random", "--workers", "2", "--timeout-worker-healthcheck", "90"])
+
+    ((_, kw),) = launched
+    assert kw["timeout_worker_healthcheck"] == 90
+    # The flag concerns the supervisor only; a worker parses it and builds the same app.
+    assert server.create_app_from_env().state.settings == server.ServerSettings(routers=["random"])
 
 
 def test_env_factory_without_flags_uses_the_defaults(server, monkeypatch):
