@@ -3,6 +3,7 @@
 import importlib
 import sys
 import textwrap
+from contextlib import contextmanager
 
 import pytest
 from fastapi import FastAPI
@@ -17,9 +18,32 @@ class Dummy(Adapter):
     routes = (Route("POST", "/dummy/chat"),)
 
 
+@contextmanager
+def isolated_registry():
+    """Swap in an empty registry; on exit, put the live one back.
+
+    A module first imported inside the window registers into the empty
+    one, and stays imported, so `discover` never runs its `@register`
+    again: such registrations move to the live registry on exit. What a
+    test registers itself (its module was loaded before) is dropped.
+    """
+    live = registry_module._REGISTRY
+    loaded = set(sys.modules)
+    registry_module._REGISTRY = window = {}
+    try:
+        yield window
+    finally:
+        registry_module._REGISTRY = live
+        new = set(sys.modules) - loaded
+        for name, adapter in window.items():
+            if type(adapter).__module__ in new:
+                live.setdefault(name, adapter)
+
+
 @pytest.fixture
-def clean_registry(monkeypatch):
-    monkeypatch.setattr(registry_module, "_REGISTRY", {})
+def clean_registry():
+    with isolated_registry():
+        yield
 
 
 def test_register_adds_an_instance_by_name(clean_registry):
@@ -104,6 +128,36 @@ def test_a_module_that_fails_to_import_stops_discovery_naming_it(
     importlib.invalidate_caches()
     with pytest.raises(ImportError, match="no sdk"):
         discover()
+
+
+def test_a_module_first_imported_in_an_isolated_window_stays_mounted(tmp_path, monkeypatch):
+    real = {a.name for a in discover()}
+    (tmp_path / "late_dialect.py").write_text(
+        textwrap.dedent(
+            """
+            from routellm.adapters import Adapter, Route, register
+
+            @register
+            class Late(Adapter):
+                name = "late"
+                routes = (Route("POST", "/late/chat"),)
+            """
+        )
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv(MODULES_ENV, "late_dialect")
+    importlib.invalidate_caches()
+    try:
+        with isolated_registry():
+            discover()
+        app = FastAPI()
+        found = mount_adapters(app, object())
+        assert {a.name for a in found} == real | {"late"}
+        paths = {r.path for r in app.routes}
+        assert {route.path for a in found for route in a.routes} <= paths
+    finally:
+        registry_module._REGISTRY.pop("late", None)
+        sys.modules.pop("late_dialect", None)
 
 
 def test_importing_the_package_does_not_import_the_server():
