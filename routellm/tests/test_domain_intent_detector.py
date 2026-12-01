@@ -16,14 +16,14 @@ def _detector(cache_path):
     return DomainIntentDetector(intent_mappings=[], cache_path=str(cache_path))
 
 
-def test_malformed_cache_is_tolerated_as_a_cold_start(tmp_path, capsys):
+def test_malformed_cache_is_tolerated_as_a_cold_start(tmp_path, caplog):
     path = tmp_path / "cache.json"
     path.write_text("{not json at all")
 
     detector = _detector(path)
 
     assert detector.embedding_cache == {}
-    assert "Error loading cache" in capsys.readouterr().out
+    assert "starting cold" in caplog.text
 
 
 def test_a_cache_of_the_wrong_shape_is_tolerated(tmp_path):

@@ -4,11 +4,34 @@ Provides middleware for selecting model pairs based on detected user intent.
 """
 
 import json
+import logging
 import os
 from dataclasses import dataclass
 from typing import Any
 
 from routellm.types import ModelPair
+
+logger = logging.getLogger(__name__)
+
+_litellm_missing_logged = False
+
+
+def _litellm_completion():
+    """Return `litellm.completion`; log the missing-package hint once.
+
+    Raises ImportError when litellm is absent, as the import did.
+    """
+    global _litellm_missing_logged
+    try:
+        from litellm import completion
+    except ImportError:
+        if not _litellm_missing_logged:
+            _litellm_missing_logged = True
+            logger.error(
+                "litellm is not installed; LLM intent detection needs it (pip install litellm)"
+            )
+        raise
+    return completion
 
 
 @dataclass
@@ -199,19 +222,8 @@ Respond with ONLY the category name in lowercase, nothing else. If none of the c
 """
 
         try:
-            try:
-                # Import here to avoid circular imports
-                from litellm import completion
-            except ImportError:
-                print("Error: litellm is not installed.")
-                print(
-                    "This middleware requires litellm. Please install it in a virtual environment:"
-                )
-                print("\npython3 -m venv venv")
-                print("source venv/bin/activate")
-                print("pip install litellm\n")
-                print("Then run your script again from the activated environment.")
-                raise
+            # Imported here to avoid circular imports
+            completion = _litellm_completion()
 
             # Call the LLM to classify the intent
             response = completion(
@@ -228,7 +240,9 @@ Respond with ONLY the category name in lowercase, nothing else. If none of the c
 
         except Exception as e:
             # If there's an error, fall back to "general"
-            print(f"Error detecting intent: {e}")
+            # Class name only: an upstream error message can echo the
+            # prompt or part of a key.
+            logger.warning("intent detection failed, using 'general': %s", type(e).__name__)
             detected_intent = "general"
 
         # Cache the result
@@ -297,9 +311,8 @@ Respond in JSON format like this:
 
         try:
             try:
-                from litellm import completion
+                completion = _litellm_completion()
             except ImportError:
-                print("Error: litellm is not installed.")
                 return {"error": "litellm not installed", "best_match": "general"}
 
             # Call the LLM for analysis
@@ -318,7 +331,7 @@ Respond in JSON format like this:
                 return {"error": "Failed to parse JSON response", "best_match": "general"}
 
         except Exception as e:
-            print(f"Error analyzing intent confidence: {e}")
+            logger.warning("intent confidence analysis failed: %s", type(e).__name__)
             return {"error": str(e), "best_match": "general"}
 
     def get_model_pair(self, prompt: str) -> ModelPair | None:

@@ -6,12 +6,15 @@ for specific domains or use cases.
 """
 
 import json
+import logging
 import os
 
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
 
 from routellm.middleware.intent_model_selector import IntentModelMapping
+
+logger = logging.getLogger(__name__)
 
 
 class DomainIntentDetector:
@@ -111,7 +114,9 @@ class DomainIntentDetector:
 
             return embedding_vector
         except Exception as e:
-            print(f"Error getting embedding: {e}")
+            # Class name only: an upstream error message can echo the
+            # input text or part of a key.
+            logger.warning("embedding failed, using a zero vector: %s", type(e).__name__)
             # Return zero vector as fallback
             return np.zeros(1536)  # Default embedding width
 
@@ -172,7 +177,12 @@ class DomainIntentDetector:
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
             # An unreadable or malformed cache is a cold start, not an
             # error: the embeddings are recomputed on demand.
-            print(f"Error loading cache: {e}")
+            logger.warning(
+                "embedding cache %s unreadable, starting cold: %s: %s",
+                self.cache_path,
+                type(e).__name__,
+                e,
+            )
 
     def detect_intent(self, prompt: str) -> str:
         """Detect the intent of a prompt using embeddings similarity.

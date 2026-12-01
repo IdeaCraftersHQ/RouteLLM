@@ -4,6 +4,7 @@ Implements a fine-tuned LLM that predicts prompt difficulty scores
 for routing decisions.
 """
 
+import logging
 import re
 import time
 
@@ -13,6 +14,8 @@ import torch
 from routellm.routers.causal_llm.configs import ModelTypeEnum, RouterModelConfig
 from routellm.routers.causal_llm.llm_utils import get_model, get_tokenizer
 from routellm.routers.causal_llm.prompt_format import PromptFormat
+
+logger = logging.getLogger(__name__)
 
 
 class CausalLLMClassifier:
@@ -59,7 +62,7 @@ class CausalLLMClassifier:
             Maximum tokens to generate (default 6).
         """
         # Initialize the batch generator
-        print(f"Loading model checkpoint from {ckpt_local_path} ...")
+        logger.info("loading model checkpoint from %s", ckpt_local_path)
         s = time.time()
 
         assert config.model_type == ModelTypeEnum.CAUSAL
@@ -89,7 +92,7 @@ class CausalLLMClassifier:
         self.max_new_tokens = max_new_tokens
         self.score_threshold = score_threshold
         assert self.score_threshold == config.num_outputs - 1, "this is the default value for now."
-        print(f"Done loading model in {time.time() - s} seconds.")
+        logger.info("model checkpoint loaded in %.1fs", time.time() - s)
 
     def preprocess(self, row):
         """Prepare prompt before feeding to the model.
