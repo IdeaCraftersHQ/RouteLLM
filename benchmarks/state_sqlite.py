@@ -72,8 +72,10 @@ class OwnKv:
 
         self._kv = kv
         self._conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
-        self._conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+        # Under sqlite3's own wait (5 s), as kit sets up; then the short one.
         self._conn.execute(f"PRAGMA synchronous={synchronous}")
+        self._conn.execute("SELECT count(*) FROM kv").fetchone()
+        self._conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
 
     def _now_ms(self) -> int:
         return time.time_ns() // 1_000_000
