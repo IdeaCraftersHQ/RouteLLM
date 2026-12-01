@@ -182,6 +182,26 @@ jobs:
           ROUTELLM_REQUIRE: adapters
         run: python -m pytest routellm/tests/adapters -q -rs
 
+  # The `state` extra (hop-top-kit): the state store contract on the
+  # `sqlite` backend, its cross-process races, the app on a shared file,
+  # and the import hygiene of the extra.
+  state:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: python -m pip install -e ".[dev,serve,state]"
+
+      - name: Test
+        env:
+          ROUTELLM_REQUIRE: state
+        run: python -m pytest routellm/tests/test_state_*.py routellm/tests/test_lazy_imports.py -q -rs
+
   # The presidio engine: the `redact` extra, its two spaCy models (about
   # 930 MB, the versions docs/redact.md names) and the `redact-encrypt`
   # extra. Runs the redaction tests, including the harness table under
