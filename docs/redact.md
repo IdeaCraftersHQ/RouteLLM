@@ -130,7 +130,7 @@ redact:
 | `jwt` | three base64url parts, header and payload starting `eyJ` |
 | `bearer_token` | the value after `Bearer`, 20 characters or more, entropy at least 3.0 |
 | `connection_string_password` | the password in `scheme://user:password@host` |
-| `generic_assignment` | a value of 20 to 512 characters holding a digit, entropy at least 3.5, assigned (`=`, `:`, `:=`, `=>`) to a name holding `secret`, `password`, `pwd`, `token`, `api_key`, `access_key`, `auth_key`, `private_key` or `credential`; not a file path (a `/` and a file extension at the end), and not `token` as the start of a longer word (`tokenizer_name`, `tokens_per_minute`) |
+| `generic_assignment` | a value of 20 to 512 characters holding a digit, entropy at least 3.5, assigned (`=`, `:`, `:=`, `=>`) to a name holding `secret`, `password`, `pwd`, `token`, `api_key`, `access_key`, `auth_key`, `private_key` or `credential`; not a file path (a `/` and a file extension at the end) or a bare file name (an extension of letters at the end: `service-account-prod-2024.json`), not `token` as the start of a longer word (`tokenizer_name`, `tokens_per_minute`), not the secret word as a field of an ARN (`...:secret:prod/db-...`), and not an identifier (words of one case, digits at their end, joined by `-`, `_`, `.` or `/`) under a name that goes on past its secret word (`secretName: tls-example-com-2024`, `secret_name = "projects/123/secrets/db/versions/7"`); under a name ending in it (`password:`) the same shape is a passphrase and is found |
 
 A captured value that is a placeholder is never a secret: `<password>`,
 `${DB_PASSWORD}`, `{{ token }}`, `****`, `changeme`, `example`. Each
@@ -181,37 +181,59 @@ go out as written. A YAML anchor keeps the two in step, as above.
 python -m routellm.redact.harness --config routellm/tests/fixtures/redact/harness.yaml --out report.json
 ```
 
-On the shipped corpus (`secret.jsonl`: 33 prompts, fr and en, at least
-one per built-in, an encrypted key block whole and cut off, 34 secrets;
-`secret_negatives.jsonl`: 32 realistic negatives such as UUIDs, git
-SHAs, hashes, base64 image data, long identifiers, code naming
-`api_key` with no value, placeholders, file paths and tokenizer names
-assigned to secret-like names), with every built-in on:
+On the shipped corpus (`secret.jsonl`: 56 prompts, fr and en, at least
+one per built-in, an encrypted key block whole and cut off, and 23
+assignments beside the negatives below: random values under `secret_name`
+or `secret_id`, `api_key` and `token` short and long, quoted and bare,
+passphrases under `password`; 57 secrets. `secret_negatives.jsonl`: 86
+realistic negatives such as UUIDs, git SHAs, hashes, base64 image data,
+long identifiers, code naming `api_key` with no value, placeholders,
+tokenizer names, file paths and bare file names under names such as
+`secret_file`, and values that name or describe a secret: Kubernetes
+`secretName`, Terraform references, secret-manager paths and ARNs,
+`token_type`, `password_policy`, `api_key_header`), with every built-in on:
 
 | Category | Secrets | Recall | Precision | False-positive rate |
 |----------|---------|--------|-----------|---------------------|
-| `secret` | 34 | 1.00 | 1.00 | 0.000 (0 of 167 documents without a secret) |
+| `secret` | 57 | 1.00 | 0.98 | 0.005 (1 of 221 documents without a secret) |
+
+The one false positive is a Helm `existingSecret: postgresql-credentials-2024`:
+an identifier under a name that ends in its secret word, the shape of
+`password: maple-orbit-cedar-delta-42`, which is a secret.
 
 That measures the scanner on each document's text. The decision step
 reads the same documents as chat messages, through its message window
 and a `secrets` recognizer; measured there with the model left out
-(`test_the_decision_path_finds_every_corpus_secret_and_flags_no_other_document`
-in `routellm/tests/test_decision_secrets.py`), all 33 documents holding
+(`test_the_decision_path_finds_every_corpus_secret_and_flags_one_known_negative`
+in `routellm/tests/test_decision_secrets.py`), all 56 documents holding
 a secret are raised to the recognizer's class (recall 1.00, precision
-1.00) and none of the 167 others is. On your own labelled prompts:
+0.98) and one of the 221 others is, the same `existingSecret` line. On
+your own labelled prompts:
 
 ```sh
 python -m routellm.decision.eval --config config.yaml --data labelled.jsonl --recognizers-only
 ```
 
-Without the two exclusions of `generic_assignment` (file paths, `token`
-as the start of a longer word), eight of those negatives are flagged
-(precision 0.81, false-positive rate 0.048): paths such as
-`secret_file = "/run/secrets/db_password_v2.txt"` and
-`tokenizer_path = "models/tokenizer-v3/tokenizer.model"`, and the model
-name in `tokenizer_name = "meta-llama/Llama-3.1-8B-Instruct"`. Either
-rule alone leaves some: the path rule the model name, the name rule
-every path under a name such as `secret_file` or `api_key_path`. The
+How each exclusion of `generic_assignment` earns its place, measured on
+the whole corpus (documents; candidates as filters on the rule's hits):
+
+| Rule | Precision | False-positive rate | Recall |
+|------|-----------|---------------------|--------|
+| without the file-path and `token`-word exclusions, older corpus | 0.81 | 0.048 (8 of 167) | 1.00 |
+| with them, before the three below | 0.69 | 0.113 (25 of 221) | 1.00 |
+| + bare file name, alone | 0.84 | 0.050 (11) | 1.00 |
+| + identifier under any name, alone | 0.95 | 0.014 (3) | 0.95 |
+| + identifier under a name going on past its secret word, alone | 0.93 | 0.018 (4) | 1.00 |
+| + ARN field, alone | 0.70 | 0.109 (24) | 1.00 |
+| + name suffix `_file`, `_path` | 0.81 | 0.059 (13) | 1.00 |
+| + name suffixes `_file`, `_path`, `_type`, `_header`, `_policy`, `_algorithm`, `_version`, `_ref`, `_arn`, `_env` | 0.88 | 0.036 (8) | 1.00 |
+| + the same and `_id`, `_name` | 0.95 | 0.014 (3) | 0.96 |
+| + file name, identifier under any name, ARN field | 1.00 | 0.000 (0) | 0.95 |
+| + file name, identifier under a going-on name, ARN field (shipped) | 0.98 | 0.005 (1) | 1.00 |
+
+An identifier under any name drops the three passphrases; the `_id` and
+`_name` suffixes drop a random `secret_id` and a random value under
+`secret_name`. Both cost recall and are not used. The
 positives are built when the corpus loads, from a prefix and a body
 drawn from a generator seeded by the line id (`{{secret:<kind>}}` in a
 `template` line, see `routellm/redact/harness_secrets.py`): no committed

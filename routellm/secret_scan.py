@@ -29,7 +29,7 @@ import bisect
 import math
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -149,6 +149,8 @@ class Matcher:
     case_sensitive: bool = True
     #: Built-in PEM header: the span runs on to the matching END line.
     block: bool = False
+    #: Built-in only: `skip(match, value)` true drops the hit.
+    skip: Callable[[re.Match, str], bool] | None = None
     _rx: re.Pattern = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
@@ -187,6 +189,8 @@ class Matcher:
             if _PLACEHOLDER.match(value):
                 continue
             if self.min_entropy and shannon_entropy(value) < self.min_entropy:
+                continue
+            if self.skip is not None and self.skip(m, value):
                 continue
             if self.context:
                 before = lowered[max(0, m.start() - CONTEXT_WINDOW) : m.end()]
@@ -248,6 +252,35 @@ _VALUE = r"[A-Za-z0-9+/_.~=-]"
 _NOT_PATH = (
     rf"(?![A-Za-z0-9+_.~=-]{{0,511}}/{_VALUE}{{0,510}}\.[A-Za-z][A-Za-z0-9]{{0,7}}(?!{_VALUE}))"
 )
+# So does a bare file name: an extension of letters only at the end (a
+# trailing full stop is prose), so `<value>.v2` is still a secret.
+_NOT_FILE = rf"(?!{_VALUE}{{0,510}}\.[A-Za-z]{{1,8}}\.{{0,1}}(?!{_VALUE}))"
+# An identifier: words, each of one case and optionally ending in digits,
+# joined by `-`, `_`, `.` or `/` (`tls-wildcard-example-com-2024`,
+# `projects/123456789012/secrets/db-password/versions/7`).
+_SEGMENT = re.compile(
+    r"[a-z]{1,64}[0-9]{0,8}|[A-Z]{1,64}[0-9]{0,8}|[A-Z][a-z]{1,63}[0-9]{0,8}|[0-9]{1,16}"
+)
+_SEPARATOR = re.compile(r"[-_./]")
+_ENDS_IN_SECRET_WORD = re.compile(rf"{_SECRET_WORDS}$", re.IGNORECASE)
+
+
+def _is_identifier(value: str) -> bool:
+    parts = _SEPARATOR.split(value.rstrip("."))
+    return len(parts) > 1 and all(_SEGMENT.fullmatch(p) for p in parts)
+
+
+def _names_a_secret(match: re.Match, value: str) -> bool:
+    """An identifier under a name that goes on past its secret word.
+
+    `secret_name`, `secretRef`, `api_key_env`, `password_policy` name,
+    point to or describe a secret; an identifier assigned to them is a
+    reference. Under `password` or `DB_PASSWORD` the same shape is a
+    passphrase (`maple-orbit-cedar-delta-42`) and stays a secret.
+    """
+    tail = match.group("tail")
+    return bool(tail) and not _ENDS_IN_SECRET_WORD.search(tail) and _is_identifier(value)
+
 
 #: The built-in matchers, in the order they run.
 BUILTINS: tuple[Matcher, ...] = (
@@ -297,11 +330,15 @@ BUILTINS: tuple[Matcher, ...] = (
     ),
     Matcher(
         "generic_assignment",
-        rf"{_SECRET_WORDS}[A-Za-z0-9_.-]{{0,40}}[\"']{{0,1}}[ \t]{{0,4}}(?::=|=>|=|:)[ \t]{{0,4}}"
-        rf"[\"'`]{{0,1}}(?={_VALUE}{{0,511}}[0-9]){_NOT_PATH}({_VALUE}{{20,512}})(?!{_VALUE})",
-        group=1,
+        # `(?<!:)`: the secret word as a field of an ARN or URN
+        # (`...:secret:prod/db-AbCd12`) is not a name being assigned.
+        rf"(?<!:){_SECRET_WORDS}(?P<tail>[A-Za-z0-9_.-]{{0,40}})[\"']{{0,1}}[ \t]{{0,4}}"
+        rf"(?::=|=>|=|:)[ \t]{{0,4}}[\"'`]{{0,1}}(?={_VALUE}{{0,511}}[0-9]){_NOT_PATH}{_NOT_FILE}"
+        rf"({_VALUE}{{20,512}})(?!{_VALUE})",
+        group=2,
         min_entropy=3.5,
         case_sensitive=False,
+        skip=_names_a_secret,
     ),
 )
 BUILTIN_NAMES: tuple[str, ...] = tuple(m.name for m in BUILTINS)

@@ -25,6 +25,11 @@ _B64 = _ALNUM + "+/"
 _URLSAFE = _ALNUM + "-_"
 _HEX = "0123456789abcdef"
 _SLOT = re.compile(r"\{\{secret:([a-z_]+)\}\}")
+_WORDS = (
+    "amber anchor bamboo canyon cedar comet coral delta ember falcon garnet harbor island "
+    "jasper kettle lantern maple meadow nectar orbit pebble quartz raven saffron timber "
+    "tundra velvet walnut willow zephyr"
+).split()
 
 
 def _draw(rng: random.Random, alphabet: str, n: int) -> str:
@@ -100,7 +105,16 @@ KINDS: dict[str, Callable[[random.Random], str]] = {
     "bearer_token": lambda r: _draw(r, _URLSAFE + ".~", 48),
     "connection_string_password": lambda r: _draw(r, _ALNUM, 18),
     "generic_assignment": lambda r: _draw(r, _ALNUM, 32),
+    # The shortest value the rule takes, and a long URL-safe one.
+    "generic_assignment_short": lambda r: _draw(r, _ALNUM, 20),
+    "generic_assignment_long": lambda r: _draw(r, _URLSAFE, 64),
     "hex_assignment": lambda r: _draw(r, _HEX, 40),
+    # Four dictionary words and a number: a passphrase, shaped like a name.
+    "passphrase": lambda r: (
+        "-".join(r.choice(_WORDS) for _ in range(4)) + f"-{r.randrange(10, 100)}"
+    ),
+    # A random UUID, as Vault issues an AppRole `secret_id`.
+    "uuid_assignment": lambda r: "-".join(_draw(r, _HEX, n) for n in (8, 4, 4, 4, 12)),
 }
 
 

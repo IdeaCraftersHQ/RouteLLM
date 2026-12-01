@@ -14,6 +14,9 @@ from routellm.redact.harness_secrets import KINDS
 from routellm.secret_scan import (
     _BLOCK_BODY,
     _BLOCK_HEADERS,
+    _ENDS_IN_SECRET_WORD,
+    _SEGMENT,
+    _SEPARATOR,
     BUILTIN_NAMES,
     BUILTINS,
     Matcher,
@@ -166,6 +169,50 @@ def test_generic_assignment_still_finds_token_names_and_slashed_values(around, t
     text = around.format(secret)
     found = [(h.name, text[h.start : h.end]) for h in build_scanner(None).scan(text)]
     assert found == [("generic_assignment", secret + tail)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "GOOGLE_APPLICATION_CREDENTIALS=acme-prod-2024-5f3a9c1b2d4e.json",
+        "tls_private_key_file: server-01.example.com.key",
+        "Then DB_PASSWORD_FILE=db_password_2024.txt.",  # a file name, then a full stop
+        "  secret_id = aws_secretsmanager_secret.db_credentials_2024.id",
+        "    - secretName: tls-wildcard-example-com-2024",
+        'secret_name = "projects/123456789012/secrets/db-password/versions/7"',
+        "API_KEY_ENV_NAME=AZURE_OPENAI_API_KEY_EASTUS2",
+        "password_policy: min-length-12-mixed-case-2-digits",
+        '"SecretId": "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-Ab12Cd34Ef56"',
+    ],
+)
+def test_generic_assignment_skips_file_names_references_and_arn_fields(text):
+    assert build_scanner(None).scan(text) == []
+
+
+@pytest.mark.parametrize(
+    "around, kind",
+    [
+        ("password: {}", "passphrase"),  # an identifier, under a name ending in its secret word
+        ("export DB_PASSWORD={}", "passphrase"),
+        ("secret_name: {}", "generic_assignment"),  # a metadata name, a random value
+        ('secret_id = "{}"', "uuid_assignment"),
+        ("api_key = {}", "generic_assignment_short"),
+        ('"token": "{}"', "generic_assignment_long"),
+    ],
+)
+def test_generic_assignment_keeps_passphrases_and_random_values_under_metadata_names(around, kind):
+    secret = value(kind, 3)
+    text = around.format(secret)
+    found = [(h.name, text[h.start : h.end]) for h in build_scanner(None).scan(text)]
+    assert found == [("generic_assignment", secret)]
+
+
+def test_the_identifier_skip_is_the_built_in_s_alone():
+    ref = {"name": "secret_ref", "pattern": r"secretName: ([a-z0-9-]{10,64})", "group": 1}
+    text = "secretName: tls-wildcard-example-com-2024"
+    assert [h.name for h in build_scanner({"matchers": [ref]}).scan(text)] == ["secret_ref"]
+    for rx in (_SEGMENT, _SEPARATOR, _ENDS_IN_SECRET_WORD):
+        assert check_pattern(rx.pattern, rx.flags) is None, rx.pattern
 
 
 def test_the_aws_secret_needs_its_context_word():
@@ -427,6 +474,8 @@ ADVERSARIAL = {
     "pem_headers": "-----BEGIN RSA PRIVATE KEY-----\n" * 6_000,
     "assignments": "secret=" * 30_000,
     "long_values": ("password = " + "a1" * 300 + "!") * 300,
+    "file_names": ("secret_file = " + "a1" * 250 + ".json ") * 300,
+    "identifiers": ("secret_ref = " + "ab1-" * 125 + " ") * 300,
     "schemes": "postgres://" * 18_000,
     "users": ("x://" + "u" * 120 + ":") * 1_500,
     "bearers": "Bearer " * 30_000,

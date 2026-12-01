@@ -164,12 +164,14 @@ def test_a_redact_class_raised_by_a_matcher_the_redactor_lacks_is_refused():
 # -- the decision path on the redact corpus ---------------------------------------------
 
 
-def test_the_decision_path_finds_every_corpus_secret_and_flags_no_other_document():
+def test_the_decision_path_finds_every_corpus_secret_and_flags_one_known_negative():
     """The shipped corpus through the decision step, recognizers only.
 
     The redact harness measures the scanner on each document's text; this
     runs the same documents as chat messages through `DecisionClassifier`
     (message windowing, the `secrets` recognizer, the class it raises).
+    One negative is raised, as measured: a Helm `existingSecret:` naming a
+    secret, which no rule tells from `password:` holding a passphrase.
     """
     from routellm.decision.eval import NO_HIT, run_eval
     from routellm.redact.harness import load_corpus
@@ -179,9 +181,13 @@ def test_the_decision_path_finds_every_corpus_secret_and_flags_no_other_document
     rows = [
         {"text": d.text, "data_class": "private" if d.id in secret else "general"} for d in docs
     ]
-    clf, transport = make_classifier(FakeTransport(), [build_recognizer(spec())])
+    recognizer = build_recognizer(spec())
+    clf, transport = make_classifier(FakeTransport(), [recognizer])
     report = asyncio.run(run_eval(clf, rows, use_model=False))
     assert transport.calls == []
     private = report["per_class"]["private"]
-    assert private["support"] == 33 and private["recall"] == 1.0
-    assert report["confusion"]["general"] == {NO_HIT: len(docs) - 33}
+    assert private["support"] == 56 and private["recall"] == 1.0
+    assert report["confusion"]["general"] == {NO_HIT: len(docs) - 57, "private": 1}
+    assert round(private["precision"], 3) == 0.982
+    flagged = [d.id for d in docs if d.id not in secret and recognizer.scanner.scan(d.text)]
+    assert flagged == ["negatives-secret-meta-12"]
