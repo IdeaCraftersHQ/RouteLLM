@@ -430,7 +430,9 @@ source of truth.
   in model, `taskType`, `title` or `outputDimensionality` (one embeddings call
   takes one of each; the message names what differs). Answers: `embedding` or
   `embeddings` of `values`, plus `usageMetadata.promptTokenCount` when the
-  upstream reported input tokens.
+  upstream reported input tokens; a Gemini upstream's count never reaches
+  routellm, so behind a Gemini model the answer has no `usageMetadata`
+  ([embeddings.md](embeddings.md#usage-the-upstream-did-not-report)).
 
 ### Ollama
 
@@ -511,8 +513,8 @@ fields) runs the `/v1/embeddings` pipeline ([embeddings.md](embeddings.md)).
 | anything else | refused |
 
 Answer: `id`, `embeddings` by type (`{"float": [...]}`), `texts`,
-`meta.billed_units.input_tokens` (the upstream's count), `response_type:
-embeddings_by_type`; v1 without `embedding_types` answers `embeddings` as a list
+`meta.billed_units.input_tokens` (the upstream's count; no `billed_units` when
+the upstream reported none), `response_type: embeddings_by_type`; v1 without `embedding_types` answers `embeddings` as a list
 and `embeddings_floats`.
 
 ### Bedrock Converse

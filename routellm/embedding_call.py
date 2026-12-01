@@ -339,6 +339,7 @@ async def embed(
             )
             last_err = e
             continue
+        res.usage = upstream_usage(res, model)
         return _attach(host, res, tier, ep, key, walk, labels)
 
     audit_note(walk=walk)
@@ -352,6 +353,34 @@ def provider_of(model: str) -> str | None:
         return get_llm_provider(model)[1]
     except Exception:
         return None
+
+
+def upstream_usage(res: Any, model: str) -> Any:
+    """`res.usage` when it is the count the upstream reported; None when litellm made it up.
+
+    litellm fills an embedding's usage with its own count of the input
+    where the upstream's answer gave none it reads. Recorded as is, that
+    count would be priced, charged and audited as if the provider had
+    reported it. Verified on litellm 1.106.4 through 1.106.12:
+
+    * `gemini`: the `batchEmbedContents` answer's `usageMetadata` is
+      never read; usage is always litellm's count.
+    * `cohere`: `meta.billed_units` is read when present, and then
+      `prompt_tokens_details` is set; without it the count is litellm's
+      and the details are left unset.
+
+    `routellm/tests/test_embeddings_litellm_usage.py` fails when either
+    changes. A usage dropped here is recorded as not reported: null
+    tokens and cost in the audit event, an unpriced request on the ledger
+    and the quota, no usage in a dialect answer that can leave it out.
+    """
+    usage = getattr(res, "usage", None)
+    provider = provider_of(model)
+    if provider == "gemini":
+        return None
+    if provider == "cohere" and getattr(usage, "prompt_tokens_details", None) is None:
+        return None
+    return usage
 
 
 def native_kwargs(native: NativeParams | None, endpoint: str, model: str) -> dict[str, Any]:

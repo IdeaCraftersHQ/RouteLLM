@@ -97,9 +97,28 @@ endpoints:
 ```
 
 litellm sends `input_type: search_document` to a Cohere model when the
-client gave none. Usage on a Gemini upstream is litellm's own count of
-the input, not a figure Gemini reported; cost and audit record that
-count, and the Gemini answer repeats it as `usageMetadata`.
+client gave none.
+
+## Usage the upstream did not report
+
+Cost, quota and audit record the input tokens the upstream reported, and
+nothing when it reported none: litellm's own count of the input is never
+recorded in its place. Two cases reach that rule:
+
+- a Gemini upstream (`gemini/`): litellm never reads the answer's
+  `usageMetadata`, so routellm has no count from Gemini at all;
+- a Cohere upstream (`cohere/`) whose answer has no
+  `meta.billed_units`.
+
+Such a request is recorded with `tokens_in` and `cost_usd` null in its
+audit event, counts on the ledger and the quota as a request and as
+`unpriced` ([quotas.md](quotas.md)), and is not counted against
+`budget_usd`: bound it with `requests_per_minute`. The answer carries
+no count: no `usageMetadata` on the Gemini routes, no `billed_units` on
+the Cohere routes, and `usage` of 0 with `routellm.cost_usd` null on
+`/v1/embeddings` (whose shape requires the field). An OpenAI-compatible
+upstream that leaves `usage` out of its answer reaches routellm as 0
+tokens, which cannot be told from a reported 0; it is recorded as 0.
 
 ## A tier as `model`
 
@@ -144,7 +163,8 @@ The two do not replace each other.
 - **Quota**: the caller's rate and budget admit the request before
   anything else runs, and its cost is charged.
 - **Cost**: the input tokens the upstream reports, at the endpoint's
-  price; set `output: 0` in `price:`.
+  price; set `output: 0` in `price:`. No reported count, no cost (see
+  above).
 - **Audit**: one event with `route: embeddings`; the input appears only
   as `prompt_hmac`, the keyed digest of the inputs joined one per line
   (of the token ids as JSON for token input). `cache` is `bypass`.

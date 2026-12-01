@@ -42,7 +42,9 @@ Responses
 embedContent: `{"embedding": {"values": [...]}}`; batchEmbedContents:
 `{"embeddings": [{"values": [...]}, ...]}` in request order. Both carry
 `usageMetadata.promptTokenCount` when the upstream reported input tokens to
-routellm, and no usage otherwise: nothing is estimated here.
+routellm, and no usage otherwise: nothing is estimated here. A Gemini
+upstream's count never reaches routellm through litellm
+(`embedding_call.upstream_usage`), so its answer carries none.
 """
 
 from __future__ import annotations

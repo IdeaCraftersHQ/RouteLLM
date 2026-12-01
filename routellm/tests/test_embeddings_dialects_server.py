@@ -6,8 +6,6 @@ model and a Gemini model, so what only that provider honours
 (`input_type`, `taskType`, `title`, ...) can be seen reaching it.
 """
 
-import json
-
 import pytest
 
 from routellm.tests.test_audit_server import KEY_A, prompt_hmac
@@ -189,7 +187,7 @@ emit({"sent": sent, "events": events(), "L": len(UP["L"].hits),
     ]
 
 
-def test_gemini_fields_reach_a_gemini_upstream_and_usage_is_what_the_gateway_got(tmp_path):
+def test_gemini_fields_reach_a_gemini_upstream(tmp_path):
     out, _ = _go(
         tmp_path,
         """
@@ -213,10 +211,62 @@ emit({"sent": sent, "GE": [(h[0], h[2]) for h in UP["GE"].hits], "events": event
         (r["taskType"], r["title"], r["outputDimensionality"]) for r in upstream["requests"]
     } == {("RETRIEVAL_DOCUMENT", "Doc", 8)}
     assert [e["values"] for e in body["embeddings"]] == [[8.0, 0.0], [8.0, 1.0]]
-    # The fake Gemini answer carries no usage; what the gateway recorded
-    # (litellm's own count) is in the audit, and the answer repeats it as is.
-    served = out["events"][0]
-    assert served["endpoint"] == "emb_gemini"
-    tokens = served["tokens_in"]
-    assert body.get("usageMetadata", {}).get("promptTokenCount") == (tokens or None)
-    assert json.dumps(body).count("promptTokenCount") <= 1
+    assert "usageMetadata" not in body
+    assert out["events"][0]["endpoint"] == "emb_gemini"
+
+
+#: Ten words: any count of them is far from what the fake upstreams report.
+_TEN = "one two three four five six seven eight nine ten"
+
+
+def test_a_count_the_upstream_reported_is_never_replaced_by_an_estimate(tmp_path):
+    # Every upstream here reports 7777 input tokens (or nothing). What the
+    # gateway records and answers is that figure or nothing, never a
+    # count litellm made up from the input.
+    out, _ = _go(
+        tmp_path,
+        f"""
+TEN = {_TEN!r}
+UP["GE"].native = lambda b: {{
+    "embeddings": [{{"values": [8.0, float(i)]}} for i, _ in enumerate(b["requests"])],
+    "usageMetadata": {{"promptTokenCount": 7777, "totalTokenCount": 7777}},
+}}
+def co(meta):
+    UP["CO"].native = lambda b: {{
+        "id": "c-2", "texts": b["texts"], "response_type": "embeddings_by_type",
+        "embeddings": {{"float": [[9.0, 0.0] for _ in b["texts"]]}}, **meta}}
+sent = {{
+    "batch": gemini("emb_gemini", {{"requests": [req("emb_gemini", TEN), req("emb_gemini", TEN)]}}),
+    "single": gemini("emb_gemini", {{"content": {{"parts": [{{"text": TEN}}]}}}},
+                     method="embedContent"),
+}}
+r = client.post("/v1/embeddings", json={{"model": "emb_gemini", "input": TEN}}, headers=H(KEY))
+sent["openai"] = [r.status_code, r.json()]
+co({{}})
+sent["cohere_unreported"] = cohere({{"model": "emb_cohere", "texts": [TEN],
+                                    "input_type": "search_query"}})
+co({{"meta": {{"billed_units": {{"input_tokens": 7777}}}}}})
+sent["cohere_reported"] = cohere({{"model": "emb_cohere", "texts": [TEN],
+                                  "input_type": "search_query"}})
+ledger = {{e: [v.requests, v.tokens_in, v.cost_usd, v.unpriced]
+          for (p, e), v in server.app.state.ledger.snapshot().items()}}
+emit({{"sent": sent, "events": events(), "ledger": ledger}})
+""",
+    )
+    sent, events = out["sent"], out["events"]
+    assert {k: v[0] for k, v in sent.items()} == dict.fromkeys(sent, 200)
+    for name in ("batch", "single"):
+        assert "usageMetadata" not in sent[name][1], name
+    assert sent["openai"][1]["usage"] == {"prompt_tokens": 0, "total_tokens": 0}
+    assert sent["openai"][1]["routellm"]["cost_usd"] is None
+    assert "billed_units" not in sent["cohere_unreported"][1]["meta"]
+    assert sent["cohere_reported"][1]["meta"]["billed_units"] == {"input_tokens": 7777}
+    assert [(e["endpoint"], e["tokens_in"], e["cost_usd"]) for e in events] == [
+        ("emb_gemini", None, None),
+        ("emb_gemini", None, None),
+        ("emb_gemini", None, None),
+        ("emb_cohere", None, None),
+        ("emb_cohere", 7777, pytest.approx(7777 * 1.0 / 1e6)),
+    ]
+    assert out["ledger"]["emb_gemini"] == [3, 0, 0.0, 3]
+    assert out["ledger"]["emb_cohere"] == [2, 7777, pytest.approx(7777 / 1e6), 1]

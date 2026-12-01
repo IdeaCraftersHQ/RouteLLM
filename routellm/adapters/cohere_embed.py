@@ -35,7 +35,8 @@ embedding_types, truncate) under the same rules.
 Responses
 ---------
 v2: `id`, `embeddings` by type (`{"float": [...]}`, one vector per input in
-order), `texts`, `meta.billed_units.input_tokens` (the upstream's count),
+order), `texts`, `meta.billed_units.input_tokens` (the upstream's count;
+no `billed_units` when the upstream reported none),
 `response_type: embeddings_by_type`. v1 without `embedding_types`:
 `embeddings` as a list and `response_type: embeddings_floats`.
 """
@@ -176,16 +177,16 @@ class CohereEmbedAdapter(Adapter):
     def encode_embedding(self, response: dict, call: Call) -> Any:
         data = sorted(response.get("data") or [], key=lambda item: item.get("index", 0))
         vectors = [item.get("embedding") for item in data]
-        tokens = (response.get("usage") or {}).get("prompt_tokens") or 0
+        tokens = (response.get("usage") or {}).get("prompt_tokens")
         by_type = call.state["by_type"]
+        meta: dict[str, Any] = {"api_version": {"version": "2" if call.state["v2"] else "1"}}
+        if tokens:
+            meta["billed_units"] = {"input_tokens": tokens}
         return {
             "id": str(uuid.uuid4()),
             "embeddings": {"float": vectors} if by_type else vectors,
             "texts": call.state["texts"],
-            "meta": {
-                "api_version": {"version": "2" if call.state["v2"] else "1"},
-                "billed_units": {"input_tokens": tokens},
-            },
+            "meta": meta,
             "response_type": "embeddings_by_type" if by_type else "embeddings_floats",
         }
 
