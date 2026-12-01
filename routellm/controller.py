@@ -73,6 +73,7 @@ from routellm.routing import (
     resolve_level,
     sibling_of,
     walk_tier,
+    weak_descent,
 )
 from routellm.scoring import Score, Scorer, run_async, run_sync
 from routellm.session_affinity import SessionAffinity, SessionAffinityConfig, Steer
@@ -1472,6 +1473,7 @@ class Controller:
         reqs=None,
         denied: list[str] | None = None,
         canary: bool = True,
+        via: dict[str, tuple[str, ...]] | None = None,
     ) -> tuple[str, list[str], str | None, str | None]:
         """Build the fallback chain for one request.
 
@@ -1502,6 +1504,11 @@ class Controller:
         canary : bool
             Whether the canary may fire; False for a request fallback's
             stretch, which is never sampled.
+        via : dict, optional
+            Receives, for each candidate reached by descending a
+            tier-valued sibling, the tiers it was reached through beyond
+            the decision path (outermost first). Every other candidate
+            belongs to the path's tiers alone.
 
         Returns
         -------
@@ -1544,10 +1551,18 @@ class Controller:
             sibling, *group_tail = group_order(self, sibling, reqs, denied)
 
         if sibling is not None and sibling not in models_to_try:
+            # A tier-valued sibling's candidates belong to the tiers its
+            # descent passed through as well as to the path's.
+            tiered = reference is not None and path[-1].get("tier") is not None
+            descended = tuple(weak_descent(reference, self.endpoints)[1]) if tiered else ()
             models_to_try.append(sibling)
+            added = [sibling]
             for name in group_tail or self._pool_tail(path, sibling, reqs, denied):
                 if name not in models_to_try:
                     models_to_try.append(name)
+                    added.append(name)
+            if descended and via is not None:
+                via.update(dict.fromkeys(added, descended))
 
         gated = list(dict.fromkeys(r for r in denied if r.startswith("gate:")))
         if gated and path:
@@ -2788,8 +2803,9 @@ class Controller:
         # 2. Apply canary testing and build the fallback chain, which
         #    stays inside the pair this request was routed against.
         denied: list[str] = []
+        via: dict[str, tuple[str, ...]] = {}
         model_to_use, models_to_try, sibling, sibling_reference = self._models_to_try(
-            routed_model, path, effective_pair, reqs, denied
+            routed_model, path, effective_pair, reqs, denied, via=via
         )
         if steer is not None:
             routed_model, model_to_use, models_to_try = steer.settle(
@@ -2881,7 +2897,7 @@ class Controller:
         prefer = steer.bound_key if steer is not None else None
         tried: list[str] = []
         candidates = self._candidates(
-            Segment(models_to_try, path, sibling, sibling_reference),
+            Segment(models_to_try, path, sibling, sibling_reference, via=via),
             fallbacks,
             walk,
             prefer,
@@ -2926,8 +2942,10 @@ class Controller:
                     **kwargs_copy,
                 )
 
+            # The tiers this candidate was reached through: the decision
+            # path's, then those a tier-valued sibling was descended by.
             cutoff = (
-                self.endpoints.ttft_timeout_ms(model_name, [e.get("tier") for e in seg.path])
+                self.endpoints.ttft_timeout_ms(model_name, seg.tiers(model_name))
                 if streaming
                 else None
             )

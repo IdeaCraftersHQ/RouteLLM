@@ -448,10 +448,20 @@ def sibling_of(
 
     tier = registry.get_tier(last["tier"])
     reference = tier.weak if last["picked"] == tier.strong else tier.strong
+    return weak_descent(reference, registry)[0], reference
 
+
+def weak_descent(name: str, registry: EndpointRegistry) -> tuple[str, list[str]]:
+    """Descend `name` by `weak` sides while it names a tier.
+
+    Returns the name landed on (an endpoint or a group) and the tiers
+    passed through, outermost first; no tiers when `name` is not one.
+    This is how a tier-valued sibling is resolved, so the tiers are the
+    ones a candidate reached that way belongs to beyond the decision path.
+    """
+    tiers: list[str] = []
     # Validation caps the depth, so this descent always terminates.
-    sibling = reference
-    while registry.has_tier(sibling):
-        sibling = registry.get_tier(sibling).weak
-
-    return sibling, reference
+    while registry.has_tier(name):
+        tiers.append(name)
+        name = registry.get_tier(name).weak
+    return name, tiers

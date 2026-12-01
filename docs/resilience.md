@@ -95,11 +95,19 @@ any other.
   walk leaves the endpoint rather than trying its next key. Set
   `retry_on_timeout: false` to move to the next candidate at the first
   expiry.
-- **Precedence**: the endpoint's own value; else the deepest tier on the
-  request's decision path that sets one (a nested tier over the tier
-  above it); else no cutoff. Unset everywhere is today's behaviour.
+- **Precedence**: the endpoint's own value; else the deepest tier the
+  candidate was reached through that sets one (a nested tier over the
+  tier above it); else no cutoff. Unset everywhere is today's behaviour.
   The value is a positive integer of milliseconds; anything else is
   refused at load.
+- **Reached through**: the routed pick, its pool and group members and
+  an endpoint sibling belong to the tiers on the request's decision
+  path. A tier-valued sibling is descended by its `weak` sides; what it
+  lands on (an endpoint, or each member of a group) belongs to the
+  decision path's tiers and to every tier of that descent, so the
+  deepest of those that sets a cutoff applies. A request fallback tier
+  is resolved the same way from its own walk; a request fallback
+  endpoint or group belongs to no tier.
 - **Per attempt**: it sits inside `resilience.timeout_ms` (or the
   endpoint's `timeout_ms`), which keeps its meaning; a cutoff at or above
   that timeout never fires.

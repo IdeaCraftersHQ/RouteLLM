@@ -24,6 +24,7 @@ from pydantic import ValidationError
 from routellm.endpoints import Endpoint, EndpointRegistry, Tier
 from routellm.failures import FailureClass, FirstTokenTimeout, classify
 from routellm.resilience import Resilience, ResilienceConfig
+from routellm.routers.routers import ROUTER_CLS
 from routellm.streaming import RoutedStream, carries_content, open_within
 from routellm.tests import optional
 from routellm.tests.audit_fixture import audit_section
@@ -232,6 +233,150 @@ def test_endpoint_wins_then_the_deepest_tier_that_sets_one():
 
 
 # ---------------------------------------------------------------------------
+# Which tiers a candidate was reached through
+# ---------------------------------------------------------------------------
+
+
+class _PinWeak:
+    """Always the weak side, so every walk below is fixed."""
+
+    def route(self, prompt, threshold, pair):
+        return pair.weak
+
+
+ROUTER_CLS["ttft_pin_weak"] = lambda **_: _PinWeak()
+
+_LEAVES = ("p", "s", "x", "y", "z", "own", "g1", "g2", "h1", "h2", "f1", "f2")
+
+
+def _tier(strong, weak, cutoff=None):
+    spec = {"router": "ttft_pin_weak", "threshold": 0.5, "strong": strong, "weak": weak}
+    return spec if cutoff is None else {**spec, "ttft_timeout_ms": cutoff}
+
+
+#: The routed pick is always the weak side, its sibling the strong one.
+#: `default` -> p, sibling d1 -> d2 -> s (descended by weak sides).
+#: `grouped` -> group pool, sibling gdeep -> group pool2.
+#: `plain_top` -> own (its own cutoff), sibling plain -> z (no cutoff set).
+#: `fb`, a request fallback -> f1, sibling fbdeep -> f2.
+_CUTOFF_TIERS = {
+    "default": _tier("d1", "p", 1000),
+    "d1": _tier("x", "d2", 2000),
+    "d2": _tier("y", "s", 3000),
+    "grouped": _tier("gdeep", "pool", 1500),
+    "gdeep": _tier("x", "pool2", 2500),
+    "plain_top": _tier("plain", "own"),
+    "plain": _tier("x", "z"),
+    "fb": _tier("fbdeep", "f1", 700),
+    "fbdeep": _tier("x", "f2", 800),
+}
+
+
+def _cutoffs_seen(monkeypatch, model, fallbacks=None):
+    """Return `{endpoint: cutoff}` for every candidate a streamed walk tries.
+
+    `open_within` is where the cutoff is applied; here it records the
+    value and fails the attempt, so the walk goes on to every candidate
+    without any upstream call.
+    """
+    import routellm.controller as controller_module
+    from routellm.auth import Principal
+    from routellm.caching import CacheConfig
+    from routellm.controller import Controller
+    from routellm.policy import parse_policy
+
+    monkeypatch.setenv("FAKE_KEY", "sk-fake")
+    seen: dict[str, int | None] = {}
+
+    async def recording(opening, endpoint, cutoff_ms):
+        seen[endpoint] = cutoff_ms
+        raise RuntimeError("attempt failed on purpose")
+
+    monkeypatch.setattr(controller_module, "open_within", recording)
+    endpoint = {
+        "model": "openai/m",
+        "api_base": "http://127.0.0.1:1/v1",
+        "api_key_env": "FAKE_KEY",
+        "tags": ["local", "jur:ca"],
+    }
+    endpoints = {name: dict(endpoint) for name in _LEAVES}
+    endpoints["own"]["ttft_timeout_ms"] = 4000
+    registry = EndpointRegistry.from_config(
+        {
+            "endpoints": endpoints,
+            "groups": {
+                "pool": {"members": {"g1": 1, "g2": 1}},
+                "pool2": {"members": {"h1": 1, "h2": 1}},
+            },
+            "tiers": _CUTOFF_TIERS,
+        }
+    )
+    policy = parse_policy(
+        {
+            "classes": {
+                "open": {"treatment": "raw", "reach": ["local"], "tiers": list(_CUTOFF_TIERS)}
+            },
+            "principals": {"caller": {"classes": ["open"], "fallbacks": True}},
+        },
+        "p.yaml",
+    )
+    controller = Controller(
+        routers=["ttft_pin_weak"],
+        endpoints=registry,
+        default_router="ttft_pin_weak",
+        policy=policy,
+        cache_config=CacheConfig(enabled=False),
+        resilience_config=ResilienceConfig(max_retries=0, initial_backoff_ms=1),
+        progress_bar=False,
+    )
+    controller.pick_random = lambda: 0.0
+
+    async def run():
+        with pytest.raises(RuntimeError, match="on purpose"):
+            await controller.acompletion(
+                model=model,
+                messages=[{"role": "user", "content": "hi"}],
+                stream=True,
+                declared_class="open",
+                principal=Principal("caller"),
+                fallbacks=fallbacks,
+            )
+
+    asyncio.run(run())
+    return seen
+
+
+def test_the_routed_pick_and_a_descended_sibling_take_their_own_deepest_tier(monkeypatch):
+    # p is reached through `default` alone; s through default, d1 and d2, which
+    # are not on the decision path but are the tiers s belongs to.
+    assert _cutoffs_seen(monkeypatch, "default") == {"p": 1000, "s": 3000}
+
+
+def test_a_nested_pick_and_its_endpoint_sibling_share_the_path(monkeypatch):
+    # d1 -> d2 -> s; the sibling y is d2's other side.
+    assert _cutoffs_seen(monkeypatch, "d1") == {"s": 3000, "y": 3000}
+
+
+def test_group_members_take_the_tier_their_group_was_reached_through(monkeypatch):
+    # pool is the routed pick (grouped); pool2 is reached by descending
+    # the sibling gdeep, so its members take gdeep's cutoff.
+    assert _cutoffs_seen(monkeypatch, "grouped") == {"g1": 1500, "g2": 1500, "h1": 2500, "h2": 2500}
+
+
+def test_the_endpoint_value_wins_and_no_tier_value_means_none(monkeypatch):
+    assert _cutoffs_seen(monkeypatch, "plain_top") == {"own": 4000, "z": None}
+
+
+def test_a_request_fallback_tier_resolves_from_its_own_walk(monkeypatch):
+    assert _cutoffs_seen(monkeypatch, "default", fallbacks=["fb"]) == {
+        "p": 1000,
+        "s": 3000,
+        "f1": 700,
+        "f2": 800,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Through the real app
 # ---------------------------------------------------------------------------
 
@@ -399,6 +544,7 @@ def test_a_late_first_chunk_falls_over_to_the_sibling_within_the_bound(tier_run)
 def test_the_abandoned_stream_is_closed(tier_run):
     assert tier_run["late_closed"]
     assert tier_run["both_closed"]
+
 
 
 @pytest.mark.slow

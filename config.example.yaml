@@ -644,8 +644,9 @@ tiers:
     threshold: 0.12
     strong: premium
     weak: ollama_qwen
-    # Cutoff for every streamed call of a request routed through this
-    # tier, where the endpoint sets none; a nested tier's wins.
+    # Cutoff for every streamed call to an endpoint reached through this
+    # tier (routed, or as a fallback descended through it), where the
+    # endpoint sets none; a nested tier's wins.
     # ttft_timeout_ms: 8000
 
 # A side may select rather than name, saying what it wants over endpoint

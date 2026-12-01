@@ -697,9 +697,10 @@ class Tier(BaseModel):
         Keys of the top-level `video:` section this tier overrides, key
         by key, validated like `transcriber`.
     ttft_timeout_ms : int, optional
-        Time-to-first-token cutoff for streamed calls of requests routed
-        through this tier, for every endpoint that sets none itself. A
-        nested tier's wins over the tier above it.
+        Time-to-first-token cutoff for streamed calls to endpoints
+        reached through this tier, by the routing decision or by the
+        fallback walk descending it, for every endpoint that sets none
+        itself. A nested tier's wins over the tier above it.
     """
 
     name: str
@@ -1622,8 +1623,8 @@ class EndpointRegistry:
         """Return the time-to-first-token cutoff for `endpoint` on a route.
 
         The endpoint's own `ttft_timeout_ms` wins; else the deepest of
-        `tiers` (a decision path's tiers, outermost first) that sets
-        one; else None, no cutoff.
+        `tiers` (the tiers the endpoint was reached through, outermost
+        first; see `Segment.tiers`) that sets one; else None, no cutoff.
         """
         own = self._endpoints.get(endpoint)
         if own is not None and own.ttft_timeout_ms is not None:

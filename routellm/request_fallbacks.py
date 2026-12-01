@@ -88,7 +88,8 @@ class Segment:
     entries that chose them; `sibling` and `reference` the gateway's own
     fallback within it, as `Controller._models_to_try` returns them.
     `fallback` is the request fallback the stretch serves, None for the
-    routed one.
+    routed one. `via` holds, for a candidate reached by descending a
+    tier-valued sibling, the tiers of that descent.
     """
 
     names: list[str]
@@ -97,6 +98,11 @@ class Segment:
     reference: str | None = None
     fallback: str | None = None
     skipped: list[dict[str, Any]] = field(default_factory=list)
+    via: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def tiers(self, name: str) -> list[str | None]:
+        """The tiers candidate `name` was reached through, outermost first."""
+        return [entry.get("tier") for entry in self.path] + list(self.via.get(name, ()))
 
 
 def _split(text: str) -> list[str]:
@@ -273,10 +279,11 @@ async def segment(host, name: str, prompt: str, reqs, router, threshold, denied:
                 denied.append(reason)
             return Segment([], [], fallback=name, skipped=[_unfit(name, reason[:200])])
         path[0]["request_fallback"] = name
+        via: dict[str, tuple[str, ...]] = {}
         _, names, sibling, reference = host._models_to_try(
-            picked, path, None, reqs, denied, canary=False
+            picked, path, None, reqs, denied, canary=False, via=via
         )
-        return Segment(names, path, sibling, reference, fallback=name)
+        return Segment(names, path, sibling, reference, fallback=name, via=via)
 
     entry: dict[str, Any] = {"tier": None, "request_fallback": name}
     if registry.has_group(name):
