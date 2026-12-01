@@ -156,6 +156,18 @@ pairing = [
 fit = [
 	"hop-top-fit @ git+https://github.com/hop-top/poly-fit.git@67fb12249e71a9405b4470f250050c7452a3f41c#subdirectory=py",
 ]
+# `state`: the `sqlite` state backend (`routellm.state.kit`), imported
+# only when `state.backend: sqlite` selects it; only its key-value store
+# (`hop_top_kit.kv`) is loaded, not its CLI side. hop-top-kit (MIT,
+# first-party, so the release-age policy does not apply) lives in
+# hop-top/poly-kit under `sdk/py`. Its compare-and-swap and bounded
+# increment are not in a release yet, so this is pinned to the commit
+# that carries them. A direct-URL dependency is rejected by PyPI, so this
+# extra blocks an upload of the package; replace it with a version pin
+# once that release is published.
+state = [
+	"hop-top-kit @ git+https://github.com/hop-top/poly-kit.git@b86d2db11a41895b954b93ea8855381d000fd986#subdirectory=sdk/py",
+]
 
 [project.urls]
 "Homepage" = "https://github.com/lm-sys/RouteLLM"

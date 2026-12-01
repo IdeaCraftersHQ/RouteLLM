@@ -6,32 +6,32 @@ a budget, the endpoint a session is bound to, the strictest data class a
 conversation has carried. The `state:` section names the store that kind
 of state is kept in.
 
-The only backend today is `memory`, the default. It keeps state in the
-memory of each worker process, which is how the gateway has always
-behaved: with no `state:` section, or with `backend: memory`, nothing
-changes. The section exists so that a backend several processes can
-share is a configuration change, not a code change, and so its shape is
-settled now. No state is read from or written to the store yet; each
-kind moves onto it separately.
+Two backends exist. `memory`, the default, keeps state in the memory of
+each worker process, which is how the gateway has always behaved: with
+no `state:` section, or with `backend: memory`, nothing changes.
+`sqlite` keeps it in one file that every worker process on the host
+shares. No state is read from or written to the store yet; each kind
+moves onto it separately, so choosing `sqlite` today changes nothing a
+request sees.
 
 ## The section
 
 ```yaml
 state:
-  backend: memory      # the only backend for now
+  backend: sqlite      # or memory, the default
+  path: /var/lib/routellm/state.db   # sqlite only
   prefix: routellm/    # prepended to every key
   timeout_ms: 50       # longest one store call may take
   refresh_ms: 1000     # longest a local copy of shared state may be read
-  # path: /var/lib/routellm/state.db   # a file-backed backend's file
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `backend` | `memory` | Which backend holds the state. An unknown name stops startup and lists the known ones. A backend whose package is not installed stops startup and names the extra to install. |
+| `backend` | `memory` | Which backend holds the state: `memory` or `sqlite`. An unknown name stops startup and lists the known ones. A backend whose package is not installed stops startup and names the extra to install. |
 | `prefix` | `routellm/` | Namespace for every key, so several gateways can share one backend without seeing each other's state. |
-| `timeout_ms` | `50` | A call that takes longer fails as if the store were down. Positive. |
+| `timeout_ms` | `50` | A call that takes longer fails as if the store were down. Positive. For `sqlite`, three quarters of it is how long a call waits for another process's write lock. |
 | `refresh_ms` | `1000` | How stale a local copy of shared state may get before it is read again. Positive. |
-| `path` | none | The file of a file-backed backend: required by such a backend and refused by any other, so it cannot look like persistence that is not there. A relative path resolves against the config file that sets it. The file is created `0600` in a `0700` directory; a symlink, or a directory or file that others can read, stops startup. |
+| `path` | none | The file of a file-backed backend (`sqlite`): required by such a backend and refused by any other, so it cannot look like persistence that is not there. A relative path resolves against the config file that sets it. The file is created `0600` in a `0700` directory; a symlink, or a directory or file that others can read, stops startup. |
 
 Unknown keys stop startup, as in every other server section.
 
@@ -48,6 +48,55 @@ An endpoint's `max_concurrency` slots are not part of this design and
 stay in each process whatever the backend: sharing them needs leases
 that a crashed worker cannot leave held. See
 [resilience.md](resilience.md#concurrency-limit).
+
+## The sqlite backend
+
+```sh
+pip install 'routellm[state]'
+```
+
+```yaml
+state:
+  backend: sqlite
+  path: /var/lib/routellm/state.db
+```
+
+`sqlite` keeps the state in one SQLite file, through the key-value store
+of the `hop-top-kit` package (the `state` extra; imported only when this
+backend is selected). Without the extra, startup stops and names it.
+
+What it shares, and between whom:
+
+- **The worker processes of one host.** Every process that opens the
+  file (`--workers N`, or several servers given the same `path`) reads
+  and writes the same state, and the state outlives a restart.
+- **Not hosts.** Replicas on different machines each need their own
+  file; they share nothing. A store several hosts can reach is a
+  different backend.
+- **Atomic.** `cas` is one statement and `incr` one transaction that
+  takes the write lock before it reads, so both hold across every
+  process on the file, and startup accepts money and privacy state on
+  it.
+
+The file:
+
+- `path` is required. It is created `0600` in a `0700` directory, like
+  every state file; the write-ahead log and its index beside it
+  (`<path>-wal`, `<path>-shm`) take the same mode.
+- It must be on a local filesystem. Write-ahead logging needs shared
+  memory between the processes, which network filesystems do not
+  provide.
+- Expiry follows the wall clock, so processes agree on it; a TTL is kept
+  to the millisecond.
+
+Each call runs on a thread the store owns, so a call waiting for
+another process's write lock never stalls the server's event loop. A
+call stops waiting for the lock after three quarters of `timeout_ms`
+and fails having changed nothing. One that runs into `timeout_ms`
+itself (it was queued behind other calls, or got the lock at the last
+moment) fails for its caller but may still apply afterwards, as with
+any store behind a timeout. A call still queued when its caller gives
+up is dropped without running.
 
 ## The interface
 
@@ -84,8 +133,8 @@ that shares it. Startup refuses a backend that is not atomic when the
 configuration turns on money or privacy state (a payment budget, a
 comparison budget, the decision step's sticky class floor): checking
 then updating in two steps lets concurrent workers overspend, or lower
-a conversation's class floor, without any error. The memory backend is
-atomic, so it never refuses.
+a conversation's class floor, without any error. The memory and sqlite
+backends are atomic, so they never refuse.
 
 ## When the store is unreachable
 
@@ -103,4 +152,7 @@ to this rule once it is kept in the store:
 | Money | payment budget, comparison budget | **Fail closed**: a payment is refused, a comparison call is skipped. Spending that cannot be counted is not allowed. |
 | Privacy | the sticky class floor | **Fail closed**: the strictest class applies. A floor that cannot be read is not lowered. |
 
-The memory backend does not fail while the process runs.
+The memory backend does not fail while the process runs. The sqlite
+backend fails when its file cannot be read or written, or when another
+process holds the write lock for longer than three quarters of
+`timeout_ms`.

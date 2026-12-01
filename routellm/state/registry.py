@@ -59,6 +59,7 @@ def register_backend(backend: Backend) -> None:
 
 
 register_backend(Backend("memory", "routellm.state.memory:MemoryStore"))
+register_backend(Backend("sqlite", "routellm.state.kit:SqliteStore", extra="state", uses_path=True))
 
 
 class StateConfig(BaseModel):
@@ -68,7 +69,7 @@ class StateConfig(BaseModel):
     ----------
     backend : str
         A registered backend name. `memory` (the default) keeps state in
-        each process.
+        each process; `sqlite` in a file the processes of a host share.
     path : str, optional
         The file of a file-backed backend; refused for one that keeps none.
     prefix : str

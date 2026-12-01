@@ -1,7 +1,9 @@
 """A store for runtime state that several worker processes can share.
 
 `StateStore` is the interface (`routellm.state.base`), `MemoryStore` the
-default backend (one process only), `GuardedStore` what the gateway
+default backend (one process only), `routellm.state.kit.SqliteStore`
+the `sqlite` backend (a file the processes of a host share; the `state`
+extra, never imported here), `GuardedStore` what the gateway
 holds: a backend behind a key prefix, a per-call timeout and a breaker.
 `build_state_store` opens the backend the `state:` section names. See
 docs/state.md.

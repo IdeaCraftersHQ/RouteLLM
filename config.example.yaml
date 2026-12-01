@@ -578,16 +578,20 @@ endpoints:
 
 # Runtime state store: where state such as cooldowns, breaker trips and
 # budgets is kept. Absent means `memory`, each worker process keeping its
-# own, exactly as without the section; memory is the only backend for
-# now. `prefix` namespaces every key; a call slower than `timeout_ms`
-# counts as a store failure; `refresh_ms` bounds how stale a local copy
-# may get. `path` is for a file-backed backend only (refused for memory).
-# Unknown keys stop startup. See docs/state.md.
+# own, exactly as without the section. `sqlite` keeps it in one file the
+# worker processes of this host share (needs `pip install
+# 'routellm[state]'`; `path` required, created 0600 in a 0700 directory,
+# on a local filesystem). No state uses the store yet. `prefix`
+# namespaces every key; a call slower than `timeout_ms` counts as a store
+# failure; `refresh_ms` bounds how stale a local copy may get. `path` is
+# refused for memory. Unknown keys stop startup. See docs/state.md.
 # state:
 #   backend: memory
 #   prefix: routellm/
 #   timeout_ms: 50
 #   refresh_ms: 1000
+#   # backend: sqlite
+#   # path: /var/lib/routellm/state.db
 
 # Policy routing (optional; needs `policy:`). Request attributes, read from
 # headers, pick a routing policy; its rules pick the tier. A request

@@ -164,6 +164,11 @@ Run one server process per container and scale by adding containers.
 state: each has its own budget and its own cooldowns, so a budget of
 `$1.00` across four workers allows up to `$4.00`.
 
+The `state:` section can name a store the worker processes of one host
+share (`backend: sqlite`, see [state.md](state.md)), but no state uses it
+yet: cooldowns, breakers, budgets and session bindings are still per
+process whatever it names.
+
 ## A failed start
 
 The config is loaded when the server starts, so a config that does not

@@ -77,6 +77,7 @@ group)` or `@pytest.mark.needs("<group>")`, not `pytest.importorskip` or
 | `adapters` | `adapter-sdks` extra (anthropic, cohere, google-genai, ollama clients) | `pip install -e '.[dev,serve,adapter-sdks]'`, then `python -m pytest routellm/tests/adapters` | `adapters` |
 | `redact` | `redact` extra and both spaCy models (docs/redact.md) | install both, then `python -m pytest routellm/tests/test_redact_*.py` | `redact` |
 | `redact-encrypt` | `redact-encrypt` extra | `pip install -e '.[dev,serve,redact-encrypt]'`, then `python -m pytest routellm/tests/test_redact_*.py` | `redact` |
+| `state` | `state` extra (hop-top-kit, the `sqlite` state backend) | `pip install -e '.[dev,serve,state]'`, then `python -m pytest routellm/tests/test_state_*.py routellm/tests/test_lazy_imports.py` | `state` |
 | `ml` | `ml` extra (torch) | `pip install torch --index-url https://download.pytorch.org/whl/cpu`, `pip install -e '.[dev,serve,ml]'`, then the suite | `ml` |
 
 `make test` uses `uv run`, which resolves every extra at once; to install

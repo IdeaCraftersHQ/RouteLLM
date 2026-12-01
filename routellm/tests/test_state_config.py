@@ -3,6 +3,7 @@
 import asyncio
 import os
 import stat
+import sys
 from typing import ClassVar
 
 import pytest
@@ -373,6 +374,26 @@ def test_a_start_refused_for_nothing_to_route_into_closes_the_store(
             pass
     assert len(RecordingStore.closed_stores) == 1
     assert app.state.state_store is None
+
+
+def test_sqlite_is_a_file_backend_installed_by_the_state_extra():
+    spec = registry.BACKENDS["sqlite"]
+    assert (spec.target, spec.extra, spec.uses_path) == (
+        "routellm.state.kit:SqliteStore",
+        "state",
+        True,
+    )
+
+
+def test_sqlite_without_the_extra_stops_startup_naming_it(server, tmp_path, monkeypatch):
+    # Stands in for an install without the extra, whatever is installed here.
+    for name in ("hop_top_kit", "hop_top_kit.kv"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "routellm.state.kit", raising=False)
+    app = _serve(server, tmp_path, "state:\n  backend: sqlite\n  path: data/state.db\n")
+    with pytest.raises(ConfigError, match=r"pip install 'routellm\[state\]'"):
+        with TestClient(app):
+            pass
 
 
 def test_a_controller_built_without_a_store_gets_a_memory_one():

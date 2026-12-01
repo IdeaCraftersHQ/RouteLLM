@@ -37,6 +37,7 @@ GROUPS: dict[str, str] = {
     "redact-encrypt": "pip install -e '.[redact-encrypt]'",
     "fit": "pip install -e '.[fit]'",
     "ml": "pip install -e '.[ml]'",
+    "state": "pip install -e '.[state]'",
 }
 
 
@@ -80,6 +81,7 @@ PROBES: dict[str, Callable[[], bool]] = {
     "redact-encrypt": _has("cryptography"),
     "fit": _has("fit"),
     "ml": _has("torch"),
+    "state": _has("hop_top_kit.kv"),
 }
 
 

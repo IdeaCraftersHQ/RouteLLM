@@ -152,3 +152,63 @@ def test_the_ml_stack_is_an_extra_not_a_core_dependency():
     for heavy in ("torch", "transformers", "datasets"):
         assert heavy not in core
         assert heavy in ml
+
+
+# The `state` extra (kit) is imported only when `state.backend` selects
+# `sqlite`, and then only its key-value store: kit's package init is lazy,
+# so none of its CLI or terminal dependencies come along.
+
+#: Top-level modules kit's CLI side pulls in; the key-value store needs none.
+KIT_CLI = ("typer", "click", "rich", "questionary", "prompt_toolkit", "structlog", "jinja2")
+
+
+def test_a_core_install_that_never_selects_sqlite_never_imports_kit(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "endpoints:\n"
+        "  big: {model: m_big}\n"
+        "  small: {model: m_small}\n"
+        "tiers:\n"
+        "  default: {strong: big, weak: small}\n"
+        "state:\n"
+        "  backend: memory\n"
+    )
+    body = f"""
+import json, sys
+sys.argv = ["x", "--config", {str(config)!r}, "--routers", "random"]
+BLOCKED = BLOCKED + ("hop_top_kit",)
+import routellm.openai_server as server
+from fastapi.testclient import TestClient
+
+app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+with TestClient(app) as client:
+    status = client.get("/health").status_code
+kit = sorted(m for m in sys.modules if m.split(".")[0] == "hop_top_kit")
+print(json.dumps({{"status": status, "kit": kit}}))
+"""
+    result = _spawn(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload == {"status": 200, "kit": []}
+
+
+@pytest.mark.needs("state")
+def test_selecting_sqlite_imports_kits_store_and_not_its_cli(tmp_path):
+    body = f"""
+import asyncio, json, sys
+from routellm.state import StateConfig, build_state_store
+
+before = set(sys.modules)
+store = build_state_store(StateConfig(backend="sqlite", path={str(tmp_path / "s" / "db")!r}))
+asyncio.run(store.close())
+added = sorted(set(sys.modules) - before)
+cli = sorted(m for m in sys.modules if m.split(".")[0] in {KIT_CLI!r})
+print(json.dumps({{"added": added, "cli": cli}}))
+"""
+    result = _spawn(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert "hop_top_kit.kv" in payload["added"]
+    kit = [m for m in payload["added"] if m.startswith("hop_top_kit")]
+    assert set(kit) <= {"hop_top_kit", "hop_top_kit.kv", "hop_top_kit.sqldb"}, kit
+    assert payload["cli"] == []
