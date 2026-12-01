@@ -172,10 +172,13 @@ All times in milliseconds.
 **The pipeline, not the router, is the cost.** At one connection the
 gateway adds about 6–7 ms to a non-stream request (gateway p50 about
 21 ms against 14 ms direct) and about 5.5–6 ms to a stream, of which
-about 2 ms lands before the first chunk. `random` and the constant
-router are within noise of each other, and a two-level tier tree costs
-nothing measurable over one level: picking a side is not where the time
-goes.
+about 2 ms lands before the first chunk. At one connection a stream
+costs no more than a JSON request (`random`: 5.86 ms added p50 for a
+stream against 6.39 ms for JSON); the gap between the two opens at 8
+connections and more, where the process saturates (below). `random`
+and the constant router are within noise of each other, and a
+two-level tier tree costs nothing measurable over one level: picking a
+side is not where the time goes.
 
 **Optional features are cheap at low concurrency.** `metrics` and
 `session_affinity` are within noise of `random` at every level. `telemetry` (every span exported) costs about 1 ms at 8
@@ -197,13 +200,39 @@ inspection still run before the lookup.
 470–550 requests/s; past that, added latency is queueing (about 17 ms
 at 16 connections). **Streams saturate much sooner, near 170–200
 requests/s**, so at 8 connections a stream already waits about 31 ms
-extra. A cProfile of the gateway under stream load (random router, 4
-connections) puts its Python time in LiteLLM, not in RouteLLM's routing:
-LiteLLM's per-chunk stream wrapper (`CustomStreamWrapper.__anext__` and
-`chunk_creator`, run once per chunk), its response-cost calculation
-(three calls per stream, about 1.5 ms per request together) and its
-success-logging callbacks. The constant router streams no faster than
-`random`, which agrees.
+extra. The constant router streams no faster than `random`: the time
+is not in routing.
+
+Where a stream's time goes was measured afterwards, in a separate
+profiling pass, not in the run above: the gateway saturated (16
+connections, 16-chunk streams whose upstream reported usage) and its
+CPU time attributed per stream. Of about 8.4 ms of gateway CPU per
+stream:
+
+| part | ms per stream |
+|---|---|
+| LiteLLM cost calculation | 1.3 |
+| LiteLLM success logging | 0.5 |
+| LiteLLM's own end-of-stream rebuild of the answer | 1.3 |
+| LiteLLM per-chunk wrapper (`CustomStreamWrapper`) and call setup | 1.7 |
+| everything else: the gateway, the OpenAI SDK, the HTTP client, the server | 3.5 |
+
+Of the last row, the gateway's own per-chunk work is about 3 µs a
+chunk. LiteLLM's cost calculation on a non-streamed request, timed
+without a profiler attached, is 0.12–0.24 ms; an earlier cProfile
+reading of about 1.5 ms per request was inflated by the profiler
+itself.
+
+Two things have changed since the stream tables were measured. The
+gateway now asks the upstream for usage on every streamed call
+(`stream_options.include_usage`), so a stream is priced whether or not
+its client asked; the run above sent no `stream_options`, so its
+streams carried no usage (the attribution above had it). And the
+gateway's own rebuild of a finished stream's answer, which serves the
+trace alone, now runs only when trace recording (`traces.enabled`) is
+on; with it off, as in every scenario above, it is skipped. Measured
+separately, it cost about 0.27 ms per 16-chunk stream and 3.4 ms per
+256-chunk stream, on a worker thread after the last chunk.
 
 **Trained routers cost their inference, on the event loop.** `mf` adds
 about the same as `random` at one connection (its embedding call goes
@@ -240,13 +269,14 @@ connections (about 110 ms at 8, 230 ms at 16).
   numbers.** They are known and tracked separately; they are measured
   here as they are, not worked around:
   - at the end of every streamed response, rebuilding the answer for
-    its trace asked LiteLLM to price it under the model name the
-    upstream echoed back (`bench-a`). LiteLLM cannot map that bare name
-    to a provider, raises internally and prints a "Provider List" banner
-    to stdout. It ran after the last chunk, on a worker thread, off the
-    request path; non-stream responses never paid it.
-    This is fixed (the rebuild no longer prices or looks the name up);
-    the stream numbers above were measured before the fix.
+    its trace (then done whether or not traces were recorded) asked
+    LiteLLM to price it under the model name the upstream echoed back
+    (`bench-a`). LiteLLM cannot map that bare name to a provider,
+    raises internally and prints a "Provider List" banner to stdout.
+    It ran after the last chunk, on a worker thread, off the request
+    path; non-stream responses never paid it. This is fixed (the
+    rebuild no longer prices or looks the name up, and runs only with
+    traces on); the stream numbers above were measured before the fix.
   - the `random` router prints its score to stdout on every call,
     before the cache lookup. This affects every scenario that routes
     with `random`: all but `constant`, `nested`, `mf` and `bert`.
