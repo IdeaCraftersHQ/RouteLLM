@@ -162,13 +162,95 @@ async def test_a_locked_file_fails_within_the_busy_timeout_and_changes_nothing(d
     # failure is what the caller sees even on a loaded host.
     store = GuardedStore(_open(db, busy_timeout_ms=100), backend="sqlite", timeout_ms=2000)
     async with Ticker() as ticker:
-        with pytest.raises(StateUnavailable, match="locked"):
+        with pytest.raises(StateUnavailable, match="locked") as failure:
             await store.incr("c", 1)
     # The loop kept running while the call waited for the lock.
     assert ticker.ticks >= 5
+    # The lock was never taken, so the caller may repeat the call as is.
+    assert failure.value.unchanged is True
     locked.execute("ROLLBACK")
     assert await store.get("c") is None
     assert await store.incr("c", 1) == (1, True)
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_every_write_that_finds_the_file_locked_says_it_changed_nothing(db, locked):
+    store = _open(db, busy_timeout_ms=20)
+    writes = (
+        lambda: store.put("a", b"x"),
+        lambda: store.put("a", b"x", ttl_s=60),
+        lambda: store.delete("a"),
+        lambda: store.cas("a", None, b"x"),
+        lambda: store.cas("a", b"x", b"y", ttl_s=60),
+        lambda: store.incr("c", 1, ceiling=10),
+    )
+    for write in writes:
+        with pytest.raises(StateUnavailable, match="locked") as failure:
+            await write()
+        assert failure.value.unchanged is True
+    locked.execute("ROLLBACK")
+    assert await store.list("") == []
+    await store.close()
+
+
+def _kit_error(sql):
+    """kit's error for a statement that fails on a plain connection, cause attached."""
+    from hop_top_kit import kv
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        try:
+            conn.execute(sql)
+        except sqlite3.Error as err:
+            try:
+                raise kv.KvError(f"sqlite kv: {err}") from err
+            except kv.KvError as exc:
+                return exc
+    finally:
+        conn.close()
+    raise AssertionError("the statement did not fail")
+
+
+def test_only_a_lock_failure_counts_as_changing_nothing(db, locked):
+    from hop_top_kit import kv
+
+    from routellm.state.kit import _never_took_the_lock
+
+    # Any failure other than the lock may come after the write.
+    assert _never_took_the_lock(_kit_error("SELECT * FROM missing")) is False
+    assert _never_took_the_lock(kv.KvError("no cause")) is False
+    # The lock, as kit raises it.
+    busy = sqlite3.connect(db, timeout=0, isolation_level=None)
+    try:
+        with pytest.raises(sqlite3.OperationalError) as err:
+            busy.execute("BEGIN IMMEDIATE")
+    finally:
+        busy.close()
+    try:
+        raise kv.KvError(str(err.value)) from err.value
+    except kv.KvError as exc:
+        assert _never_took_the_lock(exc) is True
+
+
+@pytest.mark.asyncio
+async def test_a_call_queued_when_the_guard_gives_up_never_runs(db, locked):
+    # One call is running (waiting for the lock), a second is queued
+    # behind it on the store's thread; the guard gives up on both.
+    inner = _open(db, busy_timeout_ms=5000)
+    store = GuardedStore(inner, backend="sqlite", timeout_ms=100)
+    running = asyncio.create_task(store.incr("running", 1))
+    await asyncio.sleep(0.02)
+    queued = asyncio.create_task(store.incr("queued", 1))
+    for task in (running, queued):
+        with pytest.raises(StateUnavailable, match="timed out") as failure:
+            await task
+        # The guard cannot tell the two apart: both outcomes are unknown.
+        assert failure.value.unchanged is False
+    locked.execute("ROLLBACK")
+    # The next call runs after whatever was left on the thread.
+    assert await inner.get_many(["running", "queued"]) == {"running": b"1"}
+    # The running call applied after its caller gave up; the queued one was dropped.
     await store.close()
 
 

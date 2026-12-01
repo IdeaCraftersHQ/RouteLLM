@@ -10,6 +10,16 @@ on failure.
 
 Invalid arguments (`TypeError`, `ValueError`) are the caller's mistake,
 not the store's, and pass through without counting.
+
+What a failure says about the call (`StateUnavailable.unchanged`):
+
+- skipped by the open breaker: never reached the backend, `unchanged`;
+- the backend's own `StateUnavailable`: passed through as raised, so a
+  backend that knows it changed nothing says so;
+- the timeout, or any other error: outcome unknown. The guard stops
+  waiting but cannot stop a call the backend is already running, which
+  may still apply afterwards; it cannot tell that call from one the
+  backend dropped unrun, so both are unknown.
 """
 
 from __future__ import annotations
@@ -86,7 +96,8 @@ class GuardedStore:
         with self._lock:
             if self._failures >= self.failure_threshold and self._clock() < self._open_until:
                 raise StateUnavailable(
-                    f"state backend `{self.backend}` skipped after repeated failures"
+                    f"state backend `{self.backend}` skipped after repeated failures",
+                    unchanged=True,
                 )
 
     def _record(self, ok: bool) -> None:
