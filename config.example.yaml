@@ -653,6 +653,42 @@ tiers:
 # tiers:
 #   pooled: {router: mf, threshold: 0.12, strong: cloud_pool, weak: ollama_qwen}
 
+# Traffic rules: a request matching a rule is routed between that rule's
+# pair instead of entering the tier tree. First match wins; a rule sets
+# any of `pattern` (regex, case-insensitive, searched in the last
+# message's text), `min_tokens` / `max_tokens` (bounds on the request's
+# own `max_tokens` parameter; `min_tokens` fails a request that sets
+# none), and none matches every request. `strong` / `weak` are endpoints,
+# not tiers or groups. The rule's pair is held to the same class, gate
+# and capability checks as a tier's sides, at startup and per request.
+# The path, audit event and trace carry `pair_from: traffic_rule` and
+# `traffic_rule: <name, else index>`. Unknown keys refuse to start.
+# See docs/traffic.md. Commented out:
+#
+# traffic:
+#   rules:
+#     - name: refactor
+#       pattern: "refactor|unit test"
+#       strong: cloud_strong
+#       weak: local_glm
+#     - name: short_answers
+#       max_tokens: 256
+#       strong: local_glm
+#       weak: ollama_qwen
+
+# Canary: send a share of requests to one endpoint first, drawn at random
+# per request; the routed pick is tried next if it fails. The canary is
+# skipped for a request whose class, gate or capabilities it cannot
+# serve, and it wins over a session binding for its request without
+# moving the binding. Recorded as `canary: <endpoint>` on the path and
+# audit event and `is_canary` on the trace. See docs/traffic.md.
+# Commented out:
+#
+# canary:
+#   enabled: true
+#   endpoint: local_glm
+#   weight: 0.05              # share of requests, 0 to 1
+
 # Comparison routing: send a request to 2+ models at once and record TTFT,
 # latency, tokens/s, token counts, cost, errors and output per model into
 # the trace store. Everything below is off until `enabled: true`.

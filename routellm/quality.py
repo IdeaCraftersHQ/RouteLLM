@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from routellm.cost import cache_tokens
 
@@ -27,22 +27,26 @@ _LISTING_TTL_SECONDS = 60.0
 class CanaryConfig(BaseModel):
     """Configuration for canary testing strategy.
 
+    Each request is sent to the canary first with probability `weight`,
+    drawn independently per request; see `QualityManager.should_canary`.
+    The config file's `canary:` section builds one of these
+    (`routellm.traffic_config`).
+
     Attributes
     ----------
     enabled : bool, optional
         Enable canary testing (default False).
     canary_model : str
-        Model to use for canary validation.
+        Endpoint (or, outside strict mode, model) the sample is sent to.
     weight : float, optional
-        Fraction of traffic to send to canary (default 0.05).
-    contract_path : str, optional
-        Path to Eva contract YAML for response validation (default None).
+        Fraction of traffic to send to canary, 0 to 1 (default 0.05).
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
     canary_model: str
-    weight: float = 0.05  # 5% traffic
-    contract_path: str | None = None  # Path to Eva contract YAML
+    weight: float = Field(0.05, ge=0.0, le=1.0)  # 5% traffic
 
 
 class FineTuneConfig(BaseModel):
@@ -178,8 +182,16 @@ class QualityManager:
             return False
         return random.random() < self.canary_config.weight
 
-    async def validate_canary(self, response_text: str, prompt: str):
-        """Validate canary response using Eva contract if provided.
+    async def validate_canary(self, response_text: str, prompt: str) -> bool:
+        """Accept or reject a canary's answer; this default accepts every one.
+
+        An extension point for the Python API, with no config form:
+        subclass `QualityManager` and override it to check the answer.
+        Returning False counts the canary as failed for this request,
+        so the walk moves on to the routed pick exactly as after an
+        upstream error (the walk records the canary as `failed`). It
+        runs on the async path for non-streamed answers only; a stream
+        is handed to the caller before the answer is complete.
 
         Parameters
         ----------
@@ -191,17 +203,9 @@ class QualityManager:
         Returns
         -------
         bool
-            True if validation passes or no contract configured.
+            True to serve the canary's answer.
         """
-        if not self.canary_config.contract_path:
-            return True
-
-        try:
-            logger.info(f"Validating canary response against {self.canary_config.contract_path}")
-            return True
-        except Exception as e:
-            logger.error(f"Canary validation failed: {e!s}")
-            return False
+        return True
 
     def record_trace(
         self,

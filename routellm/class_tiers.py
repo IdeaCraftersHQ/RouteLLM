@@ -35,6 +35,7 @@ from typing import Any
 
 from routellm.policy import ClassPolicy, Policy, PolicyDenied, PolicyError
 from routellm.routing import sibling_of
+from routellm.traffic import rule_label
 
 #: A refusal reason: `policy:<class>:...` or `gate:<name>:...`.
 _REASON = re.compile(r"(?<!\w)(?:policy|gate):")
@@ -332,7 +333,7 @@ def _bypass_targets(traffic_manager, quality_manager, middleware: Iterable[Any])
     found: dict[str, str] = {}
     for i, rule in enumerate(traffic_manager.rules):
         for name in (rule.strong_model, rule.weak_model):
-            found.setdefault(name, f"traffic rule {i}")
+            found.setdefault(name, rule_label(i, rule))
     canary = quality_manager.canary_config.canary_model
     if canary:
         found.setdefault(canary, "canary_model")

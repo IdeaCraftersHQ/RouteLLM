@@ -80,6 +80,7 @@ from routellm.server_config import (
 )
 from routellm.session_affinity import opted_out
 from routellm.stream_guard import StreamFrame, StreamGuard
+from routellm.traffic_config import build_canary_config, build_traffic_manager
 from routellm.transcription import TranscriptionError
 from routellm.transform import TransformError
 from routellm.video import VideoError, has_video
@@ -701,7 +702,13 @@ async def lifespan(app):
         cache_config=build_cache_config(file_config, config_origin, loaded.resolve_path),
         resilience_config=build_resilience_config(file_config),
         comparison_config=build_comparison_config(file_config),
-        quality_manager=build_quality_manager(file_config, config_origin, loaded.resolve_path),
+        traffic_manager=build_traffic_manager(file_config, endpoints),
+        quality_manager=build_quality_manager(
+            file_config,
+            config_origin,
+            loaded.resolve_path,
+            canary_config=build_canary_config(file_config, endpoints),
+        ),
         strict_registry=endpoints.strict_registry,
         policy=POLICY,
         egress_gates=build_egress_gates(file_config),

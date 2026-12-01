@@ -12,6 +12,8 @@ also return a pair per request, so `check_pair` runs on that too.
 from collections.abc import Iterable
 from typing import Any
 
+from routellm.traffic import rule_label
+
 
 def check_name(registry, name: str | None, where: str) -> None:
     """Raise unless `name` is a registry endpoint.
@@ -93,7 +95,7 @@ def check_strict_registry(
         check_name(registry, weak_model, "weak_model")
 
     for i, rule in enumerate(traffic_manager.rules):
-        check_pair(registry, rule, f"traffic rule {i}")
+        check_pair(registry, rule, rule_label(i, rule))
 
     for key, balancer in traffic_manager.load_balancers.items():
         check_name(registry, key, "load balancer key")

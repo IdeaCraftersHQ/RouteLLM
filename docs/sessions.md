@@ -64,8 +64,10 @@ does without it:
   rebound to whichever endpoint actually answered.
 - **Bound on success only.** The binding is written once an endpoint
   has answered. For a stream, that is when its first chunk has arrived,
-  the point after which the endpoint can no longer be replaced. A canary
-  response does not move the binding. A response served from the cache
+  the point after which the endpoint can no longer be replaced. The
+  canary (`canary:`) still fires at its rate for a bound session and is
+  tried before the bound endpoint, but its response does not move the
+  binding ([traffic.md](traffic.md)). A response served from the cache
   does not write one.
 - **Isolated.** A binding is keyed on the authenticated caller, the
   request's effective data class and the session id, the same isolation

@@ -194,7 +194,7 @@ def test_a_traffic_rule_pair_is_walked():
 
 
 def test_the_canary_model_is_walked():
-    qm = QualityManager(canary_config=CanaryConfig(enabled=True, canary_model="cld", percentage=10))
+    qm = QualityManager(canary_config=CanaryConfig(enabled=True, canary_model="cld", weight=0.1))
     msg = refused(quality_manager=qm)
     assert "canary_model" in msg and "leaf 'cld'" in msg
 

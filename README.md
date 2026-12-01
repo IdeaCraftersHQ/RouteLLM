@@ -40,11 +40,26 @@ Maintain high standards and automate model improvement:
 - **Canary Testing**: Safely split a percentage of traffic to a new model candidate for live validation.
 - **Trace Collection**: Standardized request/response recording, in **Fit**'s trace format with the routing decision attached.
 - **Measured Quality**: Score recorded traces offline and let selectors order on the measurement instead of a hand-written number.
-- **Contract Enforcement**: conceptual integration points for **Eva** to enforce output quality contracts.
 
 ## Usage: Advanced Configuration
 
-Configure these features by passing specialized config objects to the `Controller`:
+Traffic rules and the canary are set in the server's config file. A rule routes the requests it matches between its own pair of endpoints instead of the tier tree; the canary sends a share of requests to one endpoint first. Both are checked against the registry at startup (unknown keys, unknown endpoints, bad regexes and out-of-range numbers stop it) and held to the same class, egress-gate and capability checks as a tier's sides. The decision path, audit event and trace name the rule (`traffic_rule`) or the canary (`canary`). Details: [docs/traffic.md](docs/traffic.md).
+
+```yaml
+traffic:
+  rules:                         # first match wins
+    - name: code
+      pattern: "code|refactor"   # regex, case-insensitive, on the prompt text
+      strong: cloud_strong       # registry endpoints
+      weak: local_glm
+
+canary:
+  enabled: true
+  endpoint: cloud_candidate      # a registry endpoint
+  weight: 0.05                   # 5% of requests, drawn per request
+```
+
+In Python, the same features (plus load balancers, raw model names outside strict mode, and a canary answer check by overriding `QualityManager.validate_canary`) are config objects passed to the `Controller`:
 
 ```python
 from routellm.controller import Controller
@@ -66,7 +81,7 @@ lb_config = LoadBalancerConfig(
 traffic_manager = TrafficManager(
     rules=[
         # Route requests containing "code" to a specific pair
-        TrafficRule(pattern=".*code.*", strong_model="codellama-34b", weak_model="gpt-3.5-turbo")
+        TrafficRule(name="code", pattern="code", strong_model="codellama-34b", weak_model="gpt-3.5-turbo")
     ],
     load_balancers={"gpt-4": LoadBalancer(lb_config)}
 )

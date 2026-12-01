@@ -1228,7 +1228,9 @@ class Controller:
         traffic rule or a middleware that returns a pair then bypasses
         the tree entirely: that pair is routed flat with the root
         level's resolved router and threshold, and the path carries a
-        single entry naming where the pair came from.
+        single entry naming where the pair came from (`pair_from`) and,
+        for a traffic rule, which one (`traffic_rule`: its name, or its
+        index when it has none).
 
         Parameters
         ----------
@@ -1280,7 +1282,8 @@ class Controller:
         # A traffic rule bypasses the tree outright, so it is consulted
         # first: classifying a prompt whose tier is about to be thrown
         # away would be paid for and never used.
-        overridden = self.traffic_manager.get_model_pair(prompt, kwargs)
+        matched = self.traffic_manager.match(prompt, kwargs)
+        rule, overridden = matched if matched is not None else (None, None)
         pair_from = "traffic_rule"
 
         tier_from = ignored_tier = None
@@ -1372,6 +1375,8 @@ class Controller:
             entry.update(gate[0])
         if overridden is not None:
             entry["pair_from"] = pair_from
+            if rule is not None:
+                entry["traffic_rule"] = rule
         if decision is not None:
             entry["decision"] = decision.as_dict()
         if route_record is not None:
@@ -1391,7 +1396,10 @@ class Controller:
 
         Order: the canary when one fires, the picked leaf, then the
         sibling of the final pick. A tier-valued sibling is descended by
-        its `weak` side without running any router.
+        its `weak` side without running any router. A canary that fires
+        (it passes the same `_walkable` check as a sibling, so class,
+        gate and capability hold it too) is named on the last path entry
+        as `canary`; a canary that then fails leaves the walk to the pick.
 
         Parameters
         ----------
@@ -1423,6 +1431,8 @@ class Controller:
         canary = self.quality_manager.canary_config.canary_model
         if self.quality_manager.should_canary() and self._walkable(canary, reqs, denied):
             model_to_use = canary
+            if path and canary != picked:
+                path[-1]["canary"] = canary
         else:
             model_to_use = picked
 
@@ -1565,7 +1575,7 @@ class Controller:
         `fallback_from` is written only when the sibling is what
         answered. A canary also differs from the pick, but it is the
         intended target of its request rather than a fallback, so it
-        leaves the path unlabelled.
+        is never `fallback_from`; `_models_to_try` names it as `canary`.
 
         Parameters
         ----------

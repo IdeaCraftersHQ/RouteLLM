@@ -279,7 +279,15 @@ class Auditor:
                 if key in first:
                     routing[key] = first[key]
         if isinstance(last, Mapping):
-            for key in ("fallback_from", "key", "group", "fallback_group"):
+            for key in (
+                "fallback_from",
+                "key",
+                "group",
+                "fallback_group",
+                "pair_from",
+                "traffic_rule",
+                "canary",
+            ):
                 if key in last:
                     routing[key] = last[key]
         walk = _walk_view(last.get("walk")) if isinstance(last, Mapping) else None

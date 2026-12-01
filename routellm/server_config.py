@@ -5,7 +5,8 @@ router: `cache:` (the response cache), `resilience:` (retries,
 timeouts, circuit breaker), `embeddings:` (which registry endpoint
 embeds prompts), `transforms:` (request transforms), `metrics:`
 (the Prometheus endpoint) and `quota:` (where per-principal quota
-counters are kept). All are optional. An absent `cache:` means
+counters are kept). `traffic:` and `canary:` are built against the
+registry by `routellm.traffic_config`. All are optional. An absent `cache:` means
 no cache at all; an absent `resilience:` keeps the `ResilienceConfig`
 defaults.
 
@@ -23,7 +24,7 @@ from routellm.caching import CacheConfig
 from routellm.comparison import ComparisonConfig
 from routellm.config import ConfigError
 from routellm.metrics import MetricsConfig
-from routellm.quality import FineTuneConfig, QualityManager
+from routellm.quality import CanaryConfig, FineTuneConfig, QualityManager
 from routellm.quota import QuotaConfig
 from routellm.resilience import ResilienceConfig
 from routellm.session_affinity import SessionAffinityConfig
@@ -43,6 +44,8 @@ SERVER_SECTIONS = (
     "metrics",
     "telemetry",
     "quota",
+    "traffic",
+    "canary",
 )
 
 
@@ -170,11 +173,14 @@ def build_telemetry_config(file_config: dict | None) -> TelemetryConfig:
 
 
 def build_quality_manager(
-    file_config: dict | None, config_path: str | None, resolve_path=None
+    file_config: dict | None,
+    config_path: str | None,
+    resolve_path=None,
+    canary_config: CanaryConfig | None = None,
 ) -> QualityManager | None:
-    """Return the trace recorder the `traces:` section asks for, else None.
+    """Return the trace recorder and canary the config asks for, else None.
 
-    Traces are off unless the section enables them. The keys are those
+    Traces are off unless the `traces:` section enables them. The keys are those
     of `FineTuneConfig` (`enabled`, `trace_dir`, `max_files`,
     `max_bytes`). A relative `trace_dir` resolves against the config
     file's directory, never the process CWD.
@@ -185,18 +191,21 @@ def build_quality_manager(
         The merged config.
     config_path : str, optional
         The file the config was read from.
+    canary_config : CanaryConfig, optional
+        The `canary:` section, built by `traffic_config.build_canary_config`.
 
     Returns
     -------
     QualityManager or None
-        None leaves the controller its default, which records nothing.
+        None leaves the controller its default, which records nothing
+        and has no canary.
     """
     raw = _section(file_config, "traces")
     config = _validate(_StrictTraces, "traces", dict(raw))
     if not config.enabled:
-        return None
+        return QualityManager(canary_config=canary_config) if canary_config else None
     from routellm.config import path_resolver
 
     path = path_resolver(config_path, resolve_path)("traces.trace_dir", config.trace_dir)
     values = {**config.model_dump(), "trace_dir": os.fspath(path)}
-    return QualityManager(fine_tune_config=FineTuneConfig(**values))
+    return QualityManager(canary_config=canary_config, fine_tune_config=FineTuneConfig(**values))

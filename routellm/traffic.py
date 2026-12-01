@@ -123,13 +123,39 @@ class LoadBalancer:
 
 
 class TrafficRule(BaseModel):
-    """Rule for conditional routing based on request payload."""
+    """Rule for conditional routing based on request payload.
 
+    A rule matches when every condition it sets holds; one that sets
+    none matches every request. The first matching rule's pair replaces
+    the tier tree for that request.
+
+    Attributes
+    ----------
+    name : str, optional
+        Recorded on the decision path as `traffic_rule`; the rule's
+        index when unset.
+    pattern : str, optional
+        Regex searched, case-insensitively, in the prompt text (the
+        last message's text).
+    min_tokens, max_tokens : int, optional
+        Bounds on the request's own `max_tokens` parameter, not on the
+        prompt. A request that sets no `max_tokens` fails `min_tokens`
+        and passes `max_tokens`.
+    strong_model, weak_model : str
+        The pair routed between.
+    """
+
+    name: str | None = None
     pattern: str | None = None  # Regex pattern for prompt
     min_tokens: int | None = None
     max_tokens: int | None = None
     strong_model: str
     weak_model: str
+
+
+def rule_label(index: int, rule: TrafficRule) -> str:
+    """`traffic rule <index>`, with the rule's name when it has one, for messages."""
+    return f"traffic rule {index}" + (f" ({rule.name!r})" if rule.name else "")
 
 
 class TrafficManager:
@@ -145,7 +171,17 @@ class TrafficManager:
 
     def get_model_pair(self, prompt: str, request_params: dict[str, Any]) -> ModelPair | None:
         """Check rules to see if we should override the model pair."""
-        for rule in self.rules:
+        found = self.match(prompt, request_params)
+        return found[1] if found is not None else None
+
+    def match(
+        self, prompt: str, request_params: dict[str, Any]
+    ) -> tuple[str | int, ModelPair] | None:
+        """Return `(rule label, pair)` of the first matching rule, else None.
+
+        The label is the rule's `name`, or its index in `rules`.
+        """
+        for index, rule in enumerate(self.rules):
             # Check pattern
             if rule.pattern:
                 if not re.search(rule.pattern, str(prompt), re.IGNORECASE):
@@ -160,7 +196,8 @@ class TrafficManager:
             ):
                 continue
 
-            return ModelPair(strong=rule.strong_model, weak=rule.weak_model)
+            label = rule.name if rule.name is not None else index
+            return label, ModelPair(strong=rule.strong_model, weak=rule.weak_model)
 
         return None
 

@@ -248,6 +248,9 @@ def routed(path: list[dict], used: str, res: Any, host: Any) -> None:
         "routellm.capability_forced": bool(forced),
         "routellm.capability_requirement": [str(r) for r in forced] or None,
         "routellm.fallback_from": last.get("fallback_from"),
+        "routellm.pair_from": last.get("pair_from"),
+        "routellm.traffic_rule": last.get("traffic_rule"),
+        "routellm.canary": last.get("canary"),
         "routellm.key": last.get("key"),
         "routellm.group": group,
     }
