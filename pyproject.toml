@@ -123,6 +123,23 @@ telemetry = [
 	"opentelemetry-sdk==1.45.2",
 	"opentelemetry-exporter-otlp-proto-http==1.45.2",
 ]
+# `adapter-sdks`: test-only. The providers' own client libraries, which
+# the dialect adapter tests (routellm/tests/adapters) drive against the
+# gateway on loopback; no provider is contacted. Not part of `dev`: four
+# vendors' SDKs and their transitive trees. Exact pins, each at least 14
+# days old when chosen; rsx analyze PASS for each repository; no
+# advisories on OSV or PyPI for the pinned versions.
+# anthropic 2.8.0 (Apache-2.0, released 2026-11-10,
+# anthropics/anthropic-sdk-python). cohere 7.3.1 (MIT, 2026-11-04,
+# cohere-ai/cohere-python). google-genai 3.3.0 (Apache-2.0, 2026-11-12,
+# googleapis/python-genai). ollama 0.6.3 (MIT, 2026-09-29,
+# ollama/ollama-python).
+adapter-sdks = [
+	"anthropic==2.8.0",
+	"cohere==7.3.1",
+	"google-genai==3.3.0",
+	"ollama==0.6.3",
+]
 # A direct-URL dependency is rejected by PyPI, so this extra blocks an
 # upload of the package. Replace it with a version pin once hop-top-aim
 # is published.
