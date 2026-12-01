@@ -50,30 +50,20 @@ def test_import_reads_no_flags_and_builds_nothing(tmp_path):
 
 @pytest.fixture
 def server(monkeypatch, tmp_path):
+    # Only the config a test hands over is read: no system, user or
+    # environment layer from the machine the suite runs on.
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ROUTELLM_SYSTEM_CONFIG", str(tmp_path / "no-system.yaml"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("ROUTELLM_CONFIG", raising=False)
     import routellm.openai_server as module
 
     return module
 
 
-def _model_ids(app) -> list[str]:
-    with TestClient(app) as client:
-        return [m["id"] for m in client.get("/v1/models").json()["data"]]
-
-
-def test_two_apps_in_one_process_keep_their_own_settings(server):
-    first = server.create_app(routers=["random"], default_threshold=0.25)
-    second = server.create_app(
-        routers=["random"], default_threshold=0.75, strong_model="big", weak_model="small"
-    )
-
-    assert _model_ids(first) == ["router-random-0.25"]
-    assert _model_ids(second) == ["default", "router-random-0.75"]
-    # Built second, served second: the first app still has its own.
-    assert _model_ids(first) == ["router-random-0.25"]
-
-
-def test_factory_reads_the_config_it_is_given(server, tmp_path):
+@pytest.fixture
+def gateway_config(tmp_path):
+    """A config carrying two endpoints and a `default` tier over them."""
     config = tmp_path / "gateway.yaml"
     config.write_text(
         "endpoints:\n"
@@ -82,23 +72,108 @@ def test_factory_reads_the_config_it_is_given(server, tmp_path):
         "tiers:\n"
         "  default: {router: random, strong: big, weak: small}\n"
     )
+    return str(config)
 
-    app = server.create_app(server.ServerSettings(config=str(config), routers=["random"]))
+
+def _model_ids(app) -> list[str]:
+    with TestClient(app) as client:
+        return [m["id"] for m in client.get("/v1/models").json()["data"]]
+
+
+def test_two_apps_in_one_process_keep_their_own_settings(server, gateway_config):
+    first = server.create_app(config=gateway_config, routers=["random"], default_threshold=0.25)
+    second = server.create_app(
+        routers=["random"], default_threshold=0.75, strong_model="big", weak_model="small"
+    )
+
+    assert _model_ids(first) == ["default", "router-random-0.25"]
+    assert _model_ids(second) == ["default", "router-random-0.75"]
+    # Built second, served second: the first app still has its own.
+    assert _model_ids(first) == ["default", "router-random-0.25"]
+
+
+def test_factory_reads_the_config_it_is_given(server, gateway_config):
+    app = server.create_app(server.ServerSettings(config=gateway_config, routers=["random"]))
 
     assert "default" in _model_ids(app)
 
 
-def test_factory_refuses_half_a_pair(server):
-    with pytest.raises(ValueError, match="--strong-model and --weak-model must be given together"):
-        server.create_app(strong_model="big")
+@pytest.mark.parametrize(
+    ("given", "missing"),
+    [({"strong_model": "big"}, "--weak-model"), ({"weak_model": "small"}, "--strong-model")],
+)
+def test_factory_refuses_half_a_pair_naming_the_other(server, given, missing):
+    with pytest.raises(ValueError, match="must be given together") as exc:
+        server.create_app(**given)
+    assert f"without {missing}" in str(exc.value)
 
 
-def test_a_mounted_app_serves_once_its_parent_runs_its_lifespan(server):
+# ---------------------------------------------------------------------------
+# Something to route into
+# ---------------------------------------------------------------------------
+
+
+def test_factory_builds_an_app_with_nothing_to_route_into(server):
+    """The factory loads nothing, so it cannot know yet: it never raises."""
+    app = server.create_app()
+    assert app.state.settings == server.ServerSettings()
+
+
+def test_startup_refuses_nothing_to_route_into(server, tmp_path):
+    """No `default` tier and no model flags: no model is assumed."""
+    config = tmp_path / "no-default.yaml"
+    config.write_text(
+        "endpoints:\n"
+        "  big: {model: m_big}\n"
+        "  small: {model: m_small}\n"
+        "tiers:\n"
+        "  premium: {strong: big, weak: small}\n"
+    )
+    app = server.create_app(config=str(config), routers=["random"])
+
+    with pytest.raises(ValueError, match="Nothing to route into") as exc:
+        with TestClient(app):
+            pass
+
+    message = str(exc.value)
+    assert "no 'default' tier" in message
+    assert "under `tiers:`" in message
+    assert "config.example.yaml" in message
+    assert "--strong-model" in message and "--weak-model" in message
+    # The config layers read are named, so the file that lacks the tier
+    # can be found.
+    assert str(config) in message
+
+
+def test_startup_refuses_with_no_config_at_all(server):
+    with pytest.raises(ValueError, match="Nothing to route into"):
+        with TestClient(server.create_app(routers=["random"])):
+            pass
+
+
+def test_startup_with_a_default_tier_and_no_flags(server, gateway_config):
+    app = server.create_app(config=gateway_config, routers=["random"])
+    with TestClient(app) as client:
+        ids = [m["id"] for m in client.get("/v1/models").json()["data"]]
+        assert server.CONTROLLER.default_model_pair is None
+    assert ids == ["default", "router-random-0.5"]
+
+
+def test_startup_with_both_flags_and_no_tier(server):
+    app = server.create_app(routers=["random"], strong_model="big", weak_model="small")
+    with TestClient(app) as client:
+        ids = [m["id"] for m in client.get("/v1/models").json()["data"]]
+        pair = server.CONTROLLER.default_model_pair
+    assert ids == ["default", "router-random-0.5"]
+    assert (pair.strong, pair.weak) == ("big", "small")
+
+
+def test_a_mounted_app_serves_once_its_parent_runs_its_lifespan(server, gateway_config):
     from contextlib import asynccontextmanager
 
     from fastapi import FastAPI
 
-    gateway = server.create_app(default_threshold=0.2)
+    gateway = server.create_app(config=gateway_config, default_threshold=0.2)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -110,11 +185,11 @@ def test_a_mounted_app_serves_once_its_parent_runs_its_lifespan(server):
 
     with TestClient(parent) as client:
         ids = [m["id"] for m in client.get("/llm/v1/models").json()["data"]]
-    assert ids == ["router-random-0.2"]
+    assert ids == ["default", "router-random-0.2"]
 
 
-def test_health_answers(server):
-    with TestClient(server.create_app()) as client:
+def test_health_answers(server, gateway_config):
+    with TestClient(server.create_app(config=gateway_config)) as client:
         assert client.get("/health").json() == {"status": "online"}
 
 
@@ -140,9 +215,11 @@ def launched(server, monkeypatch):
     return calls
 
 
-def test_cli_hands_its_flags_to_the_factory(server, launched):
+def test_cli_hands_its_flags_to_the_factory(server, launched, gateway_config):
     server.main(
         [
+            "--config",
+            gateway_config,
             "--routers",
             "random",
             "--default-threshold",
@@ -162,14 +239,15 @@ def test_cli_hands_its_flags_to_the_factory(server, launched):
     assert settings.host == "0.0.0.0"
     assert settings.default_threshold == 0.4
     assert settings.no_user_config is True
-    assert _model_ids(app) == ["router-random-0.4"]
+    assert _model_ids(app) == ["default", "router-random-0.4"]
 
 
-def test_cli_rejects_half_a_pair(server, launched):
+def test_cli_rejects_half_a_pair(server, launched, capsys):
     with pytest.raises(SystemExit) as exc:
         server.main(["--strong-model", "big"])
     assert exc.value.code == 2
     assert launched == []
+    assert "--strong-model was given without --weak-model" in capsys.readouterr().err
 
 
 def test_cli_workers_start_the_env_factory_with_the_same_flags(server, launched, monkeypatch):
@@ -210,7 +288,8 @@ def test_uvicorn_factory_serves_from_the_environment(tmp_path):
         "HOME": str(tmp_path),
         "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
         "ROUTELLM_SYSTEM_CONFIG": str(tmp_path / "none.yaml"),
-        "ROUTELLM_SERVER_ARGS": "--routers random --default-threshold 0.3",
+        "ROUTELLM_SERVER_ARGS": "--routers random --default-threshold 0.3 "
+        "--strong-model big --weak-model small",
     }
     proc = subprocess.Popen(
         [
@@ -242,7 +321,7 @@ def test_uvicorn_factory_serves_from_the_environment(tmp_path):
                 time.sleep(0.2)
         assert health == {"status": "online"}
         models = [m["id"] for m in _get(f"{base}/v1/models")["data"]]
-        assert models == ["router-random-0.3"]
+        assert models == ["default", "router-random-0.3"]
     finally:
         proc.terminate()
         proc.wait(timeout=10)

@@ -232,6 +232,8 @@ INFO:     Application startup complete.
 INFO:     Uvicorn running on http://127.0.0.1:6060 (Press CTRL+C to quit)
 ```
 
+The server needs something to route into: both `--strong-model` and `--weak-model`, or a tier named `default` under `tiers:` in the config (`config.example.yaml` shows one). With neither it refuses to start and says so; no model is ever assumed.
+
 Once the server is launched, you can start a local router chatbot to see how different messages are routed.
 ```
 python -m examples.router_chat --router mf --threshold 0.11593
@@ -543,7 +545,7 @@ Clients address the router through the `model` field, in any of four forms:
 |---|---|
 | `premium` | the `premium` tier, inheriting router and threshold |
 | `router-premium` | the same tier, for clients that expect a `router-` prefix |
-| `router-mf-0.5` | the legacy flat form: the `mf` router at threshold `0.5`, entering the `default` tier when one is configured and the flat pair otherwise |
+| `router-mf-0.5` | the legacy flat form: the `mf` router at threshold `0.5`, entering the `default` tier |
 | `premium:router-mf-0.5` | the `premium` tier, with `mf` and `0.5` supplied at request level |
 
 A request-level router and threshold sit below a tier's own values in the inheritance order, so they fill in the levels that name none rather than overriding the levels that do.
@@ -554,9 +556,9 @@ The `default` tier is what makes the legacy form keep working: an existing OpenA
 |---|---|---|
 | yes | either | the config tier; the flags are ignored for it and stay the flat pair |
 | no | both given | an implicit `default` tier from the two, running `--routers[0]` at `--default-threshold` |
-| no | neither given | no `default` tier at all — none is invented and none is listed on `/v1/models`. `router-<r>-<thr>` still routes, against the historic `gpt-4-1106-preview` / `anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1` pair, and the server warns at startup that it assumed it |
+| no | neither given | nothing to route into: the server refuses to start, naming the missing `default` tier and the config layers it read |
 
-The two flags must be given together: one alone cannot form a pair and is an argument error. Which `default` tier is in effect is logged at startup.
+The two flags must be given together: one alone cannot form a pair and is an argument error naming the other. Which `default` tier is in effect is logged at startup.
 
 ### `GET /v1/models`
 
@@ -843,7 +845,7 @@ Each level of the tier walk checks both its sides before running its router:
  "message": "Tier 'coding' has no side that can serve this request: vision. Configured sides: cloud_strong (vision), local_fast (vision)."}
 ```
 
-A tier-valued side passes when **any** reachable leaf passes; that union is computed once at startup, bottom-up, and cached. Flat pairs get the same check — the legacy pair, a traffic rule's pair, a middleware's pair. A fallback sibling that cannot serve the request is dropped from the chain, because falling back to a model that cannot take the request turns one provider error into two.
+A tier-valued side passes when **any** reachable leaf passes; that union is computed once at startup, bottom-up, and cached. Flat pairs get the same check — the `--strong-model` / `--weak-model` pair, a traffic rule's pair, a middleware's pair. A fallback sibling that cannot serve the request is dropped from the chain, because falling back to a model that cannot take the request turns one provider error into two.
 
 A request carrying no images, no audio, no tools and no `response_format` demands nothing, so every side passes and the path is byte-identical to what it was before capabilities existed.
 

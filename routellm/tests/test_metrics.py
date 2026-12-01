@@ -119,7 +119,11 @@ def test_server_without_the_package_fails_at_startup(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ROUTELLM_SYSTEM_CONFIG", str(tmp_path / "none.yaml"))
     config = tmp_path / "gateway.yaml"
-    config.write_text("metrics:\n  enabled: true\n")
+    config.write_text(
+        "metrics:\n  enabled: true\n"
+        "endpoints:\n  a: {model: m-a}\n  b: {model: m-b}\n"
+        "tiers:\n  default: {router: random, strong: a, weak: b}\n"
+    )
     monkeypatch.setitem(sys.modules, "prometheus_client", None)
     app = server.create_app(config=str(config), routers=["random"], no_user_config=True)
     with pytest.raises(ConfigError, match=r"routellm\[metrics\]"), TestClient(app):

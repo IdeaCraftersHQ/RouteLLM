@@ -41,6 +41,7 @@ open({config!r}, "w").write(json.dumps({{
     "tiers": {{
         "to_o": {{"router": "random", "threshold": 0.0, "strong": "o", "weak": "a"}},
         "to_a": {{"router": "random", "threshold": 0.0, "strong": "a", "weak": "o"}},
+        "default": {{"strong": "to_a", "weak": "to_o"}},
     }},
 }}))
 

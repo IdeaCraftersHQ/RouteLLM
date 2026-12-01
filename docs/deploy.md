@@ -105,7 +105,11 @@ and the `auth:` warning above stays accurate.
 
 Nothing is loaded when the app is built. The config, the endpoint
 registry and the router models are loaded by the app's lifespan, at
-startup. A runner that serves the app directly (uvicorn, hypercorn, or
+startup, and configuration errors are raised there too. One is a config
+with no `default` tier under `tiers:` and neither `strong_model` nor
+`weak_model` set: nothing to route into (`config.example.yaml` shows a
+`default` tier). Setting only one of the two is refused by `create_app`
+itself. A runner that serves the app directly (uvicorn, hypercorn, or
 `TestClient` in a test) runs the lifespan for you. An app mounted inside
 another one does not get its own lifespan run; the parent has to enter
 it:

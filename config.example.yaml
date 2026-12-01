@@ -279,9 +279,9 @@ audio_tokens_per_second: 32
 
 # `strict_registry: true` (or `--strict-registry`) refuses every model
 # name that is not an endpoint below: raw --strong-model/--weak-model
-# values, the legacy default pair, and raw targets in traffic rules,
-# canary and load balancers fail at startup; an unknown name never
-# reaches litellm. Off by default.
+# values and raw targets in traffic rules, canary and load balancers
+# fail at startup; an unknown name never reaches litellm. Off by
+# default.
 # strict_registry: true
 
 # Named endpoints. Each gives a reachable model a stable name that
@@ -613,7 +613,8 @@ tiers:
 
   # `default` answers a bare `router-<name>-<threshold>` request, so an
   # existing OpenAI client reaches the tree without changing its model
-  # field.
+  # field. The server needs it, or both --strong-model and --weak-model
+  # to derive it from: with neither it refuses to start.
   default:
     router: mf
     threshold: 0.12

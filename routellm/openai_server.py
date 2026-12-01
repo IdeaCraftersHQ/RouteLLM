@@ -107,22 +107,44 @@ SERVER_START = int(time.time())
 IMPLICIT_STRONG = "implicit_strong"
 IMPLICIT_WEAK = "implicit_weak"
 
-#: The pair this server has always routed `router-<r>-<thr>` against.
-#: Used only when the caller names no pair and the config defines no
-#: `default` tier, so the legacy flat form keeps answering. It is never
-#: registered as an endpoint and never advertised on `/v1/models`.
-LEGACY_STRONG = "gpt-4-1106-preview"
-LEGACY_WEAK = "anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1"
-
-
-#: Told when only one of the two model flags is given. One alone would
-#: silently pair with the historic default for the other, which is never
-#: what the caller meant.
-HALF_PAIR = (
-    "--strong-model and --weak-model must be given together: one alone "
-    "cannot form a pair. Pass both, or neither and define a 'default' "
-    "tier in --config."
+#: How to supply something to route into, shared by the two refusals below.
+DEFAULT_TIER_HINT = (
+    "Define a tier named 'default' under `tiers:` in the config "
+    "(config.example.yaml shows one), or pass both --strong-model and "
+    "--weak-model."
 )
+
+#: Told at startup when there is nothing to route into: no `default`
+#: tier in the config and no model flags to derive one from. Every
+#: `router-<r>-<thr>` request enters the `default` tier, and no model
+#: is ever assumed in its place.
+NO_DEFAULT_TIER = (
+    "Nothing to route into: the config defines no 'default' tier and "
+    "neither --strong-model nor --weak-model was given. " + DEFAULT_TIER_HINT
+)
+
+
+def half_pair(strong_model: str | None, weak_model: str | None) -> str | None:
+    """Say which model flag is missing when only one of the two is given.
+
+    One alone cannot form a pair, and no model is ever assumed for the
+    other side.
+
+    Returns
+    -------
+    str or None
+        The error naming the missing flag, or None when both or neither
+        are given.
+    """
+    if bool(strong_model) == bool(weak_model):
+        return None
+    given, missing = (
+        ("--strong-model", "--weak-model") if strong_model else ("--weak-model", "--strong-model")
+    )
+    return (
+        f"{given} was given without {missing}: --strong-model and "
+        "--weak-model must be given together. " + DEFAULT_TIER_HINT
+    )
 
 
 @dataclass
@@ -154,8 +176,9 @@ class ServerSettings:
     max_payment: str | None = None
 
     def __post_init__(self):
-        if bool(self.strong_model) != bool(self.weak_model):
-            raise ValueError(HALF_PAIR)
+        error = half_pair(self.strong_model, self.weak_model)
+        if error:
+            raise ValueError(error)
 
     @classmethod
     def from_args(cls, namespace: argparse.Namespace) -> "ServerSettings":
@@ -165,30 +188,6 @@ class ServerSettings:
 
 #: Settings of the app being served: set by its lifespan, defaults until then.
 args = ServerSettings()
-
-
-def legacy_pair() -> tuple[str, str]:
-    """Return the historic flat pair, warning that it was assumed.
-
-    Reached only when neither model flag was given and the config
-    defines no `default` tier. The warning goes out at WARNING so it is
-    visible without `--verbose`: routing against a pair the caller never
-    named is a fact they should see.
-
-    Returns
-    -------
-    tuple[str, str]
-        The `(strong, weak)` model names to hand the controller.
-    """
-    logging.warning(
-        "No --strong-model/--weak-model and no 'default' tier in --config; "
-        "routing 'router-<router>-<threshold>' against the historic pair "
-        "%s / %s. Pass both flags, or define a 'default' tier, to choose "
-        "the pair yourself.",
-        LEGACY_STRONG,
-        LEGACY_WEAK,
-    )
-    return LEGACY_STRONG, LEGACY_WEAK
 
 
 def build_registry(
@@ -206,9 +205,8 @@ def build_registry(
 
     A config `default` tier wins, and the flags are then left to the
     flat pair the controller keeps. Neither flag and no config
-    `default` derives nothing: no tier is invented and none is
-    advertised, and the legacy flat form routes against the historic
-    pair instead.
+    `default` derives nothing: no tier is invented, and the lifespan
+    refuses to start a server with nothing to route into.
 
     Parameters
     ----------
@@ -661,16 +659,6 @@ async def _serve(app):
         check_secret_redaction(decision, POLICY, file_config.get("redact"))
     router_config = build_router_config(file_config)
 
-    # Neither flag and no tier to route into leaves the legacy flat form
-    # with nothing to pair; fall back to the pair this server has always
-    # used rather than refusing requests it used to answer.
-    strong_model, weak_model = args.strong_model, args.weak_model
-    # Strict mode never invents it: the pair is raw model names, so the
-    # controller refuses to start without a `default` tier or two
-    # registry endpoints.
-    if not strong_model and not endpoints.has_tier("default") and not endpoints.strict_registry:
-        strong_model, weak_model = legacy_pair()
-
     # Paying a 402 needs the challenge headers, the body and a replay of
     # the request, none of which survive litellm's exception mapper. So
     # the gateway is installed underneath litellm, on its shared async
@@ -714,11 +702,17 @@ async def _serve(app):
             args.host,
         )
 
+    # Both model flags derive a `default` tier when the config has none,
+    # so its absence here means neither was given: no model is assumed.
+    # Checked last, so a more specific config error above is told first.
+    if not endpoints.has_tier("default"):
+        raise ValueError(f"{NO_DEFAULT_TIER} Config layers {layer_summary(loaded)}.")
+
     CONTROLLER = Controller(
         routers=args.routers,
         config=router_config,
-        strong_model=strong_model,
-        weak_model=weak_model,
+        strong_model=args.strong_model,
+        weak_model=args.weak_model,
         endpoints=endpoints,
         api_base=args.base_url,
         api_key=args.api_key,
@@ -1796,7 +1790,9 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     Raises
     ------
     ValueError
-        If only one of `strong_model` and `weak_model` is set.
+        If only one of `strong_model` and `weak_model` is set. A server
+        with nothing to route into (no `default` tier and neither model)
+        is refused by the lifespan, at startup, not here.
     """
     settings = replace(settings or ServerSettings(), **overrides)
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
@@ -1820,8 +1816,9 @@ SERVER_ARGS_ENV = "ROUTELLM_SERVER_ARGS"
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse the server's flags, exiting with a usage error as argparse does."""
     namespace = parser.parse_args(argv)
-    if bool(namespace.strong_model) != bool(namespace.weak_model):
-        parser.error(HALF_PAIR)
+    error = half_pair(namespace.strong_model, namespace.weak_model)
+    if error:
+        parser.error(error)
     return namespace
 
 

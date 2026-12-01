@@ -406,11 +406,9 @@ merged result with each top-level key's origin. Pass `--config <path>`
 for a one-off run against a different file.
 
 When a config carries no `default` tier, passing both flags derives an
-implicit one from them instead. Passing neither derives nothing: no
-`default` tier exists, none is listed on `/v1/models`, and
-`router-<router>-<threshold>` falls back to the historic
-`gpt-4-1106-preview` / `anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1`
-pair with a startup WARNING saying so. The two flags must be given
+implicit one from them instead. Passing neither leaves nothing to route
+into, and the server refuses to start, naming the missing `default`
+tier and the config layers it read. The two flags must be given
 together; one alone is an argument error. The startup log says which
 `default` tier is in effect.
 
