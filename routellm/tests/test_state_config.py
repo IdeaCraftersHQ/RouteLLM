@@ -273,6 +273,50 @@ async def test_a_slow_store_times_out_as_unavailable():
         await store.get("a")
 
 
+def test_an_unavailable_store_reports_an_unknown_outcome_unless_told_otherwise():
+    assert StateUnavailable("down").unchanged is False
+    assert StateUnavailable("down", unchanged=True).unchanged is True
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_breaker_skips_changed_nothing():
+    inner, clock = FlakyStore(), Clock()
+    store = GuardedStore(inner, backend="flaky", failure_threshold=1, open_s=5, clock=clock)
+    with pytest.raises(StateUnavailable):
+        await store.get("a")
+    with pytest.raises(StateUnavailable, match="skipped") as failure:
+        await store.get("a")
+    assert failure.value.unchanged is True
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_call_has_an_unknown_outcome():
+    store = GuardedStore(SlowStore(), backend="slow", timeout_ms=20)
+    with pytest.raises(StateUnavailable, match="timed out") as failure:
+        await store.get("a")
+    assert failure.value.unchanged is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "unchanged"),
+    [
+        (StateUnavailable("busy", unchanged=True), True),
+        (StateUnavailable("lost"), False),
+        (OSError("disk"), False),
+    ],
+)
+async def test_the_guard_keeps_what_the_backend_says_about_the_outcome(error, unchanged):
+    class Failing(MemoryStore):
+        async def incr(self, key, delta, *, ttl_s=None, ceiling=None):
+            raise error
+
+    store = GuardedStore(Failing(), backend="failing")
+    with pytest.raises(StateUnavailable) as failure:
+        await store.incr("c", 1)
+    assert failure.value.unchanged is unchanged
+
+
 @pytest.mark.asyncio
 async def test_a_programming_error_passes_through_and_does_not_count():
     inner, clock = FlakyStore(), Clock()

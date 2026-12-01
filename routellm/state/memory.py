@@ -70,7 +70,7 @@ class MemoryStore:
 
     def _live(self, key: str, now: float) -> tuple[bytes, float | None] | None:
         if self.closed:
-            raise StateUnavailable("state store is closed")
+            raise StateUnavailable("state store is closed", unchanged=True)
         entry = self._data.get(key)
         if entry is None:
             return None

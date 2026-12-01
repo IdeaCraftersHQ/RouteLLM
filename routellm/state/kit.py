@@ -17,9 +17,11 @@ is dropped without running. The busy timeout is three quarters of the
 section's `timeout_ms`, so a call stuck behind another process's lock
 usually fails, having changed nothing, before the guard gives up on it,
 rather than holding the thread, and every call queued behind it, for
-kit's default of five seconds. A call that times out in the guard
+kit's default of five seconds. Such a failure raises `StateUnavailable`
+with `unchanged` set: the lock was never taken, so nothing was written
+and the call may be repeated. A call that times out in the guard
 instead (it was queued, or the lock came free at the last moment) may
-still apply after its caller has given up.
+still apply after its caller has given up: its outcome is unknown.
 
 Where kit's corners differ from the gateway's contract, the adapter
 holds the contract:
@@ -34,7 +36,8 @@ holds the contract:
   another process may read before or after that write;
 - a value that is not a counter, or an overflow, is a `ValueError`;
   every other kit failure (a locked or unreadable file, a closed store)
-  is `StateUnavailable`.
+  is `StateUnavailable`, `unchanged` only for a busy or locked file and
+  a closed store.
 
 Expiry uses the wall clock, as kit does, so processes agree on it; a
 clock step moves every expiry with it.
@@ -44,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import sqlite3
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -58,6 +62,9 @@ from routellm.state.base import INT64_MAX, INT64_MIN, StateUnavailable
 __all__ = ["SqliteStore"]
 
 T = TypeVar("T")
+
+#: SQLite's primary result codes for "another connection holds the lock".
+_SQLITE_BUSY, _SQLITE_LOCKED = 5, 6
 
 
 def busy_timeout_ms(timeout_ms: int) -> int:
@@ -93,6 +100,21 @@ def _ttl(ttl_s: float | None) -> float | None:
     if math.isinf(ttl_s):
         return None
     return float(ttl_s)
+
+
+def _never_took_the_lock(exc: BaseException) -> bool:
+    """Whether kit failed because the file was busy or locked: then nothing was written.
+
+    Every write is one autocommit statement, or for `incr` a transaction
+    that takes the write lock first and is rolled back on any error, so a
+    busy or locked failure leaves the file as it was. Any other failure
+    may come after the write, and its outcome is unknown.
+    """
+    cause = exc.__cause__
+    if not isinstance(cause, sqlite3.Error):
+        return False
+    code = getattr(cause, "sqlite_errorcode", None)
+    return isinstance(code, int) and code & 0xFF in (_SQLITE_BUSY, _SQLITE_LOCKED)
 
 
 def _ceiling(ceiling: int | None) -> int:
@@ -143,17 +165,19 @@ class SqliteStore:
         """Run `op` on the store's thread, translating kit's errors."""
         with self._lock:
             if self.closed:
-                raise StateUnavailable("state store is closed")
+                raise StateUnavailable("state store is closed", unchanged=True)
             try:
                 future = self._executor.submit(op)
             except RuntimeError as exc:  # shut down meanwhile
-                raise StateUnavailable("state store is closed") from exc
+                raise StateUnavailable("state store is closed", unchanged=True) from exc
         try:
             return await asyncio.wrap_future(future)
         except (kv.NotIntegerError, kv.IntegerOverflowError) as exc:
             raise ValueError(str(exc)) from exc
         except kv.KvError as exc:
-            raise StateUnavailable(f"sqlite state store: {exc}") from exc
+            raise StateUnavailable(
+                f"sqlite state store: {exc}", unchanged=_never_took_the_lock(exc)
+            ) from exc
 
     # -- the protocol -------------------------------------------------------
 

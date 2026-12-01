@@ -16,6 +16,8 @@ import asyncio
 
 import pytest
 
+from routellm.state import StateUnavailable
+
 #: Seconds an entry lives in the expiry cases, and how long they wait.
 SHORT_TTL = 0.2
 PAST_TTL = 0.4
@@ -321,3 +323,20 @@ class StateStoreContract:
         assert max(applied) == 99
         assert all(value <= 100 for value, _ in results)
         assert await store.get("budget") == b"99"
+
+    # -- failure ----------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_a_closed_store_fails_saying_it_changed_nothing(self, store):
+        await store.put("a", b"x")
+        await store.close()
+        calls = (
+            lambda: store.get("a"),
+            lambda: store.put("a", b"y"),
+            lambda: store.cas("a", b"x", b"y"),
+            lambda: store.incr("c", 1, ceiling=10),
+        )
+        for call in calls:
+            with pytest.raises(StateUnavailable) as failure:
+                await call()
+            assert failure.value.unchanged is True

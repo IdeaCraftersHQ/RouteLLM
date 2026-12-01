@@ -49,7 +49,26 @@ _CANONICAL = re.compile(rb"-?(0|[1-9][0-9]*)")
 
 
 class StateUnavailable(Exception):
-    """The store failed, timed out, or is being skipped after repeated failures."""
+    """The store failed, timed out, or is being skipped after repeated failures.
+
+    Whether the call took effect is unknown unless `unchanged` is True:
+    a call that timed out may still be applied afterwards, and a failure
+    may come after the write. `unchanged` is True only when the store
+    certainly changed nothing (the call never reached it, or the backend
+    failed before it could write); such a call may be repeated as is.
+    See `StateStore` for how a holder recovers from an unknown outcome.
+
+    Parameters
+    ----------
+    message : str
+        What failed.
+    unchanged : bool
+        True only when the call certainly changed nothing.
+    """
+
+    def __init__(self, message: str = "", *, unchanged: bool = False):
+        super().__init__(message)
+        self.unchanged = unchanged
 
 
 def encode_int(value: int) -> bytes:
@@ -77,6 +96,35 @@ class StateStore(Protocol):
     invalid arguments, and an `incr` that cannot apply (overflow, a
     value that is not a counter), raise `TypeError` or `ValueError` and
     change nothing.
+
+    The holder contract for `StateUnavailable`. When `unchanged` is set,
+    the call changed nothing and may be repeated as is. Otherwise its
+    outcome is unknown: it may have been applied, or may still be
+    applied after the caller has given up. Then:
+
+    - `get`, `get_many` and `list` read only; repeat them freely.
+    - `put` and `delete` may land late, over a newer write. Repeat them
+      only where the last write winning is acceptable; otherwise write
+      with `cas`.
+    - `incr` must never be repeated blindly: the first may have counted,
+      and the repeat would count twice. A limit (budget, quota) treats
+      the step as spent and does not refund it: refusing early is the
+      safe side, and a refund for a step that never landed would let the
+      limit be exceeded. A counter that must count exactly once is kept
+      with `cas` instead, as below.
+    - `cas` is resolved by reading again. A value carrying the caller's
+      own token (a request or operation id inside the value) means the
+      swap applied. Any other value means it has not applied yet, but
+      it still may while the entry holds the expected bytes; before
+      acting on "not applied", the caller moves the entry off those
+      bytes with a `cas` of its own (to a value with a fresh token), so
+      the first can no longer land. With `expected=None`, that is a
+      `cas(key, None, <void marker>)`; when it fails, the entry is
+      there, and its value says who wrote it.
+
+    Every holder of money or privacy state fails closed on an unknown
+    outcome: the request is refused (or the stricter class applies)
+    whatever the late call does.
     """
 
     #: True when `cas` and `incr` are atomic across every process the store is shared with.

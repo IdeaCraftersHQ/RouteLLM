@@ -95,11 +95,12 @@ The file:
 Each call runs on a thread the store owns, so a call waiting for
 another process's write lock never stalls the server's event loop. A
 call stops waiting for the lock after three quarters of `timeout_ms`
-and fails having changed nothing. One that runs into `timeout_ms`
-itself (it was queued behind other calls, or got the lock at the last
-moment) fails for its caller but may still apply afterwards, as with
-any store behind a timeout. A call still queued when its caller gives
-up is dropped without running.
+and fails having changed nothing, and says so (below). One that runs
+into `timeout_ms` itself (it was queued behind other calls, or got the
+lock at the last moment) fails for its caller but may still apply
+afterwards, as with any store behind a timeout. A call still queued
+when its caller gives up is dropped without running, but the caller
+cannot tell it from one that was running, so both count as unknown.
 
 ## The interface
 
@@ -159,6 +160,34 @@ The memory backend does not fail while the process runs. The sqlite
 backend fails when its file cannot be read or written, or when another
 process holds the write lock for longer than three quarters of
 `timeout_ms`.
+
+## What a failed call did
+
+A failed call raises `StateUnavailable`. Its `unchanged` attribute says
+what the caller may assume:
+
+- `unchanged` is true: the call changed nothing and may be repeated as
+  it is. The store says this only when it is certain: the breaker
+  skipped the call, the store was closed, or (sqlite) the file was
+  locked by another process for the whole wait, so the lock was never
+  taken.
+- `unchanged` is false: the outcome is unknown. A call that timed out
+  may already have been applied, or may still be applied after the
+  caller gave up; any other failure may have come after the write.
+
+Recovering from an unknown outcome depends on the operation:
+
+| Operation | After an unknown outcome |
+|---|---|
+| `get`, `get_many`, `list` | Read only: repeat freely. |
+| `put`, `delete` | May land late, over a newer write. Repeat only where the last write winning is acceptable; otherwise write with `cas`. |
+| `incr` | Never repeat blindly: the first may have counted, and a repeat counts twice. A budget or quota treats the step as spent and does not refund it; refusing a little early is the safe side, and refunding a step that never landed would let the limit be exceeded. A count that must be exact is kept with `cas` instead. |
+| `cas` | Read the entry again. If its value carries the caller's own token (a request or operation id inside the value), the swap applied. Otherwise it has not applied yet but still may while the entry holds the expected bytes: before acting on "not applied", move the entry off those bytes with a `cas` of your own (for a create, `cas(key, None, <void marker>)`), after which the first can no longer land. |
+
+Money and privacy state fail closed on any failure, whatever its
+`unchanged`: the request is refused, or the stricter class applies.
+`unchanged` only tells the holder whether a retry, or a later request,
+must first find out what the failed call did.
 
 ---
 
