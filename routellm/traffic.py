@@ -9,7 +9,7 @@ import random
 import re
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from routellm.types import ModelPair
 
@@ -29,7 +29,11 @@ class LoadBalancerEndpoint(BaseModel):
         API key for this endpoint (default None).
     api_base : str, optional
         API base URL for this endpoint (default None).
+
+    Unknown fields are refused.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     model: str
     weight: float = 1.0
@@ -46,7 +50,11 @@ class LoadBalancerConfig(BaseModel):
         Load balancing strategy: "weighted" or "round-robin" (default "weighted").
     endpoints : list[LoadBalancerEndpoint]
         List of available endpoints.
+
+    Unknown fields are refused.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     strategy: str = "weighted"  # weighted, round-robin
     endpoints: list[LoadBalancerEndpoint]
@@ -144,7 +152,12 @@ class TrafficRule(BaseModel):
         `max_output_cap`.
     strong_model, weak_model : str
         The pair routed between.
+
+    Unknown fields are refused: a condition the rule does not have must
+    not be dropped, or the rule would match more than its author meant.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str | None = None
     pattern: str | None = None  # Regex pattern for prompt

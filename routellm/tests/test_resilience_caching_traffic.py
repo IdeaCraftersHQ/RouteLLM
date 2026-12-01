@@ -108,3 +108,22 @@ def test_load_balancer():
     assert lb.select().model == "m1"
     assert lb.select().model == "m2"
     assert lb.select().model == "m1"
+
+
+@pytest.mark.parametrize(
+    ("build", "field"),
+    [
+        (
+            lambda: TrafficRule(condition=lambda p, k: False, strong_model="a", weak_model="b"),
+            "condition",
+        ),
+        (lambda: TrafficRule(max_tokens=10, strong_model="a", weak_model="b"), "max_tokens"),
+        (lambda: LoadBalancerEndpoint(model="m1", api_key_env="KEY"), "api_key_env"),
+        (lambda: LoadBalancerConfig(strategy="weighted", endpoints=[], targets=["m1"]), "targets"),
+    ],
+)
+def test_traffic_objects_refuse_unknown_fields(build, field):
+    # A field the class does not have would otherwise be dropped silently:
+    # a rule given `condition` would match every request.
+    with pytest.raises(ValueError, match=field):
+        build()

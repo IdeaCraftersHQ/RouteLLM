@@ -277,8 +277,8 @@ def _flat_config():
 def test_flat_pair_from_a_traffic_rule_is_checked_too(hi_router, tmp_path):
     manager = TrafficManager(
         rules=[
+            # No condition set: the rule matches every request.
             TrafficRule(
-                condition=lambda prompt, kwargs: True,
                 strong_model="blind",
                 weak_model="seeing",
             )
@@ -296,6 +296,7 @@ def test_flat_pair_from_a_traffic_rule_is_checked_too(hi_router, tmp_path):
     picked, path, _ = _route(controller, _vision(), model="router-hi-0.5")
 
     assert picked == "seeing"
+    assert path[0]["pair_from"] == "traffic_rule"
     assert path[0]["capability_forced"] == "weak"
     assert path[0]["capability_requirement"] == "vision"
     assert hi_router.calls == []
