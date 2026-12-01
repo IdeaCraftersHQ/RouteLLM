@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CAPABILITY_KEYS",
+    "DECLARED_ONLY",
     "LONG_CONTEXT_TOKENS",
     "RANGE_KEYS",
     "Capabilities",
@@ -341,7 +342,14 @@ CAPABILITY_KEYS = {
     "structured_output",
     "reasoning",
     "open_weights",
+    "embeddings",
 }
+
+#: Terms only an endpoint's own `capabilities:` block answers, where
+#: unset means false rather than unknown: an endpoint that does not say
+#: it embeds is a chat model. They never fail for want of knowledge,
+#: never need the catalog, and are never reported at risk.
+DECLARED_ONLY = frozenset({"embeddings"})
 
 #: Numeric capability terms, spelled `>=N` or `<=N` only.
 RANGE_KEYS = {"context", "max_output"}
@@ -391,7 +399,7 @@ def parse_capability_terms(terms: list[str]) -> CapabilityQuery:
     spellings::
 
         vision:true  tools:false  structured_output:true
-        reasoning:true  open_weights:true
+        reasoning:true  open_weights:true  embeddings:true
         context:>=200000  max_output:<=8192
         input:image
 
@@ -482,6 +490,10 @@ def matches(caps: Capabilities, query: CapabilityQuery) -> bool:
     selecting a model that might not do the job is worse than a clear
     "no candidate matched".
 
+    A `DECLARED_ONLY` term is the exception: unset there is false, so
+    `embeddings:false` holds for every endpoint that does not declare
+    `embeddings: true`.
+
     Parameters
     ----------
     caps : Capabilities
@@ -495,7 +507,10 @@ def matches(caps: Capabilities, query: CapabilityQuery) -> bool:
         Whether every term holds.
     """
     for name, wanted in query.booleans.items():
-        if getattr(caps, name) is not wanted:
+        value = getattr(caps, name)
+        if name in DECLARED_ONLY:
+            value = value is True
+        if value is not wanted:
             return False
 
     for name, (op, bound) in query.ranges.items():

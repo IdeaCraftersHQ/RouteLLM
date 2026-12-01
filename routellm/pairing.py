@@ -56,6 +56,7 @@ from typing import Any
 
 from routellm.capabilities import (
     CAPABILITY_KEYS,
+    DECLARED_ONLY,
     RANGE_KEYS,
     Capabilities,
     CapabilityQuery,
@@ -856,7 +857,7 @@ def _blocks_answer(registry: EndpointRegistry, capability_query: CapabilityQuery
     if capability_query.is_empty():
         return True
 
-    wanted = capability_query.keys()
+    wanted = [key for key in capability_query.keys() if key not in DECLARED_ONLY]
     for name in registry.names():
         caps = capabilities_for(registry.get(name), None)
         if any(getattr(caps, key) is None for key in wanted):
@@ -1222,7 +1223,7 @@ def _terms_at_risk(selects: list[str], caps_by_name: dict[str, Capabilities]) ->
     for select in selects:
         _, capability_terms, _ = _split_terms(select)
         for key in parse_capability_terms(capability_terms).keys():
-            if key not in wanted:
+            if key not in wanted and key not in DECLARED_ONLY:
                 wanted.append(key)
 
     return [

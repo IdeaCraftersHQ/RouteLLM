@@ -81,6 +81,13 @@ to enter it, exactly as on chat. The chosen endpoint is one of the
 tier's own leaves, so a tier never sends input anywhere its own walk
 could not.
 
+`embeddings:true` is also a selector term, so a tier side can pick its
+embedding endpoint by capability (`weak: {select: "embeddings:true
+tag:local"}`). That is a startup choice among every configured
+endpoint, the best ranked winning; the tier lookup above is a
+per-request check among the tier's own leaves that refuses ambiguity.
+The two do not replace each other.
+
 ## What applies
 
 - **Authentication**: the bearer key, as on every route.

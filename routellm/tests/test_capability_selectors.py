@@ -265,6 +265,27 @@ def test_catalog_failure_raises_when_a_term_needs_the_record(no_catalog):
         rank_candidates(registry, Selector(select="vision:true"))
 
 
+def test_embeddings_term_reads_the_declared_block_alone(no_catalog):
+    # No catalog: `embeddings` is answered by each endpoint's own block,
+    # and an endpoint that does not declare it is a chat model.
+    registry = _registry(
+        embedder=Endpoint(
+            name="embedder",
+            model="openai/nomic-embed-text",
+            quality=50,
+            capabilities=Capabilities(embeddings=True),
+        ),
+        chat=Endpoint(name="chat", model="gpt-4o", quality=90),
+        local=Endpoint(name="local", model="ollama_chat/qwen3:8b", quality=70),
+    )
+
+    assert _names(registry, "embeddings:true") == ["embedder"]
+    assert _names(registry, "embeddings:false") == ["chat", "local"]
+    assert resolve_pairing(registry, Selector(select="embeddings:true")) == "embedder"
+    caps = {"chat": Capabilities(), "embedder": Capabilities(embeddings=True)}
+    assert pairing._terms_at_risk(["embeddings:true"], caps) == []
+
+
 # ---------------------------------------------------------------------------
 # Grammar surface
 # ---------------------------------------------------------------------------
@@ -278,6 +299,7 @@ def test_capability_key_sets_are_what_the_plan_fixes():
         "structured_output",
         "reasoning",
         "open_weights",
+        "embeddings",
     }
     assert RANGE_KEYS == {"context", "max_output"}
 
