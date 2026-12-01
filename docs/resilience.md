@@ -112,6 +112,11 @@ any other.
   endpoint's `timeout_ms`), which keeps its meaning; a cutoff at or above
   that timeout never fires.
 - **Non-streamed requests** are not affected.
+- **Async path only**: the cutoff applies to `Controller.acompletion`,
+  which the server uses. The synchronous `Controller.completion` with
+  `stream=True` hands back the provider's stream as it is, with no
+  first-chunk read, so it has no cutoff (and no fallback once the
+  stream is returned).
 - **First call in a process**: litellm and the OpenAI SDK load most of
   their modules on first use, a few hundred milliseconds on a modest
   host (measured 0.2 to 0.6 s for a local upstream), enough to trip a

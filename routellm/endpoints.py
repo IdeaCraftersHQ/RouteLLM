@@ -305,7 +305,8 @@ class Endpoint(BaseModel):
         Time-to-first-token cutoff for a streamed call to this endpoint,
         in milliseconds: no content-bearing chunk by then and the
         attempt fails as a `first_token_timeout`. Wins over a tier's.
-        None leaves the tier's, else no cutoff.
+        None leaves the tier's, else no cutoff. Applied on the async
+        path (`Controller.acompletion`, the server) only.
     max_concurrency : int, optional
         How many calls this process sends the endpoint at once. A
         request finding every slot taken waits for one, then the walk

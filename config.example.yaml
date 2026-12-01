@@ -321,8 +321,8 @@ endpoints:
     # Time-to-first-token cutoff for a streamed call, in ms (positive
     # integer): no chunk with answer content by then and the attempt fails
     # as `first_token_timeout`, retried and counted like a timeout, then
-    # the walk moves on. Wins over a tier's. Unset: no cutoff. See
-    # docs/resilience.md.
+    # the walk moves on. Wins over a tier's. Unset: no cutoff. Async
+    # path (the server) only. See docs/resilience.md.
     # ttft_timeout_ms: 4000
 
   # Several keys for one endpoint, in place of `api_key_env`: the endpoint
