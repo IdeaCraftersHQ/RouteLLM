@@ -203,19 +203,32 @@ class Matcher:
 _BLOCK_LIMIT = 16384
 _PEM_LABEL = r"(?P<label>(?:[A-Z0-9]{1,16} ){0,1}PRIVATE KEY(?: BLOCK){0,1})"
 _PEM_END = re.compile(rf"-----END {_PEM_LABEL}-----")
+# Up to four `Name: value` header lines after the BEGIN line: `Proc-Type`
+# and `DEK-Info` of an encrypted key, `Version` or `Comment` of an OpenPGP
+# one. Their values may hold `-`, `.` or `(`, which the body does not.
+_PEM_HEADER = r"(?:[A-Za-z][A-Za-z0-9-]{0,63}:[^\r\n]{0,256}\s{0,8})?"
+_BLOCK_HEADERS = re.compile(r"\s{0,8}" + _PEM_HEADER * 4)
 # No `-` in the body: a truncated block stops at the next `-----` line.
-_BLOCK_BODY = re.compile(r"[A-Za-z0-9+/=:,\s]{0,16384}")
+_BODY_CHUNK = 8192
+_BLOCK_BODY = re.compile(rf"[A-Za-z0-9+/=:,\s]{{0,{_BODY_CHUNK}}}")
 
 
 def _block_end(text: str, header: re.Match, ends: list[tuple[int, int, str]]) -> int:
-    """End of a PEM block: past its END line, else past its base64 body."""
+    """End of a PEM block: past its END line, else past its headers and base64 body."""
     label, limit = header.group("label"), header.end() + _BLOCK_LIMIT
     for start, end, end_label in ends[bisect.bisect_left(ends, (header.end(), 0, "")) :]:
         if start > limit:
             break
         if end_label == label:
             return end
-    return _BLOCK_BODY.match(text, header.end()).end()
+    # The guard caps a quantifier at 8192, so a long body is read in chunks.
+    at = _BLOCK_HEADERS.match(text, header.end()).end()
+    while at < limit:
+        end = _BLOCK_BODY.match(text, at, limit).end()
+        if end - at < _BODY_CHUNK:
+            return end
+        at = end
+    return at
 
 
 # Token-shaped values start and end at a boundary: a scan then tries a

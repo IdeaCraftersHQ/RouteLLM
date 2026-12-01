@@ -11,6 +11,8 @@ import pytest
 
 from routellm.redact.harness_secrets import KINDS
 from routellm.secret_scan import (
+    _BLOCK_BODY,
+    _BLOCK_HEADERS,
     BUILTIN_NAMES,
     BUILTINS,
     Matcher,
@@ -93,6 +95,41 @@ def test_a_pem_block_is_one_span_from_begin_to_end_and_a_truncated_one_covers_it
     truncated = block.split("-----END")[0]
     hit = build_scanner(None).scan(truncated)[0]
     assert truncated[hit.end :].strip() == ""
+
+
+def _armored_pgp_key(seed=0):
+    rng = random.Random(seed)
+    body = "\n".join(KINDS["aws_secret_access_key"](rng) for _ in range(5))
+    label = "PGP PRIVATE KEY BLOCK"
+    head = "Version: GnuPG v2.0.22 (GNU/Linux)\nComment: exported 2024-05-01, do-not-share"
+    return f"-----BEGIN {label}-----\n{head}\n\n{body}\n-----END {label}-----"
+
+
+@pytest.mark.parametrize("make", [lambda: value("encrypted_private_key"), _armored_pgp_key])
+def test_a_pem_block_with_header_lines_is_covered_whole_and_when_truncated(make):
+    block = make()
+    text = f"a {block} b"
+    hits = build_scanner(None).scan(text)
+    assert [(h.name, text[h.start : h.end]) for h in hits] == [("private_key", block)]
+    # Cut before the END line: the span still runs over the header lines
+    # (which hold `-`, `.`, `(`) and the whole base64 body.
+    truncated = block.split("\n-----END")[0]
+    hits = build_scanner(None).scan(f"{truncated}\n")
+    assert [(h.start, h.name) for h in hits] == [(0, "private_key")]
+    assert hits[0].end >= len(truncated)
+
+
+def test_the_truncated_block_patterns_pass_the_backtracking_guard():
+    for rx in (_BLOCK_HEADERS, _BLOCK_BODY):
+        assert check_pattern(rx.pattern, rx.flags) is None, rx.pattern
+
+
+def test_a_truncated_body_longer_than_one_chunk_is_covered_to_the_block_limit():
+    head = "-----BEGIN RSA PRIVATE KEY-----\n"
+    body = "\n".join(value("aws_secret_access_key", i) for i in range(400))  # about 16 KB
+    assert len(body) > 16384
+    hit = build_scanner(None).scan(head + body + "\n")[0]
+    assert hit.end == len(head.rstrip()) + 16384  # the block limit, past the BEGIN line
 
 
 def test_the_aws_secret_needs_its_context_word():

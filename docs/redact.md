@@ -118,7 +118,7 @@ redact:
 
 | Name | Finds |
 |------|-------|
-| `private_key` | PEM block, `-----BEGIN ... PRIVATE KEY-----` to its END line (RSA, EC, DSA, OpenSSH, encrypted, PGP); a truncated block to the end of its body |
+| `private_key` | PEM block, `-----BEGIN ... PRIVATE KEY-----` to its END line (RSA, EC, DSA, OpenSSH, encrypted, PGP); a truncated block over its header lines (`Proc-Type`, `DEK-Info`, `Version`) and to the end of its body |
 | `aws_access_key_id` | `AKIA`, `ASIA`, `ABIA`, `ACCA` + 16 |
 | `aws_secret_access_key` | 40 base64 characters, entropy at least 4.0, after `aws_secret` or `secret_access_key` |
 | `github_token`, `github_fine_grained_token` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`; `github_pat_` |

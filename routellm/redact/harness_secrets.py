@@ -49,15 +49,25 @@ def _jwt(rng: random.Random) -> str:
     return f"{header}.{payload}.{_draw(rng, _URLSAFE, 43)}"
 
 
-def _pem(rng: random.Random, label: str) -> str:
+def _pem(rng: random.Random, label: str, headers: tuple[str, ...] = ()) -> str:
     body = "\n".join(_draw(rng, _B64, 64) for _ in range(6))
-    return f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+    head = "".join(f"{h}\n" for h in headers) + ("\n" if headers else "")
+    return f"-----BEGIN {label}-----\n{head}{body}\n-----END {label}-----"
+
+
+def _encrypted_pem(rng: random.Random) -> str:
+    iv = "".join(rng.choice("0123456789ABCDEF") for _ in range(32))
+    headers = ("Proc-Type: 4,ENCRYPTED", f"DEK-Info: AES-128-CBC,{iv}")
+    return _pem(rng, "RSA PRIVATE KEY", headers)
 
 
 #: Format name -> generator. The names follow the built-in matchers.
 KINDS: dict[str, Callable[[random.Random], str]] = {
     "private_key": lambda r: _pem(r, "RSA PRIVATE KEY"),
     "openssh_private_key": lambda r: _pem(r, "OPENSSH PRIVATE KEY"),
+    "encrypted_private_key": _encrypted_pem,
+    # Cut off before its END line, as a pasted block often is.
+    "truncated_encrypted_private_key": lambda r: _encrypted_pem(r).split("\n-----END")[0],
     "aws_access_key_id": lambda r: "AKIA" + _draw(r, _UPPER, 16),
     "aws_secret_access_key": lambda r: _draw(r, _B64, 40),
     "github_token": lambda r: "ghp_" + _draw(r, _ALNUM, 36),
