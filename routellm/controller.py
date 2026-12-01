@@ -15,7 +15,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from litellm import acompletion, completion, stream_chunk_builder
+from litellm import acompletion, completion
 from tqdm import tqdm
 
 from routellm import requirements as requirements_module
@@ -69,7 +69,7 @@ from routellm.routing import (
     sibling_of,
 )
 from routellm.session_affinity import SessionAffinity, SessionAffinityConfig, Steer, blocked
-from routellm.streaming import RoutedStream
+from routellm.streaming import RoutedStream, assemble_stream
 from routellm.strict import check_pair, check_strict_registry
 from routellm.traffic import NoAllowedTarget, TrafficManager
 from routellm.transform import TransformError, TransformRunner, context_for, forward_call
@@ -2367,7 +2367,7 @@ class Controller:
         chunks = list(chunks)
 
         def record():
-            res = stream_chunk_builder(chunks, messages=messages)
+            res = assemble_stream(chunks, messages)
             if res is None:
                 return
             self.quality_manager.record_trace(

@@ -1,0 +1,731 @@
+{
+  "chat_no_usage": {
+    "a": {
+      "advice": {
+        "confidence": 0.0,
+        "constraints": [],
+        "domain": "routellm",
+        "metadata": {},
+        "steering_text": "",
+        "version": "1.0"
+      },
+      "frontier": {
+        "model": "a",
+        "output": "hello from a",
+        "output_len": 12,
+        "output_sha256": "ac98bb40baef72e82443ecdfa85a8f3ff2d1c219c27a0779dbc22b61f28f1c28",
+        "provider": "",
+        "usage": {
+          "completion_tokens": 0,
+          "prompt_tokens": 0,
+          "total_tokens": 0
+        }
+      },
+      "input": {
+        "context": {},
+        "prompt": "hello there",
+        "prompt_len": 11,
+        "prompt_sha256": "12998c017066eb0d2a70b94e6ed3192985855ce390f321bbdb832022888bd251"
+      },
+      "metadata": {
+        "content_captured": true,
+        "is_canary": false,
+        "routellm_trace_version": 2,
+        "trace_version": "1.0"
+      },
+      "output": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from a",
+              "function_call": null,
+              "role": "assistant",
+              "tool_calls": null
+            }
+          }
+        ],
+        "id": "c1",
+        "model": "model-a",
+        "object": "chat.completion",
+        "system_fingerprint": null,
+        "usage": {
+          "completion_tokens": 0,
+          "completion_tokens_details": {
+            "accepted_prediction_tokens": null,
+            "audio_tokens": null,
+            "image_tokens": null,
+            "reasoning_tokens": 0,
+            "rejected_prediction_tokens": null,
+            "text_tokens": 0,
+            "video_tokens": null
+          },
+          "prompt_tokens": 0,
+          "prompt_tokens_details": null,
+          "total_tokens": 0
+        }
+      },
+      "reward": {
+        "breakdown": {},
+        "score": null
+      },
+      "routed_model": "a",
+      "routellm": {
+        "area": null,
+        "cache_read_tokens": null,
+        "cache_write_tokens": null,
+        "cached": false,
+        "cost_usd": null,
+        "endpoint": "a",
+        "is_canary": false,
+        "path": [
+          {
+            "picked": "a",
+            "router": "pin_strong",
+            "router_from": "tier",
+            "threshold": 0.0,
+            "threshold_from": "tier",
+            "tier": "default",
+            "win_rate": null
+          }
+        ],
+        "request_model": "default",
+        "router": "pin_strong",
+        "tier": "default",
+        "win_rate": null
+      }
+    }
+  },
+  "chat_tools": {
+    "a": {
+      "advice": {
+        "confidence": 0.0,
+        "constraints": [],
+        "domain": "routellm",
+        "metadata": {},
+        "steering_text": "",
+        "version": "1.0"
+      },
+      "frontier": {
+        "model": "a",
+        "output": "",
+        "output_len": 0,
+        "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "provider": "",
+        "usage": {
+          "completion_tokens": 3,
+          "prompt_tokens": 3,
+          "total_tokens": 6
+        }
+      },
+      "input": {
+        "context": {},
+        "prompt": "hello there",
+        "prompt_len": 11,
+        "prompt_sha256": "12998c017066eb0d2a70b94e6ed3192985855ce390f321bbdb832022888bd251"
+      },
+      "metadata": {
+        "content_captured": true,
+        "is_canary": false,
+        "routellm_trace_version": 2,
+        "trace_version": "1.0"
+      },
+      "output": {
+        "choices": [
+          {
+            "finish_reason": "tool_calls",
+            "index": 0,
+            "message": {
+              "content": null,
+              "function_call": null,
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"p\": \"a.txt\"}",
+                    "name": "read_file"
+                  },
+                  "id": "call_1",
+                  "type": "function"
+                }
+              ]
+            }
+          }
+        ],
+        "id": "c1",
+        "model": "model-a",
+        "object": "chat.completion",
+        "system_fingerprint": null,
+        "usage": {
+          "completion_tokens": 3,
+          "completion_tokens_details": null,
+          "prompt_tokens": 3,
+          "prompt_tokens_details": null,
+          "total_tokens": 6
+        }
+      },
+      "reward": {
+        "breakdown": {},
+        "score": null
+      },
+      "routed_model": "a",
+      "routellm": {
+        "area": null,
+        "cache_read_tokens": null,
+        "cache_write_tokens": null,
+        "cached": false,
+        "cost_usd": 2.4e-05,
+        "endpoint": "a",
+        "is_canary": false,
+        "path": [
+          {
+            "picked": "a",
+            "router": "pin_strong",
+            "router_from": "tier",
+            "threshold": 0.0,
+            "threshold_from": "tier",
+            "tier": "default",
+            "win_rate": null
+          }
+        ],
+        "request_model": "default",
+        "router": "pin_strong",
+        "tier": "default",
+        "win_rate": null
+      }
+    }
+  },
+  "chat_usage": {
+    "a": {
+      "advice": {
+        "confidence": 0.0,
+        "constraints": [],
+        "domain": "routellm",
+        "metadata": {},
+        "steering_text": "",
+        "version": "1.0"
+      },
+      "frontier": {
+        "model": "a",
+        "output": "hello from a",
+        "output_len": 12,
+        "output_sha256": "ac98bb40baef72e82443ecdfa85a8f3ff2d1c219c27a0779dbc22b61f28f1c28",
+        "provider": "",
+        "usage": {
+          "completion_tokens": 3,
+          "prompt_tokens": 3,
+          "total_tokens": 6
+        }
+      },
+      "input": {
+        "context": {},
+        "prompt": "hello there",
+        "prompt_len": 11,
+        "prompt_sha256": "12998c017066eb0d2a70b94e6ed3192985855ce390f321bbdb832022888bd251"
+      },
+      "metadata": {
+        "content_captured": true,
+        "is_canary": false,
+        "routellm_trace_version": 2,
+        "trace_version": "1.0"
+      },
+      "output": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from a",
+              "function_call": null,
+              "role": "assistant",
+              "tool_calls": null
+            }
+          }
+        ],
+        "id": "c1",
+        "model": "model-a",
+        "object": "chat.completion",
+        "system_fingerprint": null,
+        "usage": {
+          "completion_tokens": 3,
+          "completion_tokens_details": {
+            "accepted_prediction_tokens": null,
+            "audio_tokens": null,
+            "image_tokens": null,
+            "reasoning_tokens": 0,
+            "rejected_prediction_tokens": null,
+            "text_tokens": 3,
+            "video_tokens": null
+          },
+          "prompt_tokens": 3,
+          "prompt_tokens_details": null,
+          "total_tokens": 6
+        }
+      },
+      "reward": {
+        "breakdown": {},
+        "score": null
+      },
+      "routed_model": "a",
+      "routellm": {
+        "area": null,
+        "cache_read_tokens": null,
+        "cache_write_tokens": null,
+        "cached": false,
+        "cost_usd": 2.4e-05,
+        "endpoint": "a",
+        "is_canary": false,
+        "path": [
+          {
+            "picked": "a",
+            "router": "pin_strong",
+            "router_from": "tier",
+            "threshold": 0.0,
+            "threshold_from": "tier",
+            "tier": "default",
+            "win_rate": null
+          }
+        ],
+        "request_model": "default",
+        "router": "pin_strong",
+        "tier": "default",
+        "win_rate": null
+      }
+    }
+  },
+  "compare": {
+    "results": [
+      {
+        "endpoint": "b",
+        "error": null,
+        "finish_reason": "stop",
+        "metrics": {
+          "completion_tokens": 3,
+          "cost_usd": 6e-06,
+          "prompt_tokens": 3
+        },
+        "model": "openai/model-b",
+        "output": "hello from b",
+        "score": null
+      },
+      {
+        "endpoint": "c",
+        "error": null,
+        "finish_reason": "stop",
+        "metrics": {
+          "completion_tokens": 3,
+          "cost_usd": 1.2e-05,
+          "prompt_tokens": 3
+        },
+        "model": "openai/model-c",
+        "output": "hello from c",
+        "score": null
+      }
+    ],
+    "traces": {
+      "b": {
+        "advice": {
+          "confidence": 0.0,
+          "constraints": [],
+          "domain": "routellm",
+          "metadata": {},
+          "steering_text": "",
+          "version": "1.0"
+        },
+        "frontier": {
+          "model": "b",
+          "output": "hello from b",
+          "output_len": 12,
+          "output_sha256": "bb08a77137e6e3d174b76aa3b3f0d02f47e03f6941a4cae9751c94aa8db73155",
+          "provider": "",
+          "usage": {
+            "completion_tokens": 3,
+            "prompt_tokens": 3,
+            "total_tokens": 6
+          }
+        },
+        "input": {
+          "context": {},
+          "prompt": "hello there",
+          "prompt_len": 11,
+          "prompt_sha256": "12998c017066eb0d2a70b94e6ed3192985855ce390f321bbdb832022888bd251"
+        },
+        "metadata": {
+          "content_captured": true,
+          "routellm_trace_version": 2,
+          "trace_version": "1.0"
+        },
+        "output": {
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "hello from b",
+                "function_call": null,
+                "role": "assistant",
+                "tool_calls": null
+              }
+            }
+          ],
+          "id": "c1",
+          "model": "model-b",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "usage": {
+            "completion_tokens": 3,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": null,
+              "audio_tokens": null,
+              "image_tokens": null,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": null,
+              "text_tokens": 3,
+              "video_tokens": null
+            },
+            "prompt_tokens": 3,
+            "prompt_tokens_details": null,
+            "total_tokens": 6
+          }
+        },
+        "reward": {
+          "breakdown": {},
+          "score": null
+        },
+        "routed_model": "b",
+        "routellm": {
+          "area": null,
+          "cache_read_tokens": null,
+          "cache_write_tokens": null,
+          "cached": false,
+          "comparison": {
+            "error": null,
+            "experiment": null,
+            "metrics": {
+              "completion_tokens": 3,
+              "cost_usd": 6e-06,
+              "prompt_tokens": 3
+            },
+            "role": "candidate",
+            "score": null,
+            "trigger": "compare"
+          },
+          "cost_usd": null,
+          "endpoint": "b",
+          "is_canary": false,
+          "path": [],
+          "request_model": null,
+          "router": null,
+          "tier": null,
+          "win_rate": null
+        }
+      },
+      "c": {
+        "advice": {
+          "confidence": 0.0,
+          "constraints": [],
+          "domain": "routellm",
+          "metadata": {},
+          "steering_text": "",
+          "version": "1.0"
+        },
+        "frontier": {
+          "model": "c",
+          "output": "hello from c",
+          "output_len": 12,
+          "output_sha256": "f30ceb3106412860168a6cc6cfde4b5f3d4bafcaf6bd4f525c9731c2278acd5a",
+          "provider": "",
+          "usage": {
+            "completion_tokens": 3,
+            "prompt_tokens": 3,
+            "total_tokens": 6
+          }
+        },
+        "input": {
+          "context": {},
+          "prompt": "hello there",
+          "prompt_len": 11,
+          "prompt_sha256": "12998c017066eb0d2a70b94e6ed3192985855ce390f321bbdb832022888bd251"
+        },
+        "metadata": {
+          "content_captured": true,
+          "routellm_trace_version": 2,
+          "trace_version": "1.0"
+        },
+        "output": {
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "hello from c",
+                "function_call": null,
+                "role": "assistant",
+                "tool_calls": null
+              }
+            }
+          ],
+          "id": "c1",
+          "model": "model-c",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "usage": {
+            "completion_tokens": 3,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": null,
+              "audio_tokens": null,
+              "image_tokens": null,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": null,
+              "text_tokens": 3,
+              "video_tokens": null
+            },
+            "prompt_tokens": 3,
+            "prompt_tokens_details": null,
+            "total_tokens": 6
+          }
+        },
+        "reward": {
+          "breakdown": {},
+          "score": null
+        },
+        "routed_model": "c",
+        "routellm": {
+          "area": null,
+          "cache_read_tokens": null,
+          "cache_write_tokens": null,
+          "cached": false,
+          "comparison": {
+            "error": null,
+            "experiment": null,
+            "metrics": {
+              "completion_tokens": 3,
+              "cost_usd": 1.2e-05,
+              "prompt_tokens": 3
+            },
+            "role": "candidate",
+            "score": null,
+            "trigger": "compare"
+          },
+          "cost_usd": null,
+          "endpoint": "c",
+          "is_canary": false,
+          "path": [],
+          "request_model": null,
+          "router": null,
+          "tier": null,
+          "win_rate": null
+        }
+      }
+    }
+  },
+  "shadow": {
+    "a": {
+      "advice": {
+        "confidence": 0.0,
+        "constraints": [],
+        "domain": "routellm",
+        "metadata": {},
+        "steering_text": "",
+        "version": "1.0"
+      },
+      "frontier": {
+        "model": "a",
+        "output": "hello from a",
+        "output_len": 12,
+        "output_sha256": "ac98bb40baef72e82443ecdfa85a8f3ff2d1c219c27a0779dbc22b61f28f1c28",
+        "provider": "",
+        "usage": {
+          "completion_tokens": 3,
+          "prompt_tokens": 3,
+          "total_tokens": 6
+        }
+      },
+      "input": {
+        "context": {},
+        "prompt": "hello there",
+        "prompt_len": 11,
+        "prompt_sha256": "12998c017066eb0d2a70b94e6ed3192985855ce390f321bbdb832022888bd251"
+      },
+      "metadata": {
+        "content_captured": true,
+        "is_canary": false,
+        "routellm_trace_version": 2,
+        "trace_version": "1.0"
+      },
+      "output": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from a",
+              "function_call": null,
+              "role": "assistant",
+              "tool_calls": null
+            }
+          }
+        ],
+        "id": "c1",
+        "model": "model-a",
+        "object": "chat.completion",
+        "system_fingerprint": null,
+        "usage": {
+          "completion_tokens": 3,
+          "completion_tokens_details": {
+            "accepted_prediction_tokens": null,
+            "audio_tokens": null,
+            "image_tokens": null,
+            "reasoning_tokens": 0,
+            "rejected_prediction_tokens": null,
+            "text_tokens": 3,
+            "video_tokens": null
+          },
+          "prompt_tokens": 3,
+          "prompt_tokens_details": null,
+          "total_tokens": 6
+        }
+      },
+      "reward": {
+        "breakdown": {},
+        "score": null
+      },
+      "routed_model": "a",
+      "routellm": {
+        "area": null,
+        "cache_read_tokens": null,
+        "cache_write_tokens": null,
+        "cached": false,
+        "comparison": {
+          "role": "primary"
+        },
+        "cost_usd": 2.4e-05,
+        "endpoint": "a",
+        "is_canary": false,
+        "path": [
+          {
+            "picked": "a",
+            "router": "pin_strong",
+            "router_from": "tier",
+            "threshold": 0.0,
+            "threshold_from": "tier",
+            "tier": "default",
+            "win_rate": null
+          }
+        ],
+        "request_model": "default",
+        "router": "pin_strong",
+        "tier": "default",
+        "win_rate": null
+      }
+    },
+    "b": {
+      "advice": {
+        "confidence": 0.0,
+        "constraints": [],
+        "domain": "routellm",
+        "metadata": {},
+        "steering_text": "",
+        "version": "1.0"
+      },
+      "frontier": {
+        "model": "b",
+        "output": "hello from b",
+        "output_len": 12,
+        "output_sha256": "bb08a77137e6e3d174b76aa3b3f0d02f47e03f6941a4cae9751c94aa8db73155",
+        "provider": "",
+        "usage": {
+          "completion_tokens": 3,
+          "prompt_tokens": 3,
+          "total_tokens": 6
+        }
+      },
+      "input": {
+        "context": {},
+        "prompt": "hello there",
+        "prompt_len": 11,
+        "prompt_sha256": "12998c017066eb0d2a70b94e6ed3192985855ce390f321bbdb832022888bd251"
+      },
+      "metadata": {
+        "content_captured": true,
+        "routellm_trace_version": 2,
+        "trace_version": "1.0"
+      },
+      "output": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from b",
+              "function_call": null,
+              "role": "assistant",
+              "tool_calls": null
+            }
+          }
+        ],
+        "id": "c1",
+        "model": "model-b",
+        "object": "chat.completion",
+        "system_fingerprint": null,
+        "usage": {
+          "completion_tokens": 3,
+          "completion_tokens_details": {
+            "accepted_prediction_tokens": null,
+            "audio_tokens": null,
+            "image_tokens": null,
+            "reasoning_tokens": 0,
+            "rejected_prediction_tokens": null,
+            "text_tokens": 3,
+            "video_tokens": null
+          },
+          "prompt_tokens": 3,
+          "prompt_tokens_details": null,
+          "total_tokens": 6
+        }
+      },
+      "reward": {
+        "breakdown": {},
+        "score": null
+      },
+      "routed_model": "b",
+      "routellm": {
+        "area": null,
+        "cache_read_tokens": null,
+        "cache_write_tokens": null,
+        "cached": false,
+        "comparison": {
+          "error": null,
+          "experiment": null,
+          "metrics": {
+            "completion_tokens": 3,
+            "cost_usd": 6e-06,
+            "prompt_tokens": 3
+          },
+          "role": "shadow",
+          "score": null,
+          "trigger": "header"
+        },
+        "cost_usd": null,
+        "endpoint": "b",
+        "is_canary": false,
+        "path": [
+          {
+            "picked": "a",
+            "router": "pin_strong",
+            "router_from": "tier",
+            "threshold": 0.0,
+            "threshold_from": "tier",
+            "tier": "default",
+            "win_rate": null
+          }
+        ],
+        "request_model": "default",
+        "router": "pin_strong",
+        "tier": "default",
+        "win_rate": null
+      }
+    }
+  }
+}

@@ -10,6 +10,8 @@ survives it is replayed from that chunk.
 After the first chunk the leaf is committed. A failure then reaches the
 consumer as the exception it was, and the server turns it into an error
 event; the sibling is never called.
+
+`assemble_stream` rebuilds a finished stream's answer for its trace.
 """
 
 import copy
@@ -17,6 +19,8 @@ import inspect
 import logging
 from collections.abc import Callable
 from typing import Any
+
+from litellm import stream_chunk_builder
 
 logger = logging.getLogger(__name__)
 
@@ -179,3 +183,45 @@ class RoutedStream:
             return
         self._closed = True
         await _close_upstream(self._source, self._stream)
+
+
+class _Unpriced:
+    """The part of LiteLLM's call logger `stream_chunk_builder` reads.
+
+    Given one, the builder takes the provider from it instead of looking
+    the answer's model name up (a bare name such as `model-a` misses, and
+    LiteLLM prints a banner on the miss), and it prices nothing: cost
+    comes from `routellm.cost`, never from the rebuilt answer.
+    """
+
+    def __init__(self, provider: str | None) -> None:
+        self.model_call_details = {"custom_llm_provider": provider}
+
+    def response_cost_calculator(self, **_: Any) -> None:
+        return None
+
+
+def assemble_stream(chunks: list, messages: Any = None) -> Any:
+    """Rebuild a finished stream's answer from its chunks.
+
+    Parameters
+    ----------
+    chunks : list
+        Every chunk the stream yielded, in order.
+    messages : Any, optional
+        The request's messages, for a prompt count when the stream
+        reported no usage.
+
+    Returns
+    -------
+    ModelResponse or None
+        What `litellm.stream_chunk_builder` builds; None for no chunks.
+    """
+    provider = None
+    for chunk in reversed(chunks):
+        hidden = chunk.get("_hidden_params") if isinstance(chunk, dict) else None
+        hidden = getattr(chunk, "_hidden_params", hidden)
+        if isinstance(hidden, dict) and hidden.get("custom_llm_provider"):
+            provider = hidden["custom_llm_provider"]
+            break
+    return stream_chunk_builder(chunks, messages=messages, logging_obj=_Unpriced(provider))

@@ -237,13 +237,15 @@ connections (about 110 ms at 8, 230 ms at 16).
 - **Two per-request costs that are not routing are inside these
   numbers.** They are known and tracked separately; they are measured
   here as they are, not worked around:
-  - the request's context size is counted with `litellm.token_counter`
-    called with the *tier name* (`default`) as the model. LiteLLM cannot
-    resolve that name, raises internally, prints a "Provider List" banner
-    to stdout and falls back to its default tokenizer, on every request.
-    It runs before routing and before the cache lookup, so it affects
-    every scenario, cache hits included.
-  - the `random` router prints its score to stdout on every call, also
+  - at the end of every streamed response, rebuilding the answer for
+    its trace asked LiteLLM to price it under the model name the
+    upstream echoed back (`bench-a`). LiteLLM cannot map that bare name
+    to a provider, raises internally and prints a "Provider List" banner
+    to stdout. It ran after the last chunk, on a worker thread, off the
+    request path; non-stream responses never paid it.
+    This is fixed (the rebuild no longer prices or looks the name up);
+    the stream numbers above were measured before the fix.
+  - the `random` router prints its score to stdout on every call,
     before the cache lookup. This affects every scenario that routes
     with `random`: all but `constant`, `nested`, `mf` and `bert`.
 - **bert, non-stream, before the fix.** In the first run every

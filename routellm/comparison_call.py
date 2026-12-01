@@ -9,10 +9,11 @@ import logging
 import time
 from typing import Any
 
-from litellm import acompletion, stream_chunk_builder
+from litellm import acompletion
 
 from routellm.cost import price_tokens
 from routellm.leaf_params import drop_kwargs, log_dropped
+from routellm.streaming import assemble_stream
 from routellm.transform import TransformError, forward_call
 
 logger = logging.getLogger(__name__)
@@ -234,7 +235,7 @@ class CallMixin:
             if ttft is None and _has_content(chunk):
                 ttft = time.monotonic() - started
             chunks.append(chunk)
-        res = stream_chunk_builder(chunks, messages=kwargs.get("messages"))
+        res = assemble_stream(chunks, kwargs.get("messages"))
         if res is None:
             raise RuntimeError("empty stream")
         return res, ttft
