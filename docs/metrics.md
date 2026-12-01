@@ -60,7 +60,7 @@ served `/v1/models` are not counted.
 | `routellm_router_picks_total` | counter | `tier`, `side` | Side picked per decision level (`strong`, `weak`), a traffic-rule or middleware pair included |
 | `routellm_capability_forced_total` | counter | `tier` | Levels where only one side could serve the request |
 | `routellm_fallbacks_total` | counter | `tier`, `endpoint` | Requests served by an endpoint other than the first one tried |
-| `routellm_candidate_failures_total` | counter | `endpoint`, `failure_class` | Candidates the fallback walk gave up on, by failure class (see [resilience.md](resilience.md)), `first_token_timeout` among them |
+| `routellm_candidate_failures_total` | counter | `endpoint`, `failure_class` | Candidates the fallback walk gave up on, by failure class (see [resilience.md](resilience.md)), `first_token_timeout` and `saturated` among them |
 | `routellm_upstream_retries_total` | counter | `endpoint`, `reason` | Upstream calls retried in place (same endpoint, same key); `reason` is the failure class of the call retried |
 | `routellm_sticky_routing_total` | counter | `outcome` | Session affinity: `hit`, `miss`, `rebound`, `off` |
 | `routellm_cache_hits_total` | counter | `tier` | Requests answered from the response cache |
@@ -73,6 +73,8 @@ served `/v1/models` are not counted.
 | `routellm_circuit_breaker_state` | gauge | `endpoint`, `state` | 1 for the breaker's state (`closed`, `open`, `half_open`), 0 for the others |
 | `routellm_endpoint_cooling` | gauge | `endpoint` | 1 while the endpoint is rate-limit cooling |
 | `routellm_cooling_endpoints` | gauge | | Endpoints cooling now |
+| `routellm_endpoint_slots_in_use` | gauge | `endpoint` | Calls holding one of the endpoint's `max_concurrency` slots; only endpoints with a limit |
+| `routellm_endpoint_slots_waiting` | gauge | `endpoint` | Requests waiting for one of those slots |
 | `routellm_session_affinity_bindings` | gauge | | Session bindings held (with `session_affinity:` enabled) |
 
 `outcome` on the request series is `served`, `refused` or `failed`; a
@@ -82,7 +84,7 @@ stream that breaks after its first chunk is `failed` with status class
 per-level series, the tier of that level (`none` for a flat pair).
 
 Token, cost and unpriced counts come from the app's cost ledger. The
-breaker, cooling and binding gauges are read when the scrape arrives.
+breaker, cooling, slot and binding gauges are read when the scrape arrives.
 
 A retry is the resilience layer calling the same endpoint with the same
 key again after a failure (see [resilience.md](resilience.md)); a

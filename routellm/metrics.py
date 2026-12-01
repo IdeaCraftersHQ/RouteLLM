@@ -10,8 +10,8 @@ sent: `settle` notes the outcome and the routed response (decision path,
 endpoint served, cache flag), a stream's end callback corrects the
 outcome, `observe_attempt` notes each upstream call retried in place,
 and `RequestMetrics` adds the duration and records. Circuit
-breakers, cooling endpoints, session bindings and the cost ledger are
-read at scrape time.
+breakers, cooling endpoints, concurrency slots, session bindings and the
+cost ledger are read at scrape time.
 
 Every label value comes from a bounded set: configured tier, endpoint and
 router names, the request's validated data class, or a fixed enum. A
@@ -458,7 +458,7 @@ class Metrics:
 
 
 class StateCollector:
-    """Series read at scrape time: breakers, cooling, session bindings, the cost ledger.
+    """Series read at scrape time: breakers, cooling, slots, session bindings, the cost ledger.
 
     The ledger is the one the app records into, so its series are per
     app like the rest.
@@ -474,6 +474,9 @@ class StateCollector:
         resilience = getattr(self.controller, "resilience", None)
         if resilience is not None:
             yield from self._resilience(resilience)
+        limits = getattr(self.controller, "concurrency", None)
+        if limits is not None:
+            yield from self._concurrency(limits)
         affinity = getattr(self.controller, "session_affinity", None)
         if affinity is not None:
             from prometheus_client.core import GaugeMetricFamily
@@ -483,6 +486,34 @@ class StateCollector:
                 "Session bindings held in this process.",
                 value=len(affinity.store),
             )
+
+    def _concurrency(self, limits):
+        """Slots in use and requests waiting, for each endpoint with `max_concurrency`."""
+        from prometheus_client.core import GaugeMetricFamily
+
+        registry = self.labels.registry
+        limited = [
+            name
+            for name in sorted(registry.names() if registry is not None else ())
+            if registry.resolve(name).max_concurrency is not None
+        ]
+        if not limited:
+            return
+        in_use = GaugeMetricFamily(
+            "routellm_endpoint_slots_in_use",
+            "Calls holding one of the endpoint's max_concurrency slots.",
+            labels=["endpoint"],
+        )
+        waiting = GaugeMetricFamily(
+            "routellm_endpoint_slots_waiting",
+            "Requests waiting for one of the endpoint's slots.",
+            labels=["endpoint"],
+        )
+        for name in limited:
+            in_use.add_metric([name], float(limits.in_use(name)))
+            waiting.add_metric([name], float(limits.waiting(name)))
+        yield in_use
+        yield waiting
 
     def _ledger(self):
         from prometheus_client.core import CounterMetricFamily

@@ -1,8 +1,8 @@
-# Resilience: failure classes, first-token cutoff and retry jitter
+# Resilience: failure classes, first-token cutoff, concurrency limit and retry jitter
 
 This page covers how an upstream failure is classed and what each class
-does, the time-to-first-token cutoff for streams, and the jitter on
-retry backoff. The rest of the `resilience:`
+does, the time-to-first-token cutoff for streams, the per-endpoint
+concurrency limit, and the jitter on retry backoff. The rest of the `resilience:`
 section (retries, timeout, circuit breaker, rate-limit cooldown) is
 described in `config.example.yaml`.
 
@@ -23,6 +23,7 @@ exception litellm raises first, and from the HTTP status second.
 | `timeout` | the per-attempt timeout; `Timeout` (litellm's, including a 408 or 504) | as before (`retry_on_timeout`, `retry_on_codes`) | as before |
 | `first_token_timeout` | a stream past its `ttft_timeout_ms` (below) | as `timeout` (`retry_on_timeout`) | yes |
 | `cancelled` | the caller went away | never | never |
+| `saturated` | no free slot under the endpoint's `max_concurrency` within its wait (below); no call was made | never | never |
 
 After an endpoint gives up, for any class but `cancelled`, the request
 moves to the next candidate (the pool, then the sibling), as it always
@@ -106,6 +107,66 @@ any other.
   gets, with `"code": "first_token_timeout"` and a message naming the
   cutoff; the audit event's `reason` is `first_token_timeout`. The
   endpoint and the value stay in the server log.
+
+## Concurrency limit
+
+```yaml
+endpoints:
+  slow_local:
+    model: ollama_chat/qwen3:8b
+    max_concurrency: 2        # calls in flight at once; unset: unlimited
+    concurrency_wait_ms: 1000 # wait for a free slot; 0: do not wait
+    max_waiting: 2            # requests that may wait at once
+```
+
+`max_concurrency` caps the calls this process sends one endpoint at
+once, for an upstream of finite capacity such as a local model. A
+request that finds every slot taken waits for one. If none frees within
+`concurrency_wait_ms`, or `max_waiting` requests are already waiting,
+the endpoint is treated as unavailable for that request: the walk
+records it `saturated` and moves to the next candidate, held to the same
+checks as any fallback. Nothing ever waits unbounded.
+
+- **Keys**: a positive integer; unset is unlimited, today's behaviour.
+  `concurrency_wait_ms` (default 1000, 0 moves on at once) and
+  `max_waiting` (default `max_concurrency`, 0 allows no wait) are
+  integers of 0 or more, and are refused without `max_concurrency`.
+  The line defaults to one waiter per slot: with a short wait, more
+  waiters than slots could rarely be served before the wait ends, so a
+  longer line would only add latency before the spill.
+- **Holding a slot**: taken just before the upstream call, held until
+  the response is complete. A non-streamed call gives it back when the
+  answer arrives or the call fails; a stream when it ends, fails or is
+  closed (a client that disconnects closes it); a cancelled request at
+  once. A freed slot goes straight to the first waiter.
+- **Retries**: the resilience layer's retries of the same endpoint keep
+  the slot they started with; the wait is not part of the per-attempt
+  timeout.
+- **Not a failure**: saturation is this server's own bound, not the
+  upstream's. It is never retried in place, never counted by the
+  circuit breaker and never starts a cooldown.
+- **Keys and groups**: with `keys:` the limit is the endpoint's, shared
+  by its keys; a saturated endpoint is left without trying its next
+  key. Each member of a group has its own limit, and a saturated
+  member is skipped for the next one like any unavailable member.
+- **Recorded** as `saturated` everywhere a failure class is: the walk
+  entry's `outcome` and `failure_class`, the audit event's
+  `routing.walk`, the attempt span (`routellm.attempt.outcome` and
+  `failure_class`), and the `failure_class` label of
+  `routellm_candidate_failures_total`. `routellm_endpoint_slots_in_use`
+  and `routellm_endpoint_slots_waiting` show the slots of each limited
+  endpoint (see [metrics.md](metrics.md)).
+- **Every candidate saturated** (none failed; cooling ones may be among
+  them): the client gets 503 with `Retry-After: 1` and
+  `"code": "endpoints_saturated"`, as a walk of cooling endpoints gets
+  503; the audit event's `reason` is `endpoints_saturated`. A walk where
+  another candidate really failed is answered as that failure.
+- **Per process**: slots are counted in each server process. With
+  `--workers N` or several replicas, an endpoint may see up to N times
+  `max_concurrency` calls; divide the upstream's capacity among them.
+- **Async path only**: the limit applies to `Controller.acompletion`,
+  and so to the server. The synchronous `Controller.completion` ignores
+  it.
 
 ## Retry jitter
 

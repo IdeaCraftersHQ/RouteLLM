@@ -305,6 +305,19 @@ class Endpoint(BaseModel):
         in milliseconds: no content-bearing chunk by then and the
         attempt fails as a `first_token_timeout`. Wins over a tier's.
         None leaves the tier's, else no cutoff.
+    max_concurrency : int, optional
+        How many calls this process sends the endpoint at once. A
+        request finding every slot taken waits for one, then the walk
+        records the endpoint `saturated` and moves on. None: unlimited.
+        See `routellm.concurrency`.
+    concurrency_wait_ms : int, optional
+        How long a request waits for a free slot, in milliseconds; 0
+        moves on at once. None: `concurrency.DEFAULT_WAIT_MS`. Requires
+        `max_concurrency`.
+    max_waiting : int, optional
+        How many requests may wait for a slot at once; one more is
+        saturated without waiting. None: `max_concurrency`. Requires
+        `max_concurrency`.
     drop_params : bool or list[str], optional
         What to do with a request param this endpoint's provider does
         not support. Unset drops the advisory flags the provider lacks
@@ -381,6 +394,9 @@ class Endpoint(BaseModel):
     free: Literal[True] | None = None
     timeout_ms: int | None = Field(default=None, gt=0)
     ttft_timeout_ms: StrictInt | None = Field(default=None, gt=0)
+    max_concurrency: StrictInt | None = Field(default=None, gt=0)
+    concurrency_wait_ms: StrictInt | None = Field(default=None, ge=0)
+    max_waiting: StrictInt | None = Field(default=None, ge=0)
     drop_params: StrictBool | list[Annotated[str, StringConstraints(min_length=1)]] | None = None
     kind: str | None = None
     extensions: list[str] | None = None
@@ -476,6 +492,15 @@ class Endpoint(BaseModel):
                     f"endpoint {self.name!r}: kv_slots needs `cache_slot` forwarded; "
                     "set `kind: colibri` or list it under `extensions:`"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_concurrency(self) -> "Endpoint":
+        """Refuse a wait or line bound on an endpoint with no limit to wait for."""
+        if self.max_concurrency is None:
+            for key in ("concurrency_wait_ms", "max_waiting"):
+                if getattr(self, key) is not None:
+                    raise ValueError(f"endpoint {self.name!r}: {key} requires max_concurrency")
         return self
 
     @property

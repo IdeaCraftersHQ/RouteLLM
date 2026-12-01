@@ -40,6 +40,7 @@ from routellm.auth import (
 from routellm.capabilities import Capabilities, side_capabilities, union
 from routellm.chat_request import ChatCompletionRequest
 from routellm.comparison import COMPARE_HEADER
+from routellm.concurrency import EndpointsSaturated
 from routellm.config import layer_summary, load_config
 from routellm.controller import HOP_HEADER, Controller, RoutingError
 from routellm.cost import Ledger, charge_response, stream_charger
@@ -943,6 +944,27 @@ def _cooling_response(exc: EndpointsCooling, request_id: str) -> JSONResponse:
     )
 
 
+def _saturated_response(exc: EndpointsSaturated, request_id: str) -> JSONResponse:
+    """Answer a request whose every candidate was at its concurrency limit.
+
+    503 with `Retry-After`, as a walk of cooling endpoints gets, and
+    `"code": "endpoints_saturated"`. The endpoint names stay in the
+    server log under the request id.
+    """
+    logging.getLogger(__name__).warning(f"Request failed (request id {request_id}): {exc}")
+    return JSONResponse(
+        {
+            "object": "error",
+            "message": f"All upstreams are at capacity; retry shortly (request id {request_id})",
+            "type": "server_error",
+            "code": "endpoints_saturated",
+            "request_id": request_id,
+        },
+        status_code=503,
+        headers={"Retry-After": str(exc.retry_after)},
+    )
+
+
 def _first_token_response(exc: FirstTokenTimeout, request_id: str) -> JSONResponse:
     """Answer a stream whose last candidate sent no first token in time.
 
@@ -1238,6 +1260,10 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
         return settle(trail, _video_failure(e, request_id), outcome, e.status_code, "video")
     except EndpointsCooling as e:
         return settle(trail, _cooling_response(e, request_id), "failed", 503, "endpoints_cooling")
+    except EndpointsSaturated as e:
+        return settle(
+            trail, _saturated_response(e, request_id), "failed", 503, "endpoints_saturated"
+        )
     except FirstTokenTimeout as e:
         return settle(
             trail, _first_token_response(e, request_id), "failed", 502, "first_token_timeout"

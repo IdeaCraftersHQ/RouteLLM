@@ -356,6 +356,16 @@ endpoints:
     # provider rejects, `false` to drop nothing, or a list of names to
     # drop those too. Dropped names are logged at DEBUG, never values.
     # drop_params: [logit_bias]
+    # Calls in flight at once from this process (positive integer; unset:
+    # unlimited). A request finding every slot taken waits up to
+    # `concurrency_wait_ms` (default 1000; 0: no wait) in a line of at
+    # most `max_waiting` (default: max_concurrency), then the walk records
+    # this endpoint `saturated` and moves on. Not a failure: no retry, no
+    # breaker, no cooldown. Every candidate saturated: 503, Retry-After 1.
+    # Per process. See docs/resilience.md.
+    # max_concurrency: 2
+    # concurrency_wait_ms: 1000
+    # max_waiting: 2
 
   # A second local OpenAI-compatible server over its own tunnel. The
   # `openai/` prefix routes any OpenAI-compatible server through litellm.

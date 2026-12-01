@@ -139,7 +139,7 @@ Attempt span:
 | `routellm.attempt.number` | 1 for the first call to this endpoint in the request, 2 for its first retry, ... |
 | `routellm.attempt.reason` | `initial`, `retry` (same endpoint again) or `fallback` (another endpoint after a failure) |
 | `routellm.attempt.after_error` | for a retry or fallback, the error type that caused it |
-| `routellm.attempt.outcome` | `served`, `failed`, `timeout`, `cancelled` (the per-attempt timeout, or the caller went away, before an answer), or `abandoned` (the caller left mid-stream) |
+| `routellm.attempt.outcome` | `served`, `failed`, `timeout`, `cancelled` (the per-attempt timeout, or the caller went away, before an answer), `abandoned` (the caller left mid-stream), or `saturated` (no free slot under the endpoint's `max_concurrency`; no upstream call was made) |
 | `routellm.attempt.failure_class` | on a failed attempt, its failure class (`timeout` for the per-attempt timeout, `cancelled` when the caller went away); see [resilience.md](resilience.md) |
 | `http.response.status_code`, `error.type` | for a failed attempt: the upstream's status when it gave one, and the error type |
 

@@ -12,6 +12,7 @@ from typing import Any
 
 import litellm.exceptions as llm
 
+from routellm.concurrency import EndpointSaturated
 from routellm.payment.types import PaymentRefused
 
 __all__ = [
@@ -36,6 +37,7 @@ class FailureClass(StrEnum):
     FIRST_TOKEN_TIMEOUT = "first_token_timeout"
     CANCELLED = "cancelled"
     PAYMENT_REFUSED = "payment_refused"
+    SATURATED = "saturated"
 
 
 #: Classes a retry on the same endpoint cannot fix: given up at once and
@@ -48,6 +50,7 @@ NOT_RETRIED = frozenset(
         FailureClass.QUOTA,
         FailureClass.MODEL_ACCESS,
         FailureClass.PAYMENT_REFUSED,
+        FailureClass.SATURATED,
     }
 )
 
@@ -81,6 +84,7 @@ class FirstTokenTimeout(TimeoutError):
 
 # Checked in order: a subclass before its base.
 _TYPES: tuple[tuple[type[BaseException], FailureClass], ...] = (
+    (EndpointSaturated, FailureClass.SATURATED),
     (FirstTokenTimeout, FailureClass.FIRST_TOKEN_TIMEOUT),
     (llm.ContextWindowExceededError, FailureClass.CALLER_FAULT),
     (llm.ContentPolicyViolationError, FailureClass.CALLER_FAULT),

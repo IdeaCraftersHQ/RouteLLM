@@ -24,6 +24,7 @@ import asyncio
 import copy
 import inspect
 import logging
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -161,6 +162,7 @@ class RoutedStream:
         self._closed = False
         self._on_end = on_end
         self._also: list[Callable[[list, Exception | None], Any]] = []
+        self._on_close: list[Callable[[], Any]] = []
         self._ended = False
         self._hidden_params: dict[str, Any] = {}
         # The upstream's response headers, as litellm records them on its
@@ -257,6 +259,16 @@ class RoutedStream:
         """Call `hook(chunks, error)` as well when the stream ends, after `on_end`."""
         self._also.append(hook)
 
+    def also_on_close(self, hook: Callable[[], Any]) -> None:
+        """Call `hook()` once the stream is closed, however it ends.
+
+        Unlike `also_on_end` this runs for a consumer that stops early
+        too (`aclose()`, which a client going away triggers), and for a
+        stream collected without being closed.
+        """
+        self._on_close.append(hook)
+        weakref.finalize(self, hook)
+
     def _finish(self, error: Exception | None) -> None:
         if self._ended:
             return
@@ -274,7 +286,14 @@ class RoutedStream:
         if self._closed:
             return
         self._closed = True
-        await _close_upstream(self._source, self._stream)
+        try:
+            await _close_upstream(self._source, self._stream)
+        finally:
+            for hook in self._on_close:
+                try:
+                    hook()
+                except Exception as e:
+                    logger.error(f"Stream close hook failed: {e!s}")
 
 
 class _Unpriced:

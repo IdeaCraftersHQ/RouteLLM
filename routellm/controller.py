@@ -46,12 +46,13 @@ from routellm.class_tiers import (
     video_denial,
 )
 from routellm.comparison import ComparisonConfig, ComparisonManager
+from routellm.concurrency import ConcurrencyLimits, EndpointSaturated, EndpointsSaturated, Lease
 from routellm.config import ConfigError
 from routellm.cost import last_usage, served_cost
 from routellm.decision import DecisionRefused, set_decision
 from routellm.egress_gate import EgressGates
 from routellm.endpoints import EndpointRegistry, Selector
-from routellm.failures import failure_fields, payment_refusal
+from routellm.failures import FailureClass, failure_fields, payment_refusal
 from routellm.hints import TYPESAFE_INSTALL_HINT
 from routellm.kv_slots import Extensions
 from routellm.leaf_params import drop_kwargs, log_dropped
@@ -375,6 +376,8 @@ class Controller:
         self.payment_limits = payment_limits
         self.payment_budget = payment_budget
         self.resilience = Resilience(resilience_config)
+        #: Per-endpoint `max_concurrency` slots, per process.
+        self.concurrency = ConcurrencyLimits()
         #: `() -> float` in [0, 1) for the weighted key and group draws,
         #: replaceable so tests are exact.
         self.pick_random = random.random
@@ -1531,6 +1534,43 @@ class Controller:
         if self.resilience.config.rate_limit_cooldown:
             call_kwargs.setdefault("num_retries", 0)
 
+    async def _take_slot(
+        self, name, key, tries, model, streaming, messages, reqs, labels
+    ) -> Lease | None:
+        """Take a slot on `name` under its `max_concurrency`; None when it is saturated.
+
+        Saturation is this process's own bound, not an upstream failure:
+        it is decided before the resilience layer, so it is never
+        retried, never counted by the breaker and never cools. A
+        saturated candidate still gets an attempt span, marked
+        `saturated`, though no call was made.
+        """
+        try:
+            return await self.concurrency.acquire(name, self.endpoints.resolve(name))
+        except EndpointSaturated as e:
+            refused = e
+
+        async def _refuse():
+            raise refused
+
+        try:
+            await tries.observe(
+                _refuse,
+                endpoint=name,
+                key=key,
+                span=telemetry.attempt(
+                    host=self,
+                    model=model,
+                    streaming=streaming,
+                    messages=messages,
+                    reqs=reqs,
+                    labels=labels,
+                ),
+            )()
+        except EndpointSaturated:
+            pass
+        return None
+
     def _cooling_skip(self, name: str, walk: list[dict[str, Any]]) -> bool:
         """Note `name` in `walk` and return True when it is rate-limit cooling."""
         until = self.resilience.cooling(name)
@@ -1545,13 +1585,16 @@ class Controller:
         names: list[str],
         last_err: Exception | None,
         denied: list[str] | None = None,
+        walk: list[dict[str, Any]] | None = None,
     ) -> None:
         """Raise what ends a walk that reached no answer.
 
         Every candidate cooling is `EndpointsCooling`, naming them. A
-        candidate dropped for the request's class means the walk could
-        not go on where it would have: `PolicyDenied`, never a move to
-        another class. Any other mix raises the last real error.
+        walk whose candidates were saturated (or cooling) and none
+        failed is `EndpointsSaturated`. A candidate dropped for the
+        request's class means the walk could not go on where it would
+        have: `PolicyDenied`, never a move to another class. Any other
+        mix raises the last real error.
         """
         cooling = {
             n: u
@@ -1560,6 +1603,9 @@ class Controller:
         }
         if cooling and len(cooling) == len(set(names)):
             raise EndpointsCooling(cooling, self.resilience.clock())
+        saturated = [w["endpoint"] for w in walk or () if w.get("outcome") == "saturated"]
+        if saturated and last_err is None:
+            raise EndpointsSaturated(saturated)
         if denied:
             raise PolicyDenied(f"{denied[0]}: no endpoint this request may reach could answer")
         if last_err:
@@ -2745,6 +2791,28 @@ class Controller:
                 if streaming
                 else None
             )
+            lease = await self._take_slot(
+                model_name,
+                key,
+                tries,
+                model,
+                streaming,
+                call_src["messages"],
+                reqs,
+                labels(model_name, key),
+            )
+            if lease is None:
+                walk.append(
+                    {
+                        "endpoint": model_name,
+                        **labels(model_name, key),
+                        "outcome": "saturated",
+                        "failure_class": FailureClass.SATURATED.value,
+                    }
+                )
+                observe_failed_candidate(model_name, FailureClass.SATURATED.value)
+                continue
+            bound = False
             try:
                 started = time.monotonic()
 
@@ -2805,6 +2873,13 @@ class Controller:
                     timeout_ms=self.endpoints.resolve(model_name).timeout_ms,
                     defer_success=streaming,
                 )
+                # The slot is held until the response is complete: a
+                # stream's end, failure or close gives it back.
+                if streaming:
+                    lease.bind(res)
+                    bound = True
+                else:
+                    lease.release()
                 latency_ms = int((time.monotonic() - started) * 1000)
                 canary_served = is_canary and model_name == model_to_use
 
@@ -2885,6 +2960,11 @@ class Controller:
                 observe_failed_candidate(model_name, walk[-1]["failure_class"])
                 last_err = e
                 continue
+            finally:
+                # A failed or cancelled call gives its slot back at once;
+                # a stream handed out holds it until it ends.
+                if not bound:
+                    lease.release()
 
         audit_note(walk=walk)
-        self._raise_exhausted(models_to_try, last_err, denied)
+        self._raise_exhausted(models_to_try, last_err, denied, walk)
