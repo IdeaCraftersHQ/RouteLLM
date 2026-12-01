@@ -81,8 +81,8 @@ def test_a_rule_carries_every_field_the_python_api_has():
         {
             "name": "n",
             "pattern": "x+",
-            "min_tokens": 1,
-            "max_tokens": 9,
+            "min_output_cap": 1,
+            "max_output_cap": 9,
             "strong": "cld",
             "weak": "loc",
         }
@@ -91,14 +91,46 @@ def test_a_rule_carries_every_field_the_python_api_has():
     assert rule.model_dump() == {
         "name": "n",
         "pattern": "x+",
-        "min_tokens": 1,
-        "max_tokens": 9,
+        "min_output_cap": 1,
+        "max_output_cap": 9,
         "strong_model": "cld",
         "weak_model": "loc",
     }
     label, pair = manager.match("xx", {"max_tokens": 5})
     assert (label, pair.strong, pair.weak) == ("n", "cld", "loc")
     assert manager.match("xx", {"max_tokens": 10}) is None
+
+
+@pytest.mark.parametrize(
+    ("params", "matches"),
+    [
+        ({}, False),  # no cap: fails the lower bound
+        ({"max_tokens": 5}, True),
+        ({"max_completion_tokens": 5}, True),
+        ({"max_completion_tokens": 50}, False),
+        ({"max_completion_tokens": 0}, False),
+        # The newer name wins when both are set, as upstreams read them.
+        ({"max_completion_tokens": 5, "max_tokens": 50}, True),
+        ({"max_completion_tokens": 50, "max_tokens": 5}, False),
+    ],
+)
+def test_output_cap_bounds_read_max_completion_tokens_before_max_tokens(params, matches):
+    manager = traffic({"min_output_cap": 1, "max_output_cap": 9, "strong": "cld", "weak": "loc"})
+    assert (manager.match("any prompt", params) is not None) is matches
+
+
+def test_output_cap_bounds_ignore_the_prompt_length():
+    manager = traffic({"max_output_cap": 9, "strong": "cld", "weak": "loc"})
+    assert manager.match("word " * 5000, {"max_tokens": 9}) is not None
+
+
+@pytest.mark.parametrize(
+    ("old", "new"), [("min_tokens", "min_output_cap"), ("max_tokens", "max_output_cap")]
+)
+def test_the_prompt_sounding_token_keys_are_refused_naming_the_output_cap_keys(old, new):
+    msg = refused(traffic, {"name": "r", old: 5, "strong": "loc", "weak": "loc2"})
+    assert msg.startswith(f"`traffic.rules[0]` ('r'): {old}: not a rule key; use {new}")
+    assert "max_completion_tokens" in msg
 
 
 def test_an_unnamed_rule_is_labelled_by_its_index():
@@ -142,11 +174,17 @@ def test_the_canary_is_kept_without_traces():
         ({"name": "r", "strong": "loc", "weak": "private"}, "weak: 'private' is a tier"),
         ({"name": "r", "strong": "pool", "weak": "loc2"}, "strong: 'pool' is a group"),
         ({"name": "r", "pattern": "(", "strong": "loc", "weak": "loc2"}, "pattern: invalid regex"),
-        ({"name": "r", "min_tokens": -1, "strong": "loc", "weak": "loc2"}, "min_tokens"),
-        ({"name": "r", "max_tokens": -5, "strong": "loc", "weak": "loc2"}, "max_tokens"),
+        ({"name": "r", "min_output_cap": -1, "strong": "loc", "weak": "loc2"}, "min_output_cap"),
+        ({"name": "r", "max_output_cap": -5, "strong": "loc", "weak": "loc2"}, "max_output_cap"),
         (
-            {"name": "r", "min_tokens": 9, "max_tokens": 1, "strong": "loc", "weak": "loc2"},
-            "min_tokens: 9 exceeds max_tokens 1",
+            {
+                "name": "r",
+                "min_output_cap": 9,
+                "max_output_cap": 1,
+                "strong": "loc",
+                "weak": "loc2",
+            },
+            "min_output_cap: 9 exceeds max_output_cap 1",
         ),
     ],
 )

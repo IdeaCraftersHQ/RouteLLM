@@ -121,7 +121,7 @@ def test_a_traffic_rule_from_the_config_file_routes_and_is_recorded(tmp_path):
         "traffic": {
             "rules": [
                 {"name": "special", "pattern": "special", "strong": "c", "weak": "d"},
-                {"min_tokens": 1000, "strong": "d", "weak": "c"},
+                {"min_output_cap": 1000, "strong": "d", "weak": "c"},
             ]
         }
     }
@@ -132,15 +132,20 @@ def test_a_traffic_rule_from_the_config_file_routes_and_is_recorded(tmp_path):
 post("hello")
 post("a SPECIAL one")
 post("hello", max_tokens=2000)
+post("hello", max_completion_tokens=2000)
+post("hello", max_completion_tokens=10, max_tokens=2000)
 """,
     )
 
-    assert [s["status"] for s in out["steps"]] == [200, 200, 200]
+    assert [s["status"] for s in out["steps"]] == [200] * 5
     # No rule: the tier tree (pin_weak -> b). The named rule: its weak
-    # side. The unnamed rule (request max_tokens >= 1000): its weak side.
-    assert _delta(out["steps"]) == [["b"], ["d"], ["c"]]
+    # side. The unnamed rule (output cap >= 1000, `max_completion_tokens`
+    # before `max_tokens`): its weak side.
+    assert _delta(out["steps"]) == [["b"], ["d"], ["c"], ["c"], ["b"]]
 
-    tree, named, unnamed = out["audit"]
+    tree, named, unnamed, unnamed_completion, small_cap = out["audit"]
+    assert unnamed_completion["routing"]["traffic_rule"] == 1
+    assert "traffic_rule" not in small_cap["routing"]
     assert "pair_from" not in tree["routing"] and "traffic_rule" not in tree["routing"]
     assert named["endpoint"] == "d"
     assert named["routing"]["pair_from"] == "traffic_rule"

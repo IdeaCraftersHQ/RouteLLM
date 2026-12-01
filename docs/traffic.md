@@ -19,7 +19,7 @@ traffic:
       pattern: "refactor|unit test"  # regex, case-insensitive
       strong: cloud_strong
       weak: local_glm
-    - max_tokens: 256                # unnamed: recorded by its index, 1
+    - max_output_cap: 256            # unnamed: recorded by its index, 1
       strong: local_glm
       weak: ollama_qwen
 ```
@@ -31,12 +31,14 @@ every condition it sets holds; a rule with none matches every request.
 |-----|---------|
 | `name` | Label on the decision path, audit event and trace. Optional; the rule's index when unset. |
 | `pattern` | Regex searched, case-insensitively, in the prompt text (the last message's text parts). |
-| `min_tokens` | The request must set `max_tokens` to at least this. A request without `max_tokens` fails it. |
-| `max_tokens` | The request's `max_tokens` must not exceed this. A request without `max_tokens` passes it. |
+| `min_output_cap` | The request's output cap must be at least this. A request that sets no cap fails it. |
+| `max_output_cap` | The request's output cap must not exceed this. A request that sets no cap passes it. |
 | `strong`, `weak` | Registry endpoints. Not tiers and not groups: the rule's pair is routed flat, one router call between the two sides, and a tier there would never be walked. |
 
-`min_tokens` and `max_tokens` bound the request's own `max_tokens`
-parameter, not the length of the prompt.
+The output cap is the caller's limit on the answer's length:
+`max_completion_tokens` when the request sets it, else `max_tokens`.
+Neither bound reads the length of the prompt. `min_tokens` and
+`max_tokens` are not rule keys and refuse to start, naming these two.
 
 A matching rule's pair is routed with the router and threshold the
 addressed tier would have used at its root level (else the request's,
@@ -80,9 +82,9 @@ and its name) or `canary.endpoint`, and the key:
 - an unknown key in `traffic:`, in a rule or in `canary:`;
 - a `strong`, `weak` or `endpoint` that is not a registry endpoint, or
   that is a tier or a group;
-- a `pattern` that does not compile; a negative `min_tokens` or
-  `max_tokens`, or `min_tokens` above `max_tokens`; two rules with one
-  name;
+- a `pattern` that does not compile; a negative `min_output_cap` or
+  `max_output_cap`, or `min_output_cap` above `max_output_cap`; two
+  rules with one name;
 - a `weight` outside 0 to 1; an enabled canary with no `endpoint`.
 
 Under a `policy:`, every endpoint a rule or the canary names must fit

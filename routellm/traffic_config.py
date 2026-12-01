@@ -5,7 +5,7 @@ traffic:
   rules:                      # first match wins; none matching: the tier tree
     - name: code              # optional; recorded as `traffic_rule` on the path
       pattern: "refactor|unit test"   # regex, case-insensitive, on the prompt text
-      max_tokens: 4096        # bounds on the request's own `max_tokens`
+      max_output_cap: 4096    # bound on the request's output cap
       strong: cloud_strong    # registry endpoints, not tiers or groups
       weak: local_fast
 
@@ -36,14 +36,17 @@ from routellm.config import ConfigError, require_shape
 from routellm.quality import CanaryConfig
 from routellm.traffic import TrafficManager, TrafficRule
 
+# Keys a reader would take for prompt-length bounds, and the ones to use.
+_OUTPUT_CAP_KEYS = {"min_tokens": "min_output_cap", "max_tokens": "max_output_cap"}
+
 
 class _Rule(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(None, min_length=1)
     pattern: str | None = Field(None, min_length=1)
-    min_tokens: int | None = Field(None, ge=0)
-    max_tokens: int | None = Field(None, ge=0)
+    min_output_cap: int | None = Field(None, ge=0)
+    max_output_cap: int | None = Field(None, ge=0)
     strong: str
     weak: str
 
@@ -98,9 +101,11 @@ def build_traffic_manager(file_config: dict | None, registry) -> TrafficManager 
     ConfigError
         The section or a rule carries an unknown key; a rule's `strong`
         or `weak` is not a registry endpoint; its `pattern` does not
-        compile; `min_tokens` exceeds `max_tokens`; two rules share a
-        name. The message names the rule (`traffic.rules[<i>]`, plus
-        its name when it has one) and the key.
+        compile; `min_output_cap` exceeds `max_output_cap`; two rules
+        share a name; it sets `min_tokens` or `max_tokens` (the message
+        names `min_output_cap` / `max_output_cap`). The message names
+        the rule (`traffic.rules[<i>]`, plus its name when it has one)
+        and the key.
     """
     raw = _section(file_config, "traffic")
     if raw is None:
@@ -117,6 +122,12 @@ def build_traffic_manager(file_config: dict | None, registry) -> TrafficManager 
         where = f"`traffic.rules[{index}]`"
         if isinstance(entry.get("name"), str):
             where += f" ({entry['name']!r})"
+        for old, new in _OUTPUT_CAP_KEYS.items():
+            if old in entry:
+                raise ConfigError(
+                    f"{where}: {old}: not a rule key; use {new}, a bound on the request's "
+                    "output cap (max_completion_tokens, else max_tokens), not on the prompt"
+                )
         try:
             rule = _Rule(**entry)
         except ValidationError as exc:
@@ -130,22 +141,17 @@ def build_traffic_manager(file_config: dict | None, registry) -> TrafficManager 
                 re.compile(rule.pattern, re.IGNORECASE)
             except re.error as exc:
                 raise ConfigError(f"{where}: pattern: invalid regex: {exc}") from None
-        if (
-            rule.min_tokens is not None
-            and rule.max_tokens is not None
-            and rule.min_tokens > rule.max_tokens
-        ):
-            raise ConfigError(
-                f"{where}: min_tokens: {rule.min_tokens} exceeds max_tokens {rule.max_tokens}"
-            )
+        low, high = rule.min_output_cap, rule.max_output_cap
+        if low is not None and high is not None and low > high:
+            raise ConfigError(f"{where}: min_output_cap: {low} exceeds max_output_cap {high}")
         _endpoint(registry, rule.strong, f"{where}: strong")
         _endpoint(registry, rule.weak, f"{where}: weak")
         rules.append(
             TrafficRule(
                 name=rule.name,
                 pattern=rule.pattern,
-                min_tokens=rule.min_tokens,
-                max_tokens=rule.max_tokens,
+                min_output_cap=rule.min_output_cap,
+                max_output_cap=rule.max_output_cap,
                 strong_model=rule.strong,
                 weak_model=rule.weak,
             )

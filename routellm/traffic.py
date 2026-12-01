@@ -137,20 +137,31 @@ class TrafficRule(BaseModel):
     pattern : str, optional
         Regex searched, case-insensitively, in the prompt text (the
         last message's text).
-    min_tokens, max_tokens : int, optional
-        Bounds on the request's own `max_tokens` parameter, not on the
-        prompt. A request that sets no `max_tokens` fails `min_tokens`
-        and passes `max_tokens`.
+    min_output_cap, max_output_cap : int, optional
+        Bounds on the request's output cap, `max_completion_tokens`
+        else `max_tokens` (see `output_cap`), not on the prompt. A
+        request that sets neither fails `min_output_cap` and passes
+        `max_output_cap`.
     strong_model, weak_model : str
         The pair routed between.
     """
 
     name: str | None = None
     pattern: str | None = None  # Regex pattern for prompt
-    min_tokens: int | None = None
-    max_tokens: int | None = None
+    min_output_cap: int | None = None
+    max_output_cap: int | None = None
     strong_model: str
     weak_model: str
+
+
+def output_cap(request_params: dict[str, Any]) -> int | None:
+    """The request's cap on the answer's length, None when it sets none.
+
+    `max_completion_tokens` when set, else `max_tokens`: OpenAI's newer
+    name for the cap wins over the older one, as upstreams read them.
+    """
+    cap = request_params.get("max_completion_tokens")
+    return cap if cap is not None else request_params.get("max_tokens")
 
 
 def rule_label(index: int, rule: TrafficRule) -> str:
@@ -187,13 +198,11 @@ class TrafficManager:
                 if not re.search(rule.pattern, str(prompt), re.IGNORECASE):
                     continue
 
-            # Check tokens
-            max_tokens = request_params.get("max_tokens")
-            if rule.min_tokens is not None and (max_tokens is None or max_tokens < rule.min_tokens):
+            # Check the output cap
+            cap = output_cap(request_params)
+            if rule.min_output_cap is not None and (cap is None or cap < rule.min_output_cap):
                 continue
-            if rule.max_tokens is not None and (
-                max_tokens is not None and max_tokens > rule.max_tokens
-            ):
+            if rule.max_output_cap is not None and cap is not None and cap > rule.max_output_cap:
                 continue
 
             label = rule.name if rule.name is not None else index

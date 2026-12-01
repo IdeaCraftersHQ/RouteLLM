@@ -105,7 +105,7 @@ def test_traffic_manager_rules():
 
     rules = [
         TrafficRule(pattern="urgent", strong_model="high-tier", weak_model="mid-tier"),
-        TrafficRule(max_tokens=10, strong_model="small", weak_model="tiny"),
+        TrafficRule(max_output_cap=10, strong_model="small", weak_model="tiny"),
     ]
     tm = TrafficManager(rules=rules)
 
