@@ -76,7 +76,20 @@ class MyDialect(Adapter):
   `usage`) plus `routellm`; any other
   operation is answered by `handle` (listing models, counting tokens, a
   version probe), after authentication. Two adapters claiming the same
-  method and path stop startup.
+  method and path stop startup. A dialect whose embeddings routes would
+  push its module past about 500 lines puts them in a module of their
+  own beside it, with its own adapter name (`cohere_embed`,
+  `gemini_embed`).
+- Provider parameters on an embeddings route: a field of the dialect's
+  own API that changes the vector and has no `/v1/embeddings` field
+  (Cohere `input_type`, Gemini `taskType`) rides on the request as
+  `EmbeddingRequest(...).carrying(NativeParams(label, providers,
+  required=..., optional=..., fields=...))`, keyed by litellm's argument
+  name. The pipeline sends them to an upstream whose litellm provider is
+  in `providers`; for any other upstream a `required` parameter refuses
+  the request (400 naming the client's field, audited as
+  `routing_error`, nothing sent) and an `optional` one is dropped. Never
+  drop a vector-changing field in `decode_embedding`.
 - `Call` (`call`): `body` (parsed JSON), `headers`, `query_params`,
   `path_params`, `principal`, `controller`, `request` (the decoded chat
   request, after `decode`), `route`, and `state`, a dict that is yours to
@@ -213,7 +226,11 @@ inputs)`, `authorize`, `parse` returning `Embedded(vectors, input_tokens)`,
 `embed_one`, `embed_many_in_order`, `embed_usage`, `embed_decision_path_header`,
 `embed_chat_model_refused`, `embed_upstream_error`, `embed_unauthorized`,
 `embed_refuses_unsupported_field`. They run against the harness endpoint `e`
-(`EMBEDDER`), the only one that declares `embeddings: true`.
+(`EMBEDDER`), the only one that declares `embeddings: true`. It is an
+OpenAI-compatible model, so a provider parameter is refused there; test
+its forwarding with an endpoint of that provider on a fake answering in
+the provider's shape (`FakeUpstream.native`), as
+`test_embeddings_dialects_server.py` does.
 
 Add dialect-specific tests beside the suite, using the `harness` fixture:
 `harness.base` (server URL), `harness.upstream` (the fake: set `.mode` to

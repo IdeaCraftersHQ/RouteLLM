@@ -22,7 +22,7 @@ from routellm.adapters.base import (
 from routellm.adapters.registry import adapters, discover, mount_adapters, register
 from routellm.adapters.stream import stream_events
 from routellm.chat_request import ChatCompletionRequest
-from routellm.embedding_call import EmbeddingRequest
+from routellm.embedding_call import EmbeddingRequest, NativeParams
 
 __all__ = [
     "CHAT",
@@ -32,6 +32,7 @@ __all__ = [
     "Call",
     "ChatCompletionRequest",
     "EmbeddingRequest",
+    "NativeParams",
     "Reply",
     "Route",
     "adapters",

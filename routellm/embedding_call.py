@@ -29,11 +29,13 @@ import base64
 import json
 import logging
 import struct
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Literal
 
-from litellm import UnsupportedParamsError, aembedding
-from pydantic import BaseModel, Field, field_validator
+from litellm import UnsupportedParamsError, aembedding, get_llm_provider
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from routellm import telemetry
 from routellm.attempts import Attempts
@@ -51,6 +53,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "EmbeddingRequest",
+    "NativeParams",
     "embed",
     "embedding_body",
     "embedding_prompt",
@@ -86,6 +89,30 @@ class _NoRetries(int):
 NO_RETRIES = _NoRetries(0)
 
 
+@dataclass(frozen=True)
+class NativeParams:
+    """A provider's own embedding parameters, which `/v1/embeddings` has no field for.
+
+    A dialect route sets them with `EmbeddingRequest.carrying`; a client of
+    `/v1/embeddings` cannot. They are litellm keyword arguments and reach
+    an upstream whose litellm provider is one of `providers` only. For
+    any other upstream, a `required` one (it changes the vector) refuses
+    the request with a 400 naming the client's field (`fields` maps the
+    litellm name to it), before anything is sent; an `optional` one (it
+    only matters for an input over the model's limit, which every
+    upstream handles its own way) is dropped.
+    """
+
+    label: str
+    providers: frozenset[str]
+    required: Mapping[str, Any] = field(default_factory=dict)
+    optional: Mapping[str, Any] = field(default_factory=dict)
+    fields: Mapping[str, str] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return bool(self.required or self.optional)
+
+
 class EmbeddingRequest(BaseModel):
     """The OpenAI embeddings request. Other fields are ignored, never forwarded."""
 
@@ -94,6 +121,17 @@ class EmbeddingRequest(BaseModel):
     encoding_format: Literal["float", "base64"] | None = None
     dimensions: int | None = Field(default=None, gt=0)
     user: str | None = None
+    # Set by a dialect route only, never from a request body.
+    _native: NativeParams | None = PrivateAttr(default=None)
+
+    def carrying(self, native: NativeParams | None) -> "EmbeddingRequest":
+        """This request, with a dialect's provider parameters (see `NativeParams`)."""
+        self._native = native or None
+        return self
+
+    @property
+    def native(self) -> NativeParams | None:
+        return self._native
 
     @field_validator("input")
     @classmethod
@@ -233,9 +271,16 @@ async def embed(
     tries = Attempts()
     for ep, key in attempts(host, [name], walk, labels):
         model, api_base, api_key, extra = host._endpoint_call_params(ep, reqs, None, None, key)
+        try:
+            native = native_kwargs(request.native, ep, model)
+        except RoutingError:
+            audit_note(walk=walk)
+            raise
 
-        async def _call(extra_headers=None, model=model, base=api_base, cred=api_key, extra=extra):
-            call = {**extra, **params}
+        async def _call(
+            extra_headers=None, model=model, base=api_base, cred=api_key, extra=extra, native=native
+        ):
+            call = {**extra, **params, **native}
             call.pop("extra_headers", None)
             host._no_inner_retries(call)
             # Only the resilience layer retries, as on chat: an SDK retry
@@ -299,6 +344,43 @@ async def embed(
     audit_note(walk=walk)
     host._raise_exhausted([name], last_err, [])
     raise RuntimeError(f"no call was made to embedding endpoint {name!r}")
+
+
+def provider_of(model: str) -> str | None:
+    """The litellm provider of `model` (`cohere`, `gemini`, `openai`, ...), or None."""
+    try:
+        return get_llm_provider(model)[1]
+    except Exception:
+        return None
+
+
+def native_kwargs(native: NativeParams | None, endpoint: str, model: str) -> dict[str, Any]:
+    """The litellm arguments `native` adds for `model`, or a refusal.
+
+    Raises
+    ------
+    RoutingError
+        `native` has a `required` parameter and `model` is not of its
+        provider: the parameter would be dropped and the vector would
+        not be the one asked for.
+    """
+    if not native:
+        return {}
+    if provider_of(model) in native.providers:
+        return {**native.optional, **native.required}
+    if not native.required:
+        return {}
+    names = sorted(native.fields.get(k, k) for k in native.required)
+    if len(names) == 1:
+        what, pronoun = f"{names[0]} is a {native.label} embedding parameter that changes", "it"
+    else:
+        what = f"{', '.join(names)} are {native.label} embedding parameters that change"
+        pronoun = "them"
+    raise RoutingError(
+        f"{what} the vector, and endpoint {endpoint!r} (model {model!r}) is not a "
+        f"{native.label} model, so it cannot honour {pronoun}; nothing was sent upstream. "
+        f"Drop {pronoun}, or name a {native.label} embedding endpoint."
+    )
 
 
 def _unsupported(params: dict[str, Any], endpoint: str, model: str) -> str:
