@@ -111,7 +111,15 @@ def test_baseline_side_of_a_flat_default_pair_is_its_strong_side():
     assert cost.baseline_side(path, _registry(), ModelPair(strong="a", weak="b")) == "a"
 
 
-def test_baseline_side_of_a_bypassed_pair_is_null():
+def test_baseline_side_of_a_bypassed_pair_is_the_strong_side_it_recorded():
+    pair = {"strong": "b", "weak": "a"}
+    for source in ("traffic_rule", "middleware"):
+        path = [{"tier": None, "picked": "a", "pair_from": source, "pair": pair, "side": "weak"}]
+        # The pair the request was routed against, not the controller's default one.
+        assert cost.baseline_side(path, _registry(), ModelPair(strong="a", weak="b")) == "b"
+
+
+def test_baseline_side_of_a_bypassed_pair_without_its_pair_is_null():
     path = [{"tier": None, "picked": "b", "pair_from": "traffic_rule"}]
     assert cost.baseline_side(path, _registry(), ModelPair(strong="a", weak="b")) is None
 

@@ -609,6 +609,8 @@ def test_traffic_rule_bypasses_the_tree(registry, tmp_path, hi_router, mock_comp
     assert path[0]["tier"] is None
     assert path[0]["pair_from"] == "traffic_rule"
     assert path[0]["picked"] == "cloud_strong"
+    assert path[0]["pair"] == {"strong": "cloud_strong", "weak": "local_fast"}
+    assert path[0]["side"] == "strong"
     assert hi_router.calls == ["this is special"]
 
 
@@ -618,6 +620,7 @@ def test_middleware_bypasses_the_tree(registry, tmp_path, hi_router, mock_comple
             return ModelPair(strong="cloud_strong", weak="local_fast")
 
     controller = _controller(registry, tmp_path, middleware=[_Middleware()])
+    hi_router.win_rate = 0.05  # under the root threshold: the weak side
 
     res = controller.completion(model="default", messages=[{"role": "user", "content": "hard"}])
 
@@ -625,6 +628,19 @@ def test_middleware_bypasses_the_tree(registry, tmp_path, hi_router, mock_comple
     assert len(path) == 1
     assert path[0]["tier"] is None
     assert path[0]["pair_from"] == "middleware"
+    assert path[0]["picked"] == "local_fast"
+    assert path[0]["pair"] == {"strong": "cloud_strong", "weak": "local_fast"}
+    assert path[0]["side"] == "weak"
+
+
+def test_a_tier_level_entry_names_no_pair_or_side(registry, tmp_path, hi_router, mock_completion):
+    controller = _controller(registry, tmp_path)
+
+    res = controller.completion(model="default", messages=[{"role": "user", "content": "hard"}])
+
+    path = res._hidden_params["routellm_path"]
+    assert [e["tier"] for e in path] == ["default", "premium"]
+    assert all("pair" not in e and "side" not in e and "pair_from" not in e for e in path)
 
 
 def test_bypassed_pair_uses_the_root_level_threshold(

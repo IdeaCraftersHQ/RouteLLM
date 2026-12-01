@@ -57,7 +57,7 @@ served `/v1/models` are not counted.
 | `routellm_requests_total` | counter | `tier`, `endpoint`, `outcome`, `status_class` | Requests answered |
 | `routellm_request_duration_seconds` | histogram | same | Request received to response sent; a stream to its end |
 | `routellm_router_win_rate` | histogram | `tier`, `router` | Strong-side win rate a router reported, per decision level |
-| `routellm_router_picks_total` | counter | `tier`, `side` | Side picked per decision level (`strong`, `weak`) |
+| `routellm_router_picks_total` | counter | `tier`, `side` | Side picked per decision level (`strong`, `weak`), a traffic-rule or middleware pair included |
 | `routellm_capability_forced_total` | counter | `tier` | Levels where only one side could serve the request |
 | `routellm_fallbacks_total` | counter | `tier`, `endpoint` | Requests served by an endpoint other than the first one tried |
 | `routellm_candidate_failures_total` | counter | `endpoint`, `failure_class` | Candidates the fallback walk gave up on, by failure class (see [resilience.md](resilience.md)), `first_token_timeout` among them |

@@ -249,16 +249,19 @@ class Labels:
     def side(self, level: Mapping[str, Any]) -> str | None:
         """`strong` or `weak` for the side a decision level picked, None when unknown.
 
-        A level whose pair came from a traffic rule or middleware does
-        not record that pair, so its side is unknown.
+        A level whose pair came from a traffic rule or middleware records
+        its side; a tier level's side is read from that tier's config.
         """
         picked, tier = level.get("picked"), level.get("tier")
+        if "pair_from" in level:
+            side = level.get("side")
+            return side if side in ("strong", "weak") else None
         if tier is not None:
             if self.registry is None or not self.registry.has_tier(tier):
                 return None
             found = self.registry.get_tier(tier)
             strong, weak = str(found.strong), str(found.weak)
-        elif "pair_from" not in level and self.pair is not None:
+        elif self.pair is not None:
             strong, weak = str(self.pair.strong), str(self.pair.weak)
         else:
             return None

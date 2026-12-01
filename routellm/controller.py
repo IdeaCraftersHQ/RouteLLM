@@ -1230,9 +1230,10 @@ class Controller:
         traffic rule or a middleware that returns a pair then bypasses
         the tree entirely: that pair is routed flat with the root
         level's resolved router and threshold, and the path carries a
-        single entry naming where the pair came from (`pair_from`) and,
-        for a traffic rule, which one (`traffic_rule`: its name, or its
-        index when it has none).
+        single entry naming where the pair came from (`pair_from`), for
+        a traffic rule which one (`traffic_rule`: its name, or its
+        index when it has none), the pair (`pair`: strong and weak
+        endpoint names) and the side picked (`side`).
 
         Parameters
         ----------
@@ -1376,9 +1377,14 @@ class Controller:
         if forced is None and gate:
             entry.update(gate[0])
         if overridden is not None:
+            # The pair is not in the config the path names, so it is recorded.
             entry["pair_from"] = pair_from
             if rule is not None:
                 entry["traffic_rule"] = rule
+            entry["pair"] = {"strong": str(pair.strong), "weak": str(pair.weak)}
+            side = {str(pair.strong): "strong", str(pair.weak): "weak"}.get(str(picked))
+            if side is not None:
+                entry["side"] = side
         if decision is not None:
             entry["decision"] = decision.as_dict()
         if route_record is not None:

@@ -159,16 +159,22 @@ def price_tokens(
 def baseline_side(path: Any, endpoints: Any, default_pair: Any) -> str | None:
     """Return the endpoint the entry-level decision would call on its strong side.
 
-    None without a decision, when the strong side is a tier, or when the
-    pair came from a traffic rule or a middleware (its sides are not on
-    the path).
+    None without a decision or when the strong side is a tier. A pair
+    from a traffic rule or a middleware is the one its entry recorded
+    (`pair`), not the controller's default.
     """
     if not path or not isinstance(path[0], Mapping) or "picked" not in path[0]:
         return None
     entry = path[0]
     tier = entry.get("tier")
     if tier is None:
-        if "pair_from" in entry or default_pair is None:
+        if "pair_from" in entry:
+            pair = entry.get("pair")
+            strong = pair.get("strong") if isinstance(pair, Mapping) else None
+            if not isinstance(strong, str):
+                return None
+            return None if endpoints is not None and endpoints.has_tier(strong) else strong
+        if default_pair is None:
             return None
         return str(default_pair.strong)
     if endpoints is None or not endpoints.has_tier(tier):

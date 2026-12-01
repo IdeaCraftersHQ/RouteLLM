@@ -217,6 +217,21 @@ def test_plain_request_has_a_server_span_a_router_span_and_one_attempt(monkeypat
     assert (aa["gen_ai.usage.input_tokens"], aa["gen_ai.usage.output_tokens"]) == (3, 3)
 
 
+def test_a_rule_pair_router_span_names_the_side(monkeypatch, tmp_path):
+    body = """
+from routellm.traffic import TrafficManager, TrafficRule
+server.CONTROLLER.traffic_manager = TrafficManager(
+    rules=[TrafficRule(pattern="please", strong_model="b", weak_model="a")]
+)
+""" + _post(KEY_A)
+    out = _traced(monkeypatch, tmp_path, body)
+    assert out["status"] == 200
+    (router,) = _routers(out["spans"])
+    ra = router["attrs"]
+    assert "routellm.tier" not in ra
+    assert ra["routellm.router.picked"] == "b" and ra["routellm.router.side"] == "strong"
+
+
 def test_fallback_shows_the_failed_attempt_and_the_one_that_served(monkeypatch, tmp_path):
     out = _traced(monkeypatch, tmp_path, 'A.mode = "500"\n' + _post(KEY_A))
     assert out["status"] == 200

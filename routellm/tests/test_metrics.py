@@ -188,6 +188,23 @@ def test_names_outside_the_config_are_labelled_other():
     assert value(text, "routellm_fallbacks_total", tier="other", endpoint="other") == 1
 
 
+def test_a_bypassed_pair_is_counted_by_the_side_it_recorded():
+    from routellm.metrics import Observation
+
+    metrics = _metrics()
+    pair = {"strong": "a", "weak": "b"}
+    for source, side in (("traffic_rule", "strong"), ("middleware", "weak"), ("middleware", "x")):
+        level = {"tier": None, "picked": "b", "pair_from": source, "pair": pair, "side": side}
+        metrics.record(Observation(settled=True, outcome="served", status=200, path=[level]), 1)
+    # A bypassed level that did not record its side is still not guessed at.
+    unrecorded = {"tier": None, "picked": "b", "pair_from": "middleware"}
+    metrics.record(Observation(settled=True, outcome="served", status=200, path=[unrecorded]), 1)
+    text = _scrape(metrics)
+    assert value(text, "routellm_router_picks_total", tier="none", side="strong") == 1
+    assert value(text, "routellm_router_picks_total", tier="none", side="weak") == 1
+    assert value(text, "routellm_router_picks_total") == 2
+
+
 def test_retry_labels_are_bounded():
     from routellm.metrics import Observation
 
@@ -387,6 +404,65 @@ emit({"s": r.status_code, "hits": len(A.hits), "seen": len(seen),
     assert out["s"] == 200 and out["hits"] == 2
     assert out["seen"] == 0 and out["metrics"] is True and out["scrape"] == 404
     assert out["imported"] is False
+
+
+_BYPASS = """
+from routellm.traffic import TrafficManager, TrafficRule
+from routellm.types import ModelPair
+class _Middleware:
+    def get_model_pair(self, prompt):
+        return ModelPair(strong="a", weak="b") if "middle" in prompt else None
+server.CONTROLLER.traffic_manager = TrafficManager(
+    rules=[TrafficRule(pattern="ruled", strong_model="a", weak_model="b")]
+)
+server.CONTROLLER.middleware.append(_Middleware())
+def ask(text):
+    body = {**BODY, "messages": [{"role": "user", "content": text}]}
+    r = client.post("/v1/chat/completions", json=body)
+    return {"status": r.status_code, **r.json()["routellm"]}
+"""
+
+
+@pytest.mark.slow
+def test_a_rule_or_middleware_pair_is_counted_by_side_and_has_a_baseline(tmp_path):
+    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    out = _run(
+        tmp_path,
+        _SCRAPE
+        + _BYPASS
+        + """
+answers = [ask("a ruled prompt"), ask("a middle prompt"), ask("a tiered prompt")]
+emit({"answers": answers, "events": events(), "scrape": scrape(None)})
+""",
+        policy=False,
+        auth=False,
+        config_extra=ENABLED,
+        ep_extra={"a": {"price": {"input": 4.0, "output": 4.0}}},
+    )
+    ruled, middle, tiered = out["answers"]
+    pair = {"strong": "a", "weak": "b"}
+    for answer, source in ((ruled, "traffic_rule"), (middle, "middleware")):
+        assert answer["status"] == 200
+        (level,) = answer["path"]
+        assert level["pair_from"] == source and level["tier"] is None
+        assert level["pair"] == pair and level["picked"] == "a" and level["side"] == "strong"
+        assert answer["baseline_cost_usd"] == pytest.approx(24 / 1e6)
+    # A tier level is unchanged: its tier names the pair.
+    (level,) = tiered["path"]
+    assert level["tier"] == "default" and not {"pair", "side", "pair_from"} & set(level)
+    assert tiered["baseline_cost_usd"] == pytest.approx(24 / 1e6)
+
+    text = out["scrape"]["text"]
+    assert value(text, "routellm_router_picks_total", tier="none", side="strong") == 2
+    assert value(text, "routellm_router_picks_total", tier="default", side="strong") == 1
+    assert value(text, "routellm_router_picks_total", side="weak") == 0
+
+    chats = [e for e in out["events"] if e["route"] == "chat"]
+    routing = [e["routing"] for e in chats]
+    assert [r.get("pair_from") for r in routing] == ["traffic_rule", "middleware", None]
+    assert [r.get("pair") for r in routing] == [pair, pair, None]
+    assert [r.get("side") for r in routing] == ["strong", "strong", None]
+    assert [e["baseline_cost_usd"] for e in chats] == [pytest.approx(24 / 1e6)] * 3
 
 
 @pytest.mark.slow
