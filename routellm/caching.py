@@ -36,8 +36,8 @@ class Cache:
     Stores prompt-response pairs with optional embeddings for semantic
     similarity lookup. Implements both sync and async interfaces. The
     store is bounded by `max_entries` and `max_bytes` (least recently
-    used first), sheds expired rows in batches, and finds semantic
-    matches through a per-process `VectorIndex`.
+    used first), sheds expired rows in batches on writes and in `sweep`,
+    and finds semantic matches through a per-process `VectorIndex`.
     """
 
     def __init__(self, config: CacheConfig = None):
@@ -133,6 +133,34 @@ class Cache:
             total += removed
             if removed < cache_store.INVALIDATE_BATCH:
                 return total
+
+    def sweep(self) -> int:
+        """Delete expired entries; return how many.
+
+        Removes at most `cache_store.SWEEP_LIMIT` rows, in transactions of
+        `cache_store.EXPIRE_BATCH`, oldest first, so a writer is never held
+        for long and a backlog drains over several calls. When nothing
+        has expired it only reads (no write lock), so several processes
+        sweeping one file cost little. Writes already shed expired rows;
+        this is for a store that is mostly read, where they would stay
+        on disk. The server calls it on a timer (`cache_sweep`); without
+        the server, call it yourself. Semantic indexes, this process's
+        and others', drop the rows at their next lookup.
+        """
+        if not self.config.enabled:
+            return 0
+        conn = self._connect()
+        cutoff = self._now() - self.config.ttl_seconds
+        if not cache_store.any_expired(conn, cutoff):
+            return 0
+        total = 0
+        while total < cache_store.SWEEP_LIMIT:
+            batch = min(cache_store.EXPIRE_BATCH, cache_store.SWEEP_LIMIT - total)
+            removed = cache_store.sweep_batch(conn, cutoff, batch)
+            total += removed
+            if removed < batch:
+                break
+        return total
 
     def _get_key(
         self, prompt: str, model: str, params: dict[str, Any], namespace: str | None = None

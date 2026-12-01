@@ -50,13 +50,30 @@ filesystem.
 
 ## Expiry
 
-An entry older than `ttl_seconds` is never served. Expired rows are
-removed lazily when a lookup meets one, and on every write, which also
-deletes up to `EXPIRE_BATCH` (100) expired rows, oldest first. A
-backlog therefore drains over the following writes; there is no single
-unbounded delete and no background timer. A store that is only read
-keeps its expired rows on disk (never serving them) until the next
-write.
+An entry older than `ttl_seconds` is never served, and is not kept
+either: the store holds prompt and response text, which should not
+outlive its lifetime. Expired rows are removed in three ways:
+
+- when a lookup meets one;
+- on every write, which also deletes up to `EXPIRE_BATCH` (100) expired
+  rows, oldest first;
+- by a sweep, so a store that is only read sheds them too.
+
+The server runs one sweeper per process, started and stopped with the
+app. Every 60 seconds it calls `Cache.sweep()` in a worker thread, so
+no request waits on it. A sweep deletes at most `SWEEP_LIMIT` (1000)
+rows, in transactions of `EXPIRE_BATCH`; a larger backlog drains over
+the following sweeps and writes. There is never a single unbounded
+delete. When nothing has expired a sweep only reads, without the write
+lock, so several workers sweeping one file cost next to nothing; when
+they overlap, their deletes serialize on the lock and none removes a
+live row. The cache, and its sweeper, carry over a config reload. An
+expired row therefore stays on disk at most about a minute past its
+lifetime, plus the time to drain a backlog.
+
+Interval and batch sizes are fixed; there is no config key for them.
+Using `Cache` from Python without the server, call `cache.sweep()`
+yourself, as often as you like; it returns the number of rows removed.
 
 ## Invalidating a namespace
 
@@ -129,7 +146,7 @@ What holds across workers:
   within its caps after every committed write whichever worker made it.
 - The eviction order. The recency clock lives in the database.
 - Correct answers from the semantic index. Each worker's index catches
-  up at its next lookup with every insert, eviction, expiry and
+  up at its next lookup with every insert, eviction, expiry, sweep and
   invalidation made by any worker, from a short deletion log in the
   database. A worker that missed more deletions than the log keeps
   (4096) drops its index and reloads scopes as they are searched.

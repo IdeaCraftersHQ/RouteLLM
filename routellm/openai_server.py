@@ -32,7 +32,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from routellm import telemetry
+from routellm import cache_sweep, telemetry
 from routellm.adapters import mount_adapters
 from routellm.audit import Auditor, build_audit
 from routellm.audit_http import Trail, settle
@@ -1082,12 +1082,16 @@ async def _serve(app):
     reloader = Reloader(lambda: reload_config(app))
     app.state.reloader = reloader
     undo = install(reloader)
+    # One per process; the cache, and so its sweeper, outlives a reload.
+    app.state.cache_sweeper = cache_sweep.start(built.controller.cache)
     try:
         yield
     finally:
         if undo is not None:
             undo()
         reloader.cancel()
+        await cache_sweep.stop(app.state.cache_sweeper)
+        app.state.cache_sweeper = None
         CONTROLLER = None
         AUTH = None
         telemetry.shutdown()
@@ -2176,6 +2180,7 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     app.state.runtime = None
     app.state.retired = []
     app.state.state_store = None
+    app.state.cache_sweeper = None
     app.add_middleware(RuntimeSnapshot, state=app.state)
     app.add_middleware(RequestMetrics, state=app.state)
     for exc, handler in EXCEPTION_HANDLERS.items():

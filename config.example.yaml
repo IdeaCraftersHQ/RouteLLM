@@ -68,7 +68,8 @@ mf:
 # Values are checked strictly: `ttl_seconds` and the caps are whole
 # numbers of at least 1, `semantic_threshold` a number from 0 to 1, the
 # switches true or false; a quoted number or a unit suffix is refused.
-# Expired rows go on read and in batches on write. Empty one principal
+# Expired rows go on read, in batches on write, and in a sweep every
+# minute, so a store that is only read sheds them too. Empty one principal
 # and class: `python -m routellm.cache_admin invalidate --principal NAME
 # --class NAME`. See docs/cache.md.
 cache:

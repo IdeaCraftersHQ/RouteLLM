@@ -12,7 +12,8 @@ reads to drop what another process evicted, expired or invalidated.
 Eviction is least recently used first, by `last_used` (rows from before
 the clock existed count as never used). Every statement on a request's
 write path reads through an index and touches a bounded number of rows:
-caps, expiry and invalidation all delete in batches.
+caps, expiry and invalidation all delete in batches. A sweep removes
+expired rows from a store nobody writes to, in the same batches.
 """
 
 import logging
@@ -24,8 +25,10 @@ logger = logging.getLogger(__name__)
 
 #: `PRAGMA user_version` of a database in the current shape.
 SCHEMA_VERSION = 1
-#: Expired rows removed per write; a backlog drains over later writes.
+#: Expired rows removed per write, and per transaction of a sweep.
 EXPIRE_BATCH = 100
+#: Expired rows one sweep removes at most; a larger backlog takes several.
+SWEEP_LIMIT = 1000
 #: Rows a single write may evict to get back under a cap.
 EVICT_BATCH = 256
 #: Rows per transaction when a namespace is invalidated.
@@ -117,6 +120,7 @@ TOUCH_SQL = (
     "WHERE key = ?"
 )
 LOOKUP_SQL = "SELECT response, created_at FROM completion_cache WHERE key = ?"
+ANY_EXPIRED_SQL = "SELECT 1 FROM completion_cache WHERE created_at < ? LIMIT 1"
 
 #: Statements a request may run against the table; each must use an index.
 WRITE_PATH_SQL = (
@@ -128,6 +132,7 @@ WRITE_PATH_SQL = (
     INVALIDATE_SQL,
     TOUCH_SQL,
     LOOKUP_SQL,
+    ANY_EXPIRED_SQL,
 )
 
 
@@ -215,6 +220,19 @@ def stats(conn: sqlite3.Connection) -> dict[str, int]:
 def expire_batch(conn: sqlite3.Connection, cutoff: float, limit: int) -> int:
     """Delete up to `limit` rows created before `cutoff`, oldest first."""
     return conn.execute(EXPIRE_SQL, (cutoff, limit)).rowcount
+
+
+def any_expired(conn: sqlite3.Connection, cutoff: float) -> bool:
+    """Whether any row was created before `cutoff`; a read, no write lock."""
+    return conn.execute(ANY_EXPIRED_SQL, (cutoff,)).fetchone() is not None
+
+
+def sweep_batch(conn: sqlite3.Connection, cutoff: float, limit: int) -> int:
+    """Delete up to `limit` rows created before `cutoff`, in its own transaction."""
+    with write(conn):
+        removed = expire_batch(conn, cutoff, limit)
+        prune_log(conn)
+    return removed
 
 
 def evict(
