@@ -23,6 +23,9 @@ detection runs after rules but before the cost-threshold router
 - [ ] Marketing-intent prompt → marketing-pair selected
 - [ ] Technical-intent prompt → technical-pair selected
 - [ ] Unknown / ambiguous intent → default-pair fallback
+- [ ] Detection unavailable (provider error, timeout, malformed answer)
+      → no pair or tier from the middleware, `intent_unavailable` on the
+      decision path and in the audit event, one WARNING; never `general`
 - [ ] Mappings load from persisted file at controller init
 - [ ] Saving updated mappings persists across restart
 - [ ] Web UI accessible (Phase 2 — UI polish; CLI parity for v1)
@@ -37,6 +40,7 @@ detection runs after rules but before the cost-threshold router
 - `routellm/tests/test_intent_model_selector.py::TestIntentModelSelector::test_get_model_pair_technical`
 - `routellm/tests/test_intent_model_selector.py::TestIntentModelSelector::test_get_model_pair_default`
 - `routellm/tests/test_intent_model_selector.py::TestIntentModelSelector::test_save_load_mappings`
+- `routellm/tests/test_intent_unavailable.py::test_an_unavailable_intent_routes_by_the_addressed_tier_and_says_so`
 
 ## Related
 

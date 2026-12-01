@@ -3,6 +3,11 @@ Domain-specific intent detector for RouteLLM.
 
 This module provides a specialized intent detector that can be fine-tuned
 for specific domains or use cases.
+
+An embedding call that fails at runtime (provider, network, timeout, or
+an answer that is not one vector of the width in use) raises
+`IntentUnavailable`; nothing stands in for the missing vector, so no
+similarity is computed from it and nothing is cached.
 """
 
 import json
@@ -12,9 +17,37 @@ import os
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
 
+from routellm.middleware.intent_calls import PROVIDER_ERRORS, unavailable
 from routellm.middleware.intent_model_selector import IntentModelMapping
+from routellm.types import IntentUnavailable
 
 logger = logging.getLogger(__name__)
+
+
+def _unavailable(reason: str) -> IntentUnavailable:
+    """Log the failed embedding and return the exception to raise."""
+    return unavailable(logger, "embedding", reason)
+
+
+def _first_embedding(response):
+    """The first vector of a litellm embedding answer, or None if it has none."""
+    try:
+        return response["data"][0]["embedding"]
+    except (LookupError, TypeError):
+        # Only the provider's answer is read here: a missing key, an
+        # empty list or a None is a malformed answer.
+        return None
+
+
+def _vector(raw) -> np.ndarray | None:
+    """Return `raw` as a finite, non-empty 1-D float vector, or None."""
+    try:
+        vector = np.asarray(raw, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if vector.ndim != 1 or vector.size == 0 or not np.all(np.isfinite(vector)):
+        return None
+    return vector
 
 
 class DomainIntentDetector:
@@ -61,20 +94,25 @@ class DomainIntentDetector:
     def add_examples(self, intent: str, examples: list[str]) -> None:
         """Add examples for a specific intent.
 
+        All of the intent's examples are embedded before anything is
+        kept, so a failed embedding leaves the detector as it was.
+
         Parameters
         ----------
         intent : str
             The intent to add examples for.
         examples : list[str]
             List of example prompts for the intent.
+
+        Raises
+        ------
+        IntentUnavailable
+            If an example could not be embedded.
         """
-        if intent not in self.intent_examples:
-            self.intent_examples[intent] = []
-
-        self.intent_examples[intent].extend(examples)
-
-        # Update embeddings for this intent
-        self._update_intent_embeddings(intent)
+        merged = [*self.intent_examples.get(intent, []), *examples]
+        embeddings = [self._get_embedding(example) for example in merged]
+        self.intent_examples[intent] = merged
+        self.intent_embeddings[intent] = embeddings
 
         # Save cache if path is specified
         if self.cache_path:
@@ -92,6 +130,12 @@ class DomainIntentDetector:
         -------
         np.ndarray
             Embedding as numpy array.
+
+        Raises
+        ------
+        IntentUnavailable
+            If the provider call failed or its answer is not a vector.
+            Nothing is cached then.
         """
         # Check cache first
         if text in self.embedding_cache:
@@ -101,24 +145,46 @@ class DomainIntentDetector:
             if self.embedding_model is None:
                 from routellm.routers.embeddings import embed
 
-                embedding_vector = np.array(embed(text))
+                raw = embed(text)
             else:
                 # Import here to avoid circular imports
                 from litellm import embedding
 
-                response = embedding(model=self.embedding_model, input=text)
-                embedding_vector = np.array(response["data"][0]["embedding"])
+                raw = _first_embedding(embedding(model=self.embedding_model, input=text))
+        except PROVIDER_ERRORS as e:
+            raise _unavailable(type(e).__name__) from None
 
-            # Cache embedding
-            self.embedding_cache[text] = embedding_vector
+        embedding_vector = _vector(raw)
+        if embedding_vector is None:
+            raise _unavailable("malformed answer")
 
-            return embedding_vector
-        except Exception as e:
-            # Class name only: an upstream error message can echo the
-            # input text or part of a key.
-            logger.warning("embedding failed, using a zero vector: %s", type(e).__name__)
-            # Return zero vector as fallback
-            return np.zeros(1536)  # Default embedding width
+        self._adopt_width(embedding_vector.shape[0])
+        self.embedding_cache[text] = embedding_vector
+        return embedding_vector
+
+    def _adopt_width(self, width: int) -> None:
+        """Hold the cache to the width the embedding model answers with.
+
+        A cache loaded from disk whose vectors have another width was
+        written by another model: it is dropped, with one warning, and
+        the intent examples are re-embedded on the next detection.
+        """
+        cached = self._cache_width()
+        if cached is not None and cached != width:
+            logger.warning(
+                "embedding cache %s holds vectors of width %d, the embedding model "
+                "answers with %d; ignoring the cache and rebuilding it",
+                self.cache_path or "(in memory)",
+                cached,
+                width,
+            )
+            self.embedding_cache = {}
+
+    def _cache_width(self) -> int | None:
+        """Width of the cached vectors, or None when the cache is empty."""
+        for vector in self.embedding_cache.values():
+            return vector.shape[0]
+        return None
 
     def _update_intent_embeddings(self, intent: str) -> None:
         """Update embeddings for a specific intent.
@@ -170,9 +236,12 @@ class DomainIntentDetector:
             with open(self.cache_path) as f:
                 serializable_cache = json.load(f)
 
+            if not isinstance(serializable_cache, dict):
+                raise TypeError(f"expected a mapping, got {type(serializable_cache).__name__}")
             # Convert lists back to numpy arrays
-            self.embedding_cache = {
-                text: np.array(embedding) for text, embedding in serializable_cache.items()
+            cache = {
+                text: np.array(embedding, dtype=float)
+                for text, embedding in serializable_cache.items()
             }
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
             # An unreadable or malformed cache is a cold start, not an
@@ -183,6 +252,52 @@ class DomainIntentDetector:
                 type(e).__name__,
                 e,
             )
+            return
+
+        # One model wrote every vector, so they share one width; a cache
+        # that mixes widths cannot be trusted and is ignored.
+        widths = {vector.shape[0] if vector.ndim == 1 else None for vector in cache.values()}
+        if len(widths) > 1 or None in widths:
+            logger.warning(
+                "embedding cache %s mixes vector widths or shapes, starting cold",
+                self.cache_path,
+            )
+            return
+        self.embedding_cache = cache
+
+    def _scores(self, prompt: str) -> dict[str, float]:
+        """Average cosine similarity of the prompt to each intent's examples.
+
+        Example vectors of another width than the prompt's were read
+        from a cache another model wrote; they are re-embedded once.
+
+        Raises
+        ------
+        IntentUnavailable
+            If the prompt could not be embedded, or the widths still
+            disagree after re-embedding.
+        """
+        prompt_embedding = self._get_embedding(prompt)
+        width = prompt_embedding.shape[0]
+
+        if any(v.shape[0] != width for vs in self.intent_embeddings.values() for v in vs):
+            for intent in list(self.intent_embeddings):
+                self._update_intent_embeddings(intent)
+            if any(v.shape[0] != width for vs in self.intent_embeddings.values() for v in vs):
+                raise _unavailable("embedding width changed")
+
+        intent_scores = {}
+        for intent, embeddings in self.intent_embeddings.items():
+            if not embeddings:
+                continue
+            similarities = [
+                cosine_similarity(
+                    prompt_embedding.reshape(1, -1), example_embedding.reshape(1, -1)
+                )[0][0]
+                for example_embedding in embeddings
+            ]
+            intent_scores[intent] = sum(similarities) / len(similarities)
+        return intent_scores
 
     def detect_intent(self, prompt: str) -> str:
         """Detect the intent of a prompt using embeddings similarity.
@@ -200,30 +315,17 @@ class DomainIntentDetector:
         -------
         str
             The detected intent. Returns "general" if no intents have examples.
+
+        Raises
+        ------
+        IntentUnavailable
+            If the prompt could not be embedded.
         """
         # If no intents have examples, return "general"
         if not self.intent_embeddings:
             return "general"
 
-        # Get embedding for prompt
-        prompt_embedding = self._get_embedding(prompt)
-
-        # Calculate similarity with each intent
-        intent_scores = {}
-        for intent, embeddings in self.intent_embeddings.items():
-            if not embeddings:
-                continue
-
-            # Calculate similarity with each example
-            similarities = [
-                cosine_similarity(
-                    prompt_embedding.reshape(1, -1), example_embedding.reshape(1, -1)
-                )[0][0]
-                for example_embedding in embeddings
-            ]
-
-            # Use average similarity as score
-            intent_scores[intent] = sum(similarities) / len(similarities)
+        intent_scores = self._scores(prompt)
 
         # Return intent with highest score, or "general" if no scores
         if not intent_scores:
@@ -248,30 +350,17 @@ class DomainIntentDetector:
         dict[str, float]
             Dictionary mapping intent names to normalized confidence scores
             in [0.0, 1.0].
+
+        Raises
+        ------
+        IntentUnavailable
+            If the prompt could not be embedded.
         """
         # If no intents have examples, return empty dict
         if not self.intent_embeddings:
             return {}
 
-        # Get embedding for prompt
-        prompt_embedding = self._get_embedding(prompt)
-
-        # Calculate similarity with each intent
-        intent_scores = {}
-        for intent, embeddings in self.intent_embeddings.items():
-            if not embeddings:
-                continue
-
-            # Calculate similarity with each example
-            similarities = [
-                cosine_similarity(
-                    prompt_embedding.reshape(1, -1), example_embedding.reshape(1, -1)
-                )[0][0]
-                for example_embedding in embeddings
-            ]
-
-            # Use average similarity as score
-            intent_scores[intent] = sum(similarities) / len(similarities)
+        intent_scores = self._scores(prompt)
 
         # Normalize scores to sum to 1
         total_score = sum(intent_scores.values())

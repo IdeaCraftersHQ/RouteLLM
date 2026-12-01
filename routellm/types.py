@@ -27,6 +27,29 @@ class ModelPair:
     weak: str
 
 
+class IntentUnavailable(Exception):
+    """Intent detection could not run for this prompt.
+
+    Raised by a detector or middleware when the call it depends on
+    failed at runtime: a provider or network error, a timeout, or an
+    answer it could not read. It is not a classification, not even
+    `general`: the controller leaves the request in the tier it
+    addressed, routes it as if no middleware had spoken, and records
+    `intent_unavailable` on the decision path. Never carries prompt
+    text or error text from upstream.
+
+    Attributes
+    ----------
+    reason : str
+        Short cause: the upstream exception class name, or a fixed
+        phrase such as "malformed answer".
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(f"intent unavailable: {reason}")
+        self.reason = reason
+
+
 class Middleware(Protocol):
     """Protocol for middleware that can modify controller behavior.
 
@@ -47,6 +70,12 @@ class Middleware(Protocol):
         -------
         ModelPair or None
             Model pair to use for this prompt, or None to use default.
+
+        Raises
+        ------
+        IntentUnavailable
+            If the middleware could not decide for this prompt; the
+            controller then treats it as having returned None.
         """
         ...
 
@@ -67,5 +96,11 @@ class Middleware(Protocol):
         -------
         str or None
             Tier to enter, or None to leave the request where it was.
+
+        Raises
+        ------
+        IntentUnavailable
+            If the middleware could not decide for this prompt; the
+            request stays where it was and the path says so.
         """
         ...

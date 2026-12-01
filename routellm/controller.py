@@ -90,7 +90,7 @@ from routellm.targets import slot
 from routellm.traffic import NoAllowedTarget, TrafficManager
 from routellm.transform import TransformError, TransformRunner, context_for, forward_call
 from routellm.transform_stream import RestoringIterator
-from routellm.types import Middleware, ModelPair
+from routellm.types import IntentUnavailable, Middleware, ModelPair
 
 logger = logging.getLogger(__name__)
 
@@ -857,15 +857,25 @@ class Controller:
 
     def _get_model_pair_for_prompt(
         self, prompt: str, data_class: str | None = None, route_policy: str | None = None
-    ) -> ModelPair | None:
-        """Get the model pair a middleware asks for, or None."""
+    ) -> tuple[ModelPair | None, str | None]:
+        """Get the model pair a middleware asks for, or None.
+
+        Also returns why a middleware could not decide
+        (`IntentUnavailable.reason`), or None; such a middleware counts
+        as having asked for nothing.
+        """
+        unavailable = None
         for m in self.middleware:
             if self._detector_gated(m, data_class, route_policy):
                 continue
-            pair = m.get_model_pair(prompt)
+            try:
+                pair = m.get_model_pair(prompt)
+            except IntentUnavailable as exc:
+                unavailable = unavailable or exc.reason
+                continue
             if pair:
-                return pair
-        return None
+                return pair, unavailable
+        return None, unavailable
 
     def _get_tier_for_prompt(
         self, prompt: str, data_class: str | None = None, route_policy: str | None = None
@@ -886,18 +896,24 @@ class Controller:
 
         Returns
         -------
-        str or None
+        tuple[str or None, str or None]
             The first tier name a middleware names, or None when none
-            does.
+            does; and why a middleware could not decide
+            (`IntentUnavailable.reason`), or None.
         """
+        unavailable = None
         for m in self.middleware:
             hook = getattr(m, "get_tier", None)
             if hook is None or self._detector_gated(m, data_class, route_policy):
                 continue
-            tier = hook(prompt)
+            try:
+                tier = hook(prompt)
+            except IntentUnavailable as exc:
+                unavailable = unavailable or exc.reason
+                continue
             if tier:
-                return tier
-        return None
+                return tier, unavailable
+        return None, unavailable
 
     def _apply_intent_tier(
         self,
@@ -931,10 +947,11 @@ class Controller:
 
         Returns
         -------
-        tuple[str or None, str or None, str or None]
+        tuple[str or None, str or None, str or None, str or None]
             The tier to enter, where it came from (`"intent"`, or None
-            when the addressed tier stands), and the tier a middleware
-            named that was not honoured.
+            when the addressed tier stands), the tier a middleware
+            named that was not honoured, and why a middleware could
+            not decide (`IntentUnavailable.reason`), or None.
 
         Raises
         ------
@@ -942,11 +959,11 @@ class Controller:
             If a middleware names a tier the registry does not carry.
         """
         if tier is None or not self.middleware:
-            return tier, None, None
+            return tier, None, None, None
 
-        chosen = self._get_tier_for_prompt(prompt, data_class, route_policy)
+        chosen, unavailable = self._get_tier_for_prompt(prompt, data_class, route_policy)
         if chosen is None:
-            return tier, None, None
+            return tier, None, None, unavailable
 
         if not self.endpoints.has_tier(chosen):
             known = ", ".join(self.endpoints.tier_names()) or "<none>"
@@ -960,7 +977,7 @@ class Controller:
                 tier,
                 chosen,
             )
-            return tier, None, chosen
+            return tier, None, chosen, unavailable
 
         # A class never leaves its own tiers because a detector said so:
         # the switch is ignored, the request stays where it entered.
@@ -968,9 +985,9 @@ class Controller:
             spec = self.policy.classes.get(data_class)
             if spec is None or chosen not in spec.tiers:
                 logger.info("intent tier %s is outside class %s; ignored", chosen, data_class)
-                return tier, None, chosen
+                return tier, None, chosen, unavailable
 
-        return chosen, "intent", None
+        return chosen, "intent", None, unavailable
 
     def _parse_model_name(self, model_name: str) -> tuple[str | None, str | None, float | None]:
         """Split a model name into a tier, a router, and a threshold.
@@ -1318,12 +1335,15 @@ class Controller:
         rule, overridden = matched if matched is not None else (None, None)
         pair_from = "traffic_rule"
 
-        tier_from = ignored_tier = None
+        tier_from = ignored_tier = intent_unavailable = None
         if overridden is None:
-            tier, tier_from, ignored_tier = self._apply_intent_tier(
+            tier, tier_from, ignored_tier, intent_unavailable = self._apply_intent_tier(
                 prompt, tier, data_class, route_policy
             )
-            overridden = self._get_model_pair_for_prompt(prompt, data_class, route_policy)
+            overridden, pair_unavailable = self._get_model_pair_for_prompt(
+                prompt, data_class, route_policy
+            )
+            intent_unavailable = intent_unavailable or pair_unavailable
             pair_from = "middleware"
 
         if overridden is None and tier is not None:
@@ -1348,6 +1368,8 @@ class Controller:
                 path[0]["intent_ignored"] = ignored_tier
             elif tier_from is not None:
                 path[0]["tier_from"] = tier_from
+            if intent_unavailable is not None:
+                path[0]["intent_unavailable"] = intent_unavailable
             return picked, path, None
 
         # A bypassed pair, or a controller with no tiers at all, routes
@@ -1414,6 +1436,8 @@ class Controller:
             side = {str(pair.strong): "strong", str(pair.weak): "weak"}.get(str(picked))
             if side is not None:
                 entry["side"] = side
+        if intent_unavailable is not None:
+            entry["intent_unavailable"] = intent_unavailable
         if decision is not None:
             entry["decision"] = decision.as_dict()
         if route_record is not None:

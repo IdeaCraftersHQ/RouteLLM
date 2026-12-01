@@ -288,6 +288,7 @@ class Auditor:
             for key in (
                 "policy_routing",
                 "intent_ignored",
+                "intent_unavailable",
                 "tier_from",
                 "sticky",
                 "sticky_reason",

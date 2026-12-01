@@ -69,7 +69,7 @@ else:
 
 
 from routellm.controller import Controller, ModelPair
-from routellm.middleware import IntentModelMapping, IntentModelSelector
+from routellm.middleware import IntentModelMapping, IntentModelSelector, IntentUnavailable
 
 # Define model pairs for different intents
 marketing_model_pair = ModelPair(strong="gpt-4-turbo", weak="gpt-3.5-turbo")
@@ -433,7 +433,11 @@ def run_test_suite(
     for category, prompts in test_prompts.items():
         print(f"\n{category.capitalize()} prompts:")
         for i, prompt in enumerate(prompts):
-            print(f'  {i + 1}. "{prompt[:50]}..." -> {intent_selector.detect_intent(prompt)}')
+            try:
+                intent = intent_selector.detect_intent(prompt)
+            except IntentUnavailable as e:
+                intent = f"unavailable ({e.reason})"
+            print(f'  {i + 1}. "{prompt[:50]}..." -> {intent}')
 
     # Only test the controller if it's available
     if controller_available and controller:

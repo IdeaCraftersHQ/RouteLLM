@@ -9,29 +9,10 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from routellm.middleware.intent_calls import complete, unavailable
 from routellm.types import ModelPair
 
 logger = logging.getLogger(__name__)
-
-_litellm_missing_logged = False
-
-
-def _litellm_completion():
-    """Return `litellm.completion`; log the missing-package hint once.
-
-    Raises ImportError when litellm is absent, as the import did.
-    """
-    global _litellm_missing_logged
-    try:
-        from litellm import completion
-    except ImportError:
-        if not _litellm_missing_logged:
-            _litellm_missing_logged = True
-            logger.error(
-                "litellm is not installed; LLM intent detection needs it (pip install litellm)"
-            )
-        raise
-    return completion
 
 
 @dataclass
@@ -164,8 +145,16 @@ class IntentModelSelector:
         Returns
         -------
         str
-            The detected intent as a string. Returns "general" if detection
-            fails.
+            The detected intent. "general" is a real answer: the
+            classifier found no listed intent, or detection is disabled
+            (no detector, no model).
+
+        Raises
+        ------
+        IntentUnavailable
+            If the classification call failed at runtime or its answer
+            could not be read, or a pluggable detector raised it.
+            Nothing is cached, so the next request asks again.
         """
         # Check cache first
         if prompt in self.intent_cache:
@@ -221,28 +210,13 @@ Then, match these indicators to the most appropriate category.
 Respond with ONLY the category name in lowercase, nothing else. If none of the categories fit well, respond with "general".
 """
 
-        try:
-            # Imported here to avoid circular imports
-            completion = _litellm_completion()
+        detected_intent = complete(
+            logger, "intent detection", self._completion_params(), classification_prompt
+        )
+        detected_intent = detected_intent.strip().lower()
 
-            # Call the LLM to classify the intent
-            response = completion(
-                **self._completion_params(),
-                messages=[{"role": "user", "content": classification_prompt}],
-            )
-
-            # Extract the detected intent from the response
-            detected_intent = response.choices[0].message.content.strip().lower()
-
-            # Validate that the detected intent is in our list or "general"
-            if detected_intent not in intents and detected_intent != "general":
-                detected_intent = "general"
-
-        except Exception as e:
-            # If there's an error, fall back to "general"
-            # Class name only: an upstream error message can echo the
-            # prompt or part of a key.
-            logger.warning("intent detection failed, using 'general': %s", type(e).__name__)
+        # Validate that the detected intent is in our list or "general"
+        if detected_intent not in intents and detected_intent != "general":
             detected_intent = "general"
 
         # Cache the result
@@ -265,7 +239,14 @@ Respond with ONLY the category name in lowercase, nothing else. If none of the c
         -------
         dict
             Dictionary with keys "analysis", "scores", and "best_match".
-            Returns {"error": str, "best_match": "general"} on failure.
+            Returns {"error": str, "best_match": "general"} when no
+            detection model is configured.
+
+        Raises
+        ------
+        IntentUnavailable
+            If the analysis call failed at runtime or its answer is not
+            a JSON object.
         """
         if self.intent_detection_model is None:
             return {"error": "no intent detection model configured", "best_match": "general"}
@@ -309,30 +290,16 @@ Respond in JSON format like this:
 }}
 """
 
+        text = complete(
+            logger, "intent confidence analysis", self._completion_params(), analysis_prompt
+        )
         try:
-            try:
-                completion = _litellm_completion()
-            except ImportError:
-                return {"error": "litellm not installed", "best_match": "general"}
-
-            # Call the LLM for analysis
-            response = completion(
-                **self._completion_params(),
-                messages=[{"role": "user", "content": analysis_prompt}],
-            )
-
-            # Extract and parse the JSON response
-            import json
-
-            try:
-                result = json.loads(response.choices[0].message.content)
-                return result
-            except json.JSONDecodeError:
-                return {"error": "Failed to parse JSON response", "best_match": "general"}
-
-        except Exception as e:
-            logger.warning("intent confidence analysis failed: %s", type(e).__name__)
-            return {"error": str(e), "best_match": "general"}
+            result = json.loads(text)
+        except json.JSONDecodeError:
+            raise unavailable(logger, "intent confidence analysis", "malformed answer") from None
+        if not isinstance(result, dict):
+            raise unavailable(logger, "intent confidence analysis", "malformed answer")
+        return result
 
     def get_model_pair(self, prompt: str) -> ModelPair | None:
         """Get the appropriate model pair based on the detected intent.
@@ -347,8 +314,16 @@ Respond in JSON format like this:
         ModelPair or None
             Model pair appropriate for the detected intent, falling
             back to `default_model_pair`. None when neither carries a
-            pair, which leaves the request in the tier tree.
+            pair, which leaves the request in the tier tree. A selector
+            that maps no intent to a pair answers without classifying.
+
+        Raises
+        ------
+        IntentUnavailable
+            If the intent was needed and could not be detected.
         """
+        if not self.intent_lookup:
+            return self.default_model_pair
         intent = self.detect_intent(prompt)
         return self.intent_lookup.get(intent, self.default_model_pair)
 
@@ -369,6 +344,11 @@ Respond in JSON format like this:
             Tier mapped to the detected intent, or None when the intent
             maps to none, which leaves the request in the tier it
             addressed.
+
+        Raises
+        ------
+        IntentUnavailable
+            If the intent could not be detected.
         """
         if not self.intent_tiers:
             return None

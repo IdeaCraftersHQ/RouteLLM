@@ -23,6 +23,7 @@ from routellm.middleware import (
     DomainIntentDetector,
     IntentModelMapping,
     IntentModelSelector,
+    IntentUnavailable,
     create_example_config,
     load_intent_config,
 )
@@ -121,15 +122,24 @@ def create_web_ui(intent_selector: IntentModelSelector, config_path: str | None 
 
     # Add examples to domain detector
     for intent, prompts in example_prompts.items():
-        domain_detector.add_examples(intent, prompts)
+        try:
+            domain_detector.add_examples(intent, prompts)
+        except IntentUnavailable as e:
+            print(f"Embedding unavailable ({e.reason}); no examples for {intent!r}")
+
+    def _detect(detector, prompt: str) -> str:
+        try:
+            return detector.detect_intent(prompt)
+        except IntentUnavailable as e:
+            return f"unavailable ({e.reason})"
 
     def analyze_prompt(prompt: str):
         """Analyze a prompt and return the results."""
         # Get intent using LLM-based classifier
-        llm_intent = intent_selector.detect_intent(prompt)
+        llm_intent = _detect(intent_selector, prompt)
 
         # Get intent using embedding-based classifier
-        embedding_intent = domain_detector.detect_intent(prompt)
+        embedding_intent = _detect(domain_detector, prompt)
 
         # Get confidence scores
         try:
@@ -157,14 +167,15 @@ def create_web_ui(intent_selector: IntentModelSelector, config_path: str | None 
                 f"Selected model pair:\nStrong: {model_pair.strong}\nWeak: {model_pair.weak}",
             )
         except Exception as e:
+            pair = intent_selector.default_model_pair
             return (
                 f"LLM-based intent: {llm_intent}",
                 f"Embedding-based intent: {embedding_intent}",
                 f"Error getting confidence scores: {e!s}",
                 "",
-                "Selected model pair:\n"
-                f"Strong: {intent_selector.get_model_pair(prompt).strong}\n"
-                f"Weak: {intent_selector.get_model_pair(prompt).weak}",
+                f"Default model pair:\nStrong: {pair.strong}\nWeak: {pair.weak}"
+                if pair is not None
+                else "No model pair selected",
             )
 
     def add_example(prompt: str, intent: str):
@@ -173,7 +184,10 @@ def create_web_ui(intent_selector: IntentModelSelector, config_path: str | None 
             return "Please provide both a prompt and an intent."
 
         # Add example to domain detector
-        domain_detector.add_examples(intent, [prompt])
+        try:
+            domain_detector.add_examples(intent, [prompt])
+        except IntentUnavailable as e:
+            return f"Embedding unavailable ({e.reason}); example not added."
 
         return f"Added example for intent '{intent}': {prompt[:50]}..."
 

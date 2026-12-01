@@ -478,6 +478,8 @@ endpoints:
 # no default model and a raw litellm name is a startup error. With
 # `detector: jev`, `upstream` names the endpoint whose `api_base` is the
 # Jev host, and a `jev` router needs `jev: {upstream: <endpoint>}`.
+# A failed classification call leaves the request in its addressed tier,
+# with `intent_unavailable` on the decision path and a WARNING.
 # intents:
 #   detector: litellm          # or jev
 #   model: local_fast          # registry endpoint that classifies
