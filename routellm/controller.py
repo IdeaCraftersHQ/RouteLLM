@@ -2659,6 +2659,7 @@ class Controller:
         since a partial answer is not one the quality data should learn
         from; the failure itself is logged.
 
+        With trace recording off nothing is assembled or priced here.
         Assembling the answer and writing the trace are blocking work,
         so they run on the default executor: the stream's last chunk and
         `[DONE]` do not wait on them. The write is tracked, never
@@ -2670,6 +2671,13 @@ class Controller:
 
         if error is not None:
             logger.warning(f"Model {model_name} failed mid-stream. Error: {error!s}")
+            return
+
+        # No trace to write: nothing to rebuild or price. The stream's cost
+        # (ledger, audit, quota, metrics) is read from its usage by
+        # `StreamGuard`, never from the rebuilt answer.
+        if not self.quality_manager.fine_tune_config.enabled:
+            logger.info("routing path at stream end: %s -> %s", path, model_name)
             return
 
         # Taken now: how long the stream took, not how long the write waited.

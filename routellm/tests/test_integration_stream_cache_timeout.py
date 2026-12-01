@@ -165,6 +165,8 @@ def test_stream_end_does_not_wait_on_a_slow_trace_writer(pair, tmp_path):
         time.sleep(1.5)
         recorded.set()
 
+    # Recording on, so the stream's end has a trace to write.
+    controller.quality_manager.fine_tune_config.enabled = True
     controller.quality_manager.record_trace = slow_trace
 
     async def go():

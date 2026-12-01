@@ -265,6 +265,8 @@ def _controller(ups, tmp_path, cache=False):
     )
     controller.resilience.config.max_retries = 0
     traces = []
+    # Recording on, so a stream's end builds its trace; the write is captured.
+    controller.quality_manager.fine_tune_config.enabled = True
     controller.quality_manager.record_trace = lambda *a, **kw: traces.append(kw)
     return controller, traces
 

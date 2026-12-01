@@ -343,6 +343,9 @@ def test_stream_trace_is_recorded_when_the_stream_ends(tmp_path):
     out = _run(
         tmp_path,
         f"""
+from routellm.quality import FineTuneConfig
+server.CONTROLLER.quality_manager.fine_tune_config = FineTuneConfig(
+    enabled=True, trace_dir={str(tmp_path / "traces")!r})
 traces = []
 orig = server.CONTROLLER.quality_manager.record_trace
 def spy(prompt, model, response, meta, **kw): traces.append((model, response, kw)); return orig(prompt, model, response, meta, **kw)
