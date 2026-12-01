@@ -19,6 +19,14 @@ cache:
   semantic_threshold: 0.95
 ```
 
+Every key is checked strictly when the config is read, and an error
+names the key: `ttl_seconds` is a whole number of seconds, at least 1;
+`semantic_threshold` a number from 0 to 1; `enabled` and
+`semantic_enabled` are `true` or `false`; `db_path` a non-empty string.
+A quoted number, a unit suffix (`1h`), a boolean where a number is
+expected, or a number where a boolean is expected refuses to start
+rather than being coerced.
+
 ## Size caps and eviction
 
 `max_entries` caps the number of entries; `max_bytes` caps their payload,
