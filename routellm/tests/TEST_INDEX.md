@@ -202,5 +202,7 @@
 | `test_cassette_embeddings.py` | Embedding answers a real model server sent, replayed by xrr. | test_openai_compatible_answer_is_carried, test_native_answer_through_the_ollama_dialect_is_carried |
 | `test_embeddings_litellm_retries.py` | litellm's embedding path and `max_retries=0`: what `NO_RETRIES` works around. | test_litellm_still_replaces_a_plain_zero_with_its_default, test_no_retries_reaches_the_sdk_as_zero |
 | `test_rate_limit_sdk_retries.py` | The provider SDK never retries a call under the resilience layer. | test_a_rate_limited_call_reaches_the_upstream_once, test_the_synchronous_path_reaches_the_upstream_once, test_resilience_retries_are_the_only_retries |
+| `test_state_sqlite.py` | The state store contract on the `sqlite` backend, bare and behind its guard. | test_a_tiny_positive_ttl_still_expires, test_a_ttl_that_is_not_positive_is_refused_everywhere, test_an_infinite_ttl_never_expires (+ 12 more) |
+| `test_state_sqlite_shared.py` | The `sqlite` state backend shared between processes, and in the app. | test_increments_from_several_processes_land_exactly, test_a_bounded_race_across_processes_accepts_exactly_the_ceiling, test_of_several_processes_racing_one_cas_exactly_one_wins (+ 4 more) |
 
 One row per `test_*.py` under `routellm/tests`, named by its path relative to it; `test_test_index.py` fails on a missing, stale or repeated row.
