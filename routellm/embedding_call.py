@@ -43,6 +43,7 @@ from routellm.capabilities import side_capabilities
 from routellm.class_tiers import check_entry_tier, reachable_leaves
 from routellm.controller import RoutingError, outbound_headers
 from routellm.embedding_native import NativeParams, native_kwargs, upstream_usage
+from routellm.embedding_parts import EmbeddingIncomplete, EmbeddingPart, merge
 from routellm.failures import failure_fields, payment_refusal
 from routellm.policy import PolicyDenied
 from routellm.target_walk import attempt_labels, attempts
@@ -51,6 +52,8 @@ from routellm.targets import slot
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "EmbeddingIncomplete",
+    "EmbeddingPart",
     "EmbeddingRequest",
     "NativeParams",
     "embed",
@@ -98,6 +101,7 @@ class EmbeddingRequest(BaseModel):
     user: str | None = None
     # Set by a dialect route only, never from a request body.
     _native: NativeParams | None = PrivateAttr(default=None)
+    _parts: tuple[EmbeddingPart, ...] | None = PrivateAttr(default=None)
 
     def carrying(self, native: NativeParams | None) -> "EmbeddingRequest":
         """This request, with a dialect's provider parameters (see `NativeParams`)."""
@@ -107,6 +111,22 @@ class EmbeddingRequest(BaseModel):
     @property
     def native(self) -> NativeParams | None:
         return self._native
+
+    def in_parts(self, parts: list[EmbeddingPart]) -> "EmbeddingRequest":
+        """This request, served as one upstream call per part (see `embedding_parts`).
+
+        `input` is then a list of strings, every position in exactly one
+        part; the request's own `dimensions` and provider fields are
+        unused.
+        """
+        self._parts = tuple(parts) if len(parts) > 1 else None
+        if len(parts) == 1:
+            self.dimensions, self._native = parts[0].dimensions, parts[0].native
+        return self
+
+    @property
+    def parts(self) -> tuple[EmbeddingPart, ...] | None:
+        return self._parts
 
     @field_validator("input")
     @classmethod
@@ -208,6 +228,9 @@ async def embed(
         The class may not enter the tier, or may not reach the endpoint.
     EndpointsCooling
         Every key of the endpoint is cooling after a rate limit.
+    EmbeddingIncomplete
+        A request in parts (`EmbeddingRequest.in_parts`) whose later part
+        failed after earlier ones were served; it carries both.
     Exception
         The last upstream error once the endpoint's keys are exhausted.
     """
@@ -236,18 +259,65 @@ async def embed(
     if denial is not None:
         raise PolicyDenied(f"{denial}: {name!r} may not receive this request")
 
-    # Never `encoding_format`: the answer is asked for as floats and
-    # encoded here, so a client gets base64 whatever the upstream offers.
-    params = {k: v for k, v in (("dimensions", request.dimensions), ("user", request.user)) if v}
     reqs = SimpleNamespace(data_class=effective, route_policy=route_policy)
     labels = attempt_labels(host.endpoints, [])
+    parts = request.parts
+    if parts is None:
+        res, ep, key, walk = await _call_endpoint(
+            host, name, request.input, request.dimensions, request.native, request, reqs, labels
+        )
+        return _attach(host, res, tier, ep, key, walk, labels)
+    # One call per part, in order, on the same endpoint. Every part's
+    # provider fields are checked before the first call sends anything.
+    served: list[Any] = []
+    walks: list[dict[str, Any]] = []
+    for part in parts:
+        inputs = [request.input[i] for i in part.indices]
+        try:
+            res, ep, key, walk = await _call_endpoint(
+                host,
+                name,
+                inputs,
+                part.dimensions,
+                part.native,
+                request,
+                reqs,
+                labels,
+                check=() if served else [p.native for p in parts],
+            )
+        except Exception as e:
+            if not served:
+                raise
+            merged = _attach(host, merge(served, parts), tier, ep, key, walks, labels)
+            raise EmbeddingIncomplete(e, merged) from e
+        served.append(res)
+        walks.extend(walk)
+    res = _attach(host, merge(served, parts), tier, ep, key, walks, labels)
+    res._hidden_params["routellm_path"][0]["parts"] = len(parts)
+    return res
+
+
+async def _call_endpoint(
+    host, name, inputs, dimensions, native_params, request, reqs, labels, check=()
+):
+    """One upstream call on endpoint `name`, through its keys and retries.
+
+    Returns `(response, endpoint, key, walk)`, `walk` being the attempts
+    that failed before it. `check` holds other parts' provider fields,
+    refused here too before anything is sent.
+    """
+    # Never `encoding_format`: the answer is asked for as floats and
+    # encoded here, so a client gets base64 whatever the upstream offers.
+    params = {k: v for k, v in (("dimensions", dimensions), ("user", request.user)) if v}
     walk: list[dict[str, Any]] = []
     last_err: Exception | None = None
     tries = Attempts()
     for ep, key in attempts(host, [name], walk, labels):
         model, api_base, api_key, extra = host._endpoint_call_params(ep, reqs, None, None, key)
         try:
-            native = native_kwargs(request.native, ep, model)
+            native = native_kwargs(native_params, ep, model)
+            for other in check:
+                native_kwargs(other, ep, model)
         except RoutingError:
             audit_note(walk=walk)
             raise
@@ -263,7 +333,7 @@ async def embed(
             call["max_retries"] = NO_RETRIES
             return await aembedding(
                 model=model,
-                input=request.input,
+                input=inputs,
                 api_base=base,
                 api_key=cred,
                 extra_headers=outbound_headers(
@@ -315,7 +385,7 @@ async def embed(
             last_err = e
             continue
         res.usage = upstream_usage(res, model)
-        return _attach(host, res, tier, ep, key, walk, labels)
+        return res, ep, key, walk
 
     audit_note(walk=walk)
     host._raise_exhausted([name], last_err, [])

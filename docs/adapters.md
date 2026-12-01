@@ -93,7 +93,11 @@ class MyDialect(Adapter):
   provider's upstream cannot go without (Cohere `input_type`): missing
   from `required`, the request is refused for that provider rather than
   letting litellm fill one in. Never drop a vector-changing field in
-  `decode_embedding`.
+  `decode_embedding`. A batch whose entries need different provider
+  fields returns `EmbeddingRequest(...).in_parts([EmbeddingPart(indices,
+  dimensions, native), ...])` (`routellm.embedding_parts`, at most
+  `MAX_PARTS`): one upstream call per part, one answer or one error for
+  the client.
 - `Call` (`call`): `body` (parsed JSON), `headers`, `query_params`,
   `path_params`, `principal`, `controller`, `request` (the decoded chat
   request, after `decode`), `route`, and `state`, a dict that is yours to

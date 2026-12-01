@@ -33,9 +33,14 @@ them), which also holds `autoTruncate`, `documentOcr`,
             parts; autoTruncate false (litellm does not send it, so a
             Gemini upstream would truncate anyway); documentOcr or
             audioTrackExtraction true; any other field
-A batch is one embeddings call, which takes one model and one set of
-options: entries that name different models, or differ in taskType, title
-or outputDimensionality, are refused, naming what differs.
+A batch takes one model: an entry naming another is refused. Entries
+that differ in taskType, title or outputDimensionality are grouped by
+those options, each group one upstream call on the same endpoint (at most
+`MAX_PARTS`, else refused), every pipeline check applying to each, and the
+vectors answered in request order. The client sees one request: one
+answer, or one error if any call fails, never part of an answer; the
+calls already served are charged and audited with the request
+(`embedding_parts`).
 
 Responses
 ---------
@@ -63,6 +68,7 @@ from routellm.adapters import (
     register,
 )
 from routellm.adapters.gemini import _VERSIONS, _error, _list, _object
+from routellm.embedding_parts import MAX_PARTS, EmbeddingPart
 
 __all__ = ["GeminiEmbedAdapter"]
 
@@ -143,16 +149,43 @@ def _entry(raw: Any, model: str, where: str) -> tuple[str, dict[str, Any]]:
     return _text(entry["content"], where), _options(entry, where)
 
 
-def _uniform(options: list[dict[str, Any]]) -> dict[str, Any]:
-    """The one set of options every batch entry shares, or a refusal naming what differs."""
-    differ = [k for k in _OPTIONS if len({repr(o.get(k)) for o in options}) > 1]
-    if differ:
+def _native(options: dict[str, Any]) -> NativeParams:
+    required = {_LITELLM[k]: options[k] for k in _LITELLM if k in options}
+    return NativeParams(
+        label="Gemini",
+        providers=_PROVIDERS,
+        required=required,
+        fields={v: k for k, v in _LITELLM.items()},
+    )
+
+
+def _parts(options: list[dict[str, Any]]) -> list[EmbeddingPart]:
+    """The batch's entries grouped by their options, groups in order of first appearance.
+
+    One embeddings call takes one value of each option, so each group is
+    one upstream call; more than `MAX_PARTS` groups is refused.
+    """
+    groups: dict[str, list[int]] = {}
+    for i, entry in enumerate(options):
+        groups.setdefault(repr(sorted(entry.items())), []).append(i)
+    if len(groups) > MAX_PARTS:
         refuse(
-            f"requests differ in {', '.join(differ)}: a batch is one embeddings call, "
-            "which takes one value of each",
-            differ[0],
+            f"requests mix {len(groups)} different combinations of taskType, title and "
+            f"outputDimensionality; a batch may mix at most {MAX_PARTS} (each is one "
+            "upstream call). Split the batch.",
+            "requests",
         )
-    return options[0]
+    parts = []
+    for indices in groups.values():
+        first = options[indices[0]]
+        parts.append(
+            EmbeddingPart(
+                indices=tuple(indices),
+                dimensions=first.get("outputDimensionality"),
+                native=_native(first),
+            )
+        )
+    return parts
 
 
 @register
@@ -171,28 +204,20 @@ class GeminiEmbedAdapter(Adapter):
         model = _model_name(call.path_params["model"])
         batch = call.route.path.endswith(f":{_BATCH}")
         body = _object(call.body, "request body")
+        call.state["batch"] = batch
         if batch:
             refuse_unknown(body, {"requests"}, where="batchEmbedContents request")
             requests = _list(body.get("requests"), "requests")
             if not requests:
                 refuse("requests must not be empty", "requests")
             entries = [_entry(r, model, f"requests[{i}]") for i, r in enumerate(requests)]
-            texts: Any = [text for text, _ in entries]
-            options = _uniform([o for _, o in entries])
-        else:
-            texts, options = _entry(body, model, "request")
-        call.state["batch"] = batch
+            request = EmbeddingRequest(model=model, input=[text for text, _ in entries])
+            return request.in_parts(_parts([o for _, o in entries]))
+        text, options = _entry(body, model, "request")
         request = EmbeddingRequest(
-            model=model, input=texts, dimensions=options.get("outputDimensionality")
+            model=model, input=text, dimensions=options.get("outputDimensionality")
         )
-        required = {_LITELLM[k]: options[k] for k in _LITELLM if k in options}
-        native = NativeParams(
-            label="Gemini",
-            providers=_PROVIDERS,
-            required=required,
-            fields={v: k for k, v in _LITELLM.items()},
-        )
-        return request.carrying(native)
+        return request.carrying(_native(options))
 
     def encode_embedding(self, response: dict, call: Call) -> Any:
         data = sorted(response.get("data") or [], key=lambda item: item.get("index", 0))

@@ -164,8 +164,8 @@ sent = {
     "gate": gemini("emb_gated", {"requests": [req("emb_gated", "x")]}),
     "loop": gemini("emb_local", {"requests": [req("emb_local", "x")]}, **{"X-RouteLLM-Hop": "1"}),
     "no_key": gemini("emb_local", {"requests": [req("emb_local", "x")]}, key="sk-nope"),
-    "decode": gemini("emb_local", {"requests": [req("emb_local", "x", title="A"),
-                                                req("emb_local", "y", title="B")]}),
+    "decode": gemini("emb_local", {"requests": [req("emb_local", "x"),
+                                                req("other", "y")]}),
     "other_provider": gemini("emb_local", {"requests": [req("emb_local", "x", taskType="CLUSTERING")]}),
 }
 emit({"sent": sent, "events": events(), "L": len(UP["L"].hits),
@@ -328,3 +328,71 @@ emit({"sent": sent, "refused": refused, "BC": [(h[0], h[2]) for h in UP["BC"].hi
     assert [(e["endpoint"], e["tokens_in"]) for e in out["events"][:1]] == [
         ("emb_bedrock_cohere", None)
     ]
+
+
+def test_a_gemini_batch_in_groups_is_one_request_for_quota_cost_and_audit(tmp_path):
+    out, _ = _go(
+        tmp_path,
+        """
+mixed = {"requests": [req("emb_local", "a", outputDimensionality=3),
+                      req("emb_local", "bb", outputDimensionality=4),
+                      req("emb_local", "ccc", outputDimensionality=3)]}
+sent = {"ok": gemini("emb_local", mixed)}
+UP["L"].mode = lambda b: "500" if b.get("dimensions") == 4 else "ok"
+sent["later_fails"] = gemini("emb_local", mixed)
+UP["L"].mode = "ok"
+sent["gemini"] = gemini("emb_gemini", {"requests": [
+    req("emb_gemini", "q", taskType="RETRIEVAL_QUERY"),
+    req("emb_gemini", "dd", taskType="RETRIEVAL_DOCUMENT", title="T"),
+    req("emb_gemini", "q2", taskType="RETRIEVAL_QUERY")]})
+ledger = {e: [v.requests, v.tokens_in, v.cost_usd, v.unpriced]
+          for (p, e), v in server.app.state.ledger.snapshot().items()}
+emit({"sent": sent, "events": events(), "ledger": ledger,
+      "L": [h[2] for h in UP["L"].hits], "GE": [h[2] for h in UP["GE"].hits]})
+""",
+    )
+    sent, events = out["sent"], out["events"]
+    assert sent["ok"][0] == 200, sent["ok"]
+    assert [e["values"] for e in sent["ok"][1]["embeddings"]] == [
+        [0.0, 1.0, 0.5],
+        [0.0, 2.0, 0.5],
+        [1.0, 3.0, 0.5],
+    ]
+    assert sent["later_fails"][0] == 502
+    assert set(sent["later_fails"][1]) == {"error"}
+    assert [(b["input"], b["dimensions"]) for b in out["L"]] == [
+        (["a", "ccc"], 3),
+        (["bb"], 4),
+        (["a", "ccc"], 3),
+        (["bb"], 4),
+    ]
+    # One audit event per client request, its tokens and cost the sum of
+    # every call it made: also when a later call failed.
+    served, failed, grouped = events
+    assert (served["outcome"], served["tokens_in"]) == ("served", 3)
+    assert served["cost_usd"] == pytest.approx(3 * 2.0 / 1e6)
+    assert (failed["outcome"], failed["reason"], failed["tokens_in"]) == (
+        "failed",
+        "provider_error",
+        2,
+    )
+    assert failed["cost_usd"] == pytest.approx(2 * 2.0 / 1e6)
+    assert out["ledger"]["emb_local"] == [2, 5, pytest.approx(5 * 2.0 / 1e6), 0]
+    # Gemini fields per group, vectors back in request order.
+    assert sent["gemini"][0] == 200, sent["gemini"]
+    assert [
+        (
+            [r["content"]["parts"][0]["text"] for r in b["requests"]],
+            {(r.get("taskType"), r.get("title")) for r in b["requests"]},
+        )
+        for b in out["GE"]
+    ] == [
+        (["q", "q2"], {("RETRIEVAL_QUERY", None)}),
+        (["dd"], {("RETRIEVAL_DOCUMENT", "T")}),
+    ]
+    assert [e["values"] for e in sent["gemini"][1]["embeddings"]] == [
+        [8.0, 0.0],
+        [8.0, 0.0],
+        [8.0, 1.0],
+    ]
+    assert (grouped["endpoint"], grouped["tokens_in"]) == ("emb_gemini", None)

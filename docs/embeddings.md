@@ -118,6 +118,30 @@ client's behalf, which picks the vector's purpose for it. A plain
 litellm always sends `input_type: search_document`, so those vectors
 are document-side vectors.
 
+## A Gemini batch in groups
+
+A `batchEmbedContents` request whose entries differ in `taskType`,
+`title` or `outputDimensionality` cannot be one upstream call, which
+takes one value of each. The route groups the entries that share all
+three, and the pipeline makes one call per group on the same endpoint,
+in order of each group's first entry, then answers the vectors in the
+client's order. To the client it is one request:
+
+- **Checks**: the class, tier, reach, gates and decision step run once
+  over the whole input (every group goes to the same endpoint); every
+  group's provider fields are checked before the first call, so a
+  refusal sends nothing.
+- **Failure**: when a call fails, the request fails with one error in
+  Gemini's shape and no vectors, even if earlier groups were served;
+  later groups are not sent.
+- **Quota, cost, audit**: one admission, one ledger request and one
+  audit event, whose tokens and cost are the sum over every call made,
+  including calls already served when a later one failed (that spend is
+  real). The answer's path (`x-routellm-path`) carries `parts`, the
+  number of calls.
+- **Bound**: at most 8 groups per request; more is refused with `400`
+  naming the bound, before anything is sent.
+
 ## Usage the upstream did not report
 
 Cost, quota and audit record the input tokens the upstream reported, and

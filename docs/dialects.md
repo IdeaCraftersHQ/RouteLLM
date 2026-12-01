@@ -324,7 +324,7 @@ all three OpenAI routes.
 | Token count differs from provider's | counts are estimates | do not use for billing or hard limits |
 | 400 naming `input_type`, `max_tokens`, `taskType` or `title` and "changes the vector" | the embedding endpoint is not of that provider, so the field cannot be honoured | name an embedding endpoint of that provider, or drop the field |
 | Cohere 400 "input_type is required" | no `input_type` for a Cohere embedding model | send the one the vectors are for (`search_document`, `search_query`, ...) |
-| Gemini 400 "requests differ in ..." | a batch mixing task types, titles, dimensions or models | split the batch |
+| Gemini 400 "requests mix N different combinations" or "differ in model" | a batch mixing more than 8 sets of task type, title and dimensions, or two models | split the batch |
 | 508 | request carried `X-RouteLLM-Hop`: a leaf fronts this server | remove the loop |
 
 ## Reference
@@ -429,9 +429,11 @@ source of truth.
   Ignored: `content.role`, `autoTruncate: true`, `documentOcr` and
   `audioTrackExtraction` false. Refused: non-text or several parts,
   `autoTruncate: false` (litellm does not carry it), `documentOcr` or
-  `audioTrackExtraction` true, any other field, and a batch whose entries differ
-  in model, `taskType`, `title` or `outputDimensionality` (one embeddings call
-  takes one of each; the message names what differs). Answers: `embedding` or
+  `audioTrackExtraction` true, any other field, and a batch entry naming another
+  model. A batch whose entries differ in `taskType`, `title` or
+  `outputDimensionality` is served as one upstream call per combination (at most
+  8; more is refused), answered in request order as one request
+  ([embeddings.md](embeddings.md#a-gemini-batch-in-groups)). Answers: `embedding` or
   `embeddings` of `values`, plus `usageMetadata.promptTokenCount` when the
   upstream reported input tokens; a Gemini upstream's count never reaches
   routellm, so behind a Gemini model the answer has no `usageMetadata`

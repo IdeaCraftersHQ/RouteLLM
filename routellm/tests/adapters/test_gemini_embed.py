@@ -7,9 +7,12 @@ refused here; their forwarding to a Gemini upstream is covered in
 `test_embeddings_dialects_server.py`.
 """
 
+import json
+
 import httpx
 import pytest
 
+from routellm.embedding_parts import MAX_PARTS
 from routellm.tests import optional
 from routellm.tests.adapters.conformance import (
     EMBEDDER,
@@ -178,24 +181,61 @@ def test_a_vector_changing_field_is_refused_for_an_upstream_of_another_provider(
     refused(post(harness, BATCH, {"requests": [entry("x", **more)]}), harness, *words)
 
 
-@pytest.mark.parametrize(
-    ("requests", "words"),
-    [
-        ([entry("a", taskType="RETRIEVAL_QUERY"), entry("b")], ("taskType",)),
-        ([entry("a", title="A"), entry("b", title="B")], ("title",)),
-        (
-            [entry("a", outputDimensionality=3), entry("b", outputDimensionality=4)],
-            ("outputDimensionality",),
-        ),
-        (
-            [entry("a", taskType="CLUSTERING", title="A"), entry("b", title="B")],
-            ("taskType", "title"),
-        ),
-        ([entry("a"), {**entry("b"), "model": "models/other"}], ("requests[1].model", "other")),
-    ],
-)
-def test_a_batch_that_is_not_uniform_is_refused_naming_what_differs(harness, requests, words):
-    refused(post(harness, BATCH, {"requests": requests}), harness, "differ", *words)
+def test_a_batch_whose_entries_differ_is_one_call_per_group_answered_in_order(harness):
+    requests = [
+        entry("a", outputDimensionality=3),
+        entry("bb", outputDimensionality=4),
+        entry("ccc", outputDimensionality=4),
+        entry("dddd", outputDimensionality=3),
+    ]
+    response = post(harness, BATCH, {"requests": requests})
+    assert response.status_code == 200, response.text
+    # Each group is its own call, in order of its first entry.
+    assert [(b["input"], b["dimensions"]) for _, _, b in harness.upstream.hits] == [
+        (["a", "dddd"], 3),
+        (["bb", "ccc"], 4),
+    ]
+    assert response.json() == {
+        "embeddings": [
+            {"values": fake_vector(0, "a")},
+            {"values": fake_vector(0, "bb")},
+            {"values": fake_vector(1, "ccc")},
+            {"values": fake_vector(1, "dddd")},
+        ],
+        # The fake reports one token per input: 2 + 2.
+        "usageMetadata": {"promptTokenCount": 4},
+    }
+    path = json.loads(response.headers["x-routellm-path"])
+    assert path == [{"tier": None, "parts": 2}]
+
+
+def test_a_later_group_that_fails_fails_the_whole_request(harness):
+    harness.upstream.mode = lambda body: "500" if body.get("dimensions") == 4 else "ok"
+    requests = [entry("a", outputDimensionality=3), entry("bb", outputDimensionality=4)]
+    response = post(harness, BATCH, {"requests": requests})
+    assert response.status_code == 502, response.text
+    assert set(response.json()) == {"error"}
+    assert response.json()["error"]["status"] == "UNAVAILABLE"
+    assert len(harness.upstream.hits) == 2
+
+
+def test_every_group_is_checked_before_anything_is_sent(harness):
+    # The second group asks for a Gemini-only field the endpoint cannot honour.
+    requests = [entry("a"), entry("b", taskType="CLUSTERING")]
+    refused(post(harness, BATCH, {"requests": requests}), harness, "taskType", "Gemini")
+
+
+def test_a_batch_mixing_more_groups_than_the_bound_is_refused(harness):
+    requests = [entry(str(i), outputDimensionality=i + 1) for i in range(MAX_PARTS + 1)]
+    refused(post(harness, BATCH, {"requests": requests}), harness, f"at most {MAX_PARTS}")
+    same = [entry(str(i), outputDimensionality=(i % MAX_PARTS) + 1) for i in range(20)]
+    assert post(harness, BATCH, {"requests": same}).status_code == 200
+    assert len(harness.upstream.hits) == MAX_PARTS
+
+
+def test_a_batch_whose_entries_name_another_model_is_refused(harness):
+    requests = [entry("a"), {**entry("b"), "model": "models/other"}]
+    refused(post(harness, BATCH, {"requests": requests}), harness, "requests[1].model", "other")
 
 
 @pytest.mark.parametrize(

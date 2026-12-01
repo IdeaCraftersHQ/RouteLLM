@@ -53,7 +53,13 @@ from routellm.cost import Ledger, charge_response, stream_charger
 from routellm.decision import build_decision
 from routellm.decision.build import check_secret_redaction
 from routellm.egress_gate import build_egress_gates
-from routellm.embedding_call import EmbeddingRequest, embed, embedding_body, embedding_prompt
+from routellm.embedding_call import (
+    EmbeddingIncomplete,
+    EmbeddingRequest,
+    embed,
+    embedding_body,
+    embedding_prompt,
+)
 from routellm.endpoints import Endpoint, EndpointRegistry, Tier
 from routellm.failures import FirstTokenTimeout
 from routellm.hints import TYPESAFE_INSTALL_HINT
@@ -1893,6 +1899,10 @@ async def run_embedding(request: EmbeddingRequest, http_request: Request):
     if (refused := _admit(http_request, trail, request_id)) is not None:
         return refused
 
+    principal = getattr(http_request.state.principal, "principal", None)
+    ledger = http_request.app.state.ledger
+    if rt.quota is not None:
+        ledger = rt.quota.charging(ledger)
     try:
         res = await embed(
             rt.controller,
@@ -1902,29 +1912,35 @@ async def run_embedding(request: EmbeddingRequest, http_request: Request):
             attributes=_attributes(http_request),
             request_id=request_id,
         )
-    except PolicyDenied as e:
-        response = JSONResponse(ErrorResponse(message=str(e)).model_dump(), status_code=e.status)
-        return settle(trail, response, "refused", e.status, "policy_denied")
-    except RoutingError as e:
-        response = JSONResponse(ErrorResponse(message=str(e)).model_dump(), status_code=400)
-        return settle(trail, response, "refused", 400, "routing_error")
-    except EndpointsCooling as e:
-        return settle(trail, _cooling_response(e, request_id), "failed", 503, "endpoints_cooling")
+    except EmbeddingIncomplete as e:
+        # A later part failed: one error for the client, and what the
+        # parts already served is real spend, charged and audited.
+        spent = charge_response(rt.controller, e.served, principal, ledger=ledger)
+        return settle(trail, *_embedding_failure(e.cause, request_id), res=e.served, **spent)
     except Exception as e:
-        logging.getLogger(__name__).error(
-            f"Embedding failed (request id {request_id}): {type(e).__name__}: {e!s}"
-        )
-        response = JSONResponse({"object": "error", **_error_body(request_id)}, status_code=502)
-        return settle(trail, response, "failed", 502, "provider_error")
+        return settle(trail, *_embedding_failure(e, request_id))
 
-    principal = getattr(http_request.state.principal, "principal", None)
-    ledger = http_request.app.state.ledger
-    if rt.quota is not None:
-        ledger = rt.quota.charging(ledger)
     cost = charge_response(rt.controller, res, principal, ledger=ledger)
     body = embedding_body(res, request.encoding_format)
     body["routellm"] = {"path": res._hidden_params["routellm_path"], **cost}
     return settle(trail, JSONResponse(content=body), "served", 200, res=res, **cost)
+
+
+def _embedding_failure(e: Exception, request_id: str) -> tuple[Any, str, int, str]:
+    """`(response, outcome, status, reason)` for an embedding call that raised `e`."""
+    if isinstance(e, PolicyDenied):
+        response = JSONResponse(ErrorResponse(message=str(e)).model_dump(), status_code=e.status)
+        return response, "refused", e.status, "policy_denied"
+    if isinstance(e, RoutingError):
+        response = JSONResponse(ErrorResponse(message=str(e)).model_dump(), status_code=400)
+        return response, "refused", 400, "routing_error"
+    if isinstance(e, EndpointsCooling):
+        return _cooling_response(e, request_id), "failed", 503, "endpoints_cooling"
+    logging.getLogger(__name__).error(
+        f"Embedding failed (request id {request_id}): {type(e).__name__}: {e!s}"
+    )
+    response = JSONResponse({"object": "error", **_error_body(request_id)}, status_code=502)
+    return response, "failed", 502, "provider_error"
 
 
 @api.get("/v1/models", dependencies=[fastapi.Depends(require_principal)])
