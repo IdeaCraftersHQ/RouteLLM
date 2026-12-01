@@ -6,7 +6,11 @@ directly: that module is real, torch-free, and holds the backing dict
 the stubbed module re-exports.
 """
 
+import importlib
 import logging
+import sys
+import textwrap
+from contextlib import contextmanager
 
 import pytest
 
@@ -54,16 +58,39 @@ def _broken_load():
     raise ImportError("no module named 'nope'")
 
 
-@pytest.fixture(autouse=True)
-def clean_registry():
-    """Snapshot registry + failures, run on a clean slate, restore after."""
+@contextmanager
+def isolated_router_registry():
+    """Empty the registry and failures; on exit, put the saved content back.
+
+    `ROUTER_CLS` is cleared and refilled in place, never rebound, since
+    `routellm.routers.routers` re-exports the same dict. A module first
+    imported inside the window registers into the empty registry and
+    stays imported, so its `register_router` never runs again: such
+    registrations are carried into the restored registry. What a test
+    registers itself (its module was loaded before) is dropped.
+    """
     saved_cls = dict(ROUTER_CLS)
     saved_failures = dict(discovery_failures)
+    loaded = set(sys.modules)
     reset_registry()
-    yield
-    reset_registry()
-    ROUTER_CLS.update(saved_cls)
-    discovery_failures.update(saved_failures)
+    try:
+        yield
+    finally:
+        new = set(sys.modules) - loaded
+        carried = {name: cls for name, cls in ROUTER_CLS.items() if cls.__module__ in new}
+        reset_registry()
+        ROUTER_CLS.update(saved_cls)
+        discovery_failures.update(saved_failures)
+        for name, cls in carried.items():
+            ROUTER_CLS.setdefault(name, cls)
+            discovery_failures.pop(name, None)
+
+
+@pytest.fixture(autouse=True)
+def clean_registry():
+    """Run each test on a clean registry, restored after."""
+    with isolated_router_registry():
+        yield
 
 
 @pytest.fixture
@@ -291,3 +318,29 @@ def test_route_calling_super_does_not_recurse():
     assert router.route("prompt", 0.5, pair) == "s"
     assert router.route_with_score("prompt", 0.5, pair) == ("s", None)
     assert router.calls == 2
+
+
+def test_a_module_first_imported_in_an_isolated_window_stays_registered(tmp_path, monkeypatch):
+    (tmp_path / "late_router_mod.py").write_text(
+        textwrap.dedent(
+            """
+            from routellm.routers.registry import register_router
+
+            @register_router("late_mod")
+            class LateModRouter:
+                pass
+            """
+        )
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        with isolated_router_registry():
+            register_router("own", DummyRouter)
+            importlib.import_module("late_router_mod")
+            assert set(ROUTER_CLS) == {"own", "late_mod"}
+        assert ROUTER_CLS["late_mod"].__module__ == "late_router_mod"
+        assert "own" not in ROUTER_CLS
+    finally:
+        ROUTER_CLS.pop("late_mod", None)
+        sys.modules.pop("late_router_mod", None)
