@@ -41,6 +41,54 @@ every worker sharing the file. An entry larger than `max_bytes` on its
 own is not stored. A cap lowered between restarts is applied when the
 cache opens, in batches.
 
+### Recording hits
+
+A hit does not write. Writing its use at once would take SQLite's write
+lock, and the hit would wait behind any other worker's write, up to the
+10 s busy timeout. Each worker instead keeps the keys it has served in
+memory, in hit order, and writes them later, in transactions of 100
+keys:
+
+- every second, from the same background task as the sweep, in a
+  worker thread;
+- inside the worker's next write, before that write evicts anything;
+- early, in a background thread, once 2048 keys are pending;
+- when the server stops.
+
+A key hit several times between two flushes is written once, at its
+latest place in the order. At most 4096 distinct keys are pending; a
+hit past that drops the oldest pending use (that entry keeps its older
+place in the order) and never waits. A flush that fails is logged and
+retried at the next one, its keys kept. A flush only updates entries
+that still exist: a use of an entry evicted, expired or invalidated in
+the meantime is dropped, never brought back.
+
+What this guarantees for eviction:
+
+- A worker never evicts an entry it has served as if it were cold: its
+  own pending uses are written in the same transaction, before it
+  chooses what to evict.
+- Another worker sees a hit once it is flushed, normally within about a
+  second. Until then it may evict that entry as if it had not been hit.
+
+Using `Cache` from Python without the server, pending uses are written
+by the next `put`; call `cache.flush_recency()` to write them sooner,
+for instance before the process exits when other processes share the
+file. The interval and sizes are fixed; there is no config key for them.
+
+Measured with 2 and 4 processes on one file, a 2000-entry cap, keys
+drawn from 3000, 70% and 30% reads, 30 s per run, three runs of each
+interleaved with the previous release on a busy 16-core host: before,
+0.2–0.8% of hits took over 100 ms (p99.9 0.2–1.2 s, worst 1.7–7.5 s),
+all of it waiting for the write lock to record the use; after, 0–0.02%
+(p99.9 4–47 ms), the same as a run that records no use at all. A miss
+that stores waits about as long as in that run (p99 40–140 ms against
+50–90 ms with 4 processes, moving with the host's load): writes now
+take all of the lock waiting that hits used to share, not more of it. Flushing every 0.1 s, 1 s and
+5 s gave the same hit latency; one second keeps another worker's view
+of the order at most about a second behind for about one short
+transaction per second per worker.
+
 Eviction reads the oldest entries through an index and deletes a
 bounded number per write (`EVICT_BATCH`, 256); the counts it compares
 against the caps are kept by triggers, so no write scans the table.
@@ -67,7 +115,8 @@ the following sweeps and writes. There is never a single unbounded
 delete. When nothing has expired a sweep only reads, without the write
 lock, so several workers sweeping one file cost next to nothing; when
 they overlap, their deletes serialize on the lock and none removes a
-live row. The cache, and its sweeper, carry over a config reload. An
+live row. The cache, its sweeper and its pending hits carry over a config
+reload. An
 expired row therefore stays on disk at most about a minute past its
 lifetime, plus the time to drain a backlog.
 
@@ -144,7 +193,9 @@ What holds across workers:
 - The caps. Each write evicts against counters kept in the database by
   triggers, inside the same transaction as the insert, so the store is
   within its caps after every committed write whichever worker made it.
-- The eviction order. The recency clock lives in the database.
+- The eviction order, up to the last second of hits. The recency clock
+  lives in the database; each worker writes the hits it served about
+  once a second (see "Recording hits").
 - Correct answers from the semantic index. Each worker's index catches
   up at its next lookup with every insert, eviction, expiry, sweep and
   invalidation made by any worker, from a short deletion log in the
@@ -157,9 +208,10 @@ What does not:
 
 - The index's memory is per worker: each worker holds the vectors of
   the scopes it has searched, so N workers can hold up to N copies.
-- A hit whose recency update cannot get the write lock within the
-  timeout is still served but keeps its old place in the eviction
-  order.
+- A hit served by one worker and not yet flushed: another worker may
+  evict that entry as if it were cold, for up to about a second.
+- A hit is never delayed by another worker's write. A flush that cannot
+  get the write lock leaves its uses pending for the next one.
 - The file must be on a local filesystem. WAL needs shared memory
   between the processes, which network filesystems do not provide.
 
