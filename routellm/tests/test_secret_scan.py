@@ -132,6 +132,41 @@ def test_a_truncated_body_longer_than_one_chunk_is_covered_to_the_block_limit():
     assert hit.end == len(head.rstrip()) + 16384  # the block limit, past the BEGIN line
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        'tokenizer_path = "models/tokenizer-v3/tokenizer.model"',
+        'tokenizer_name = "meta-llama/Llama-3.1-8B-Instruct"',
+        "TOKENIZER_PATH=/opt/models/tok-v2/tokenizer.json",
+        'tokens_per_minute: "90000/min-burst-12000"',
+        "credentials_file: config/gcp/service-account-prod2.json",
+        'secret_file = "/run/secrets/db_password_v2.txt"',
+        "password_file: ~/.config/app/pass-2024.gpg",
+        'api_key_path: "keys/prod-2024/openai.key"',
+    ],
+)
+def test_generic_assignment_skips_file_paths_and_tokenizer_names(text):
+    assert build_scanner(None).scan(text) == []
+
+
+@pytest.mark.parametrize(
+    "around, tail",
+    [
+        ("access_token = '{}'", ""),
+        ("tokenValue: {}", ""),
+        ("GITHUB_TOKEN={}", ""),
+        ("auth_token_v2 = {}", ""),
+        ("client_secret: {}/x9", "/x9"),  # a slash, but no file extension
+        ("secret_key = {}.v2", ".v2"),  # an extension-like end, but no slash
+    ],
+)
+def test_generic_assignment_still_finds_token_names_and_slashed_values(around, tail):
+    secret = value("generic_assignment", 7)
+    text = around.format(secret)
+    found = [(h.name, text[h.start : h.end]) for h in build_scanner(None).scan(text)]
+    assert found == [("generic_assignment", secret + tail)]
+
+
 def test_the_aws_secret_needs_its_context_word():
     secret = value("aws_secret_access_key")
     assert build_scanner(None).scan(f"aws_secret_access_key: {secret}")

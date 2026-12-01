@@ -130,7 +130,7 @@ redact:
 | `jwt` | three base64url parts, header and payload starting `eyJ` |
 | `bearer_token` | the value after `Bearer`, 20 characters or more, entropy at least 3.0 |
 | `connection_string_password` | the password in `scheme://user:password@host` |
-| `generic_assignment` | a value of 20 to 512 characters holding a digit, entropy at least 3.5, assigned (`=`, `:`, `:=`, `=>`) to a name holding `secret`, `password`, `pwd`, `token`, `api_key`, `access_key`, `auth_key`, `private_key` or `credential` |
+| `generic_assignment` | a value of 20 to 512 characters holding a digit, entropy at least 3.5, assigned (`=`, `:`, `:=`, `=>`) to a name holding `secret`, `password`, `pwd`, `token`, `api_key`, `access_key`, `auth_key`, `private_key` or `credential`; not a file path (a `/` and a file extension at the end), and not `token` as the start of a longer word (`tokenizer_name`, `tokens_per_minute`) |
 
 A captured value that is a placeholder is never a secret: `<password>`,
 `${DB_PASSWORD}`, `{{ token }}`, `****`, `changeme`, `example`. Each
@@ -181,19 +181,25 @@ go out as written. A YAML anchor keeps the two in step, as above.
 python -m routellm.redact.harness --config routellm/tests/fixtures/redact/harness.yaml --out report.json
 ```
 
-On the shipped corpus (`secret.jsonl`: 31 prompts, fr and en, at least
-one per built-in, 32 secrets; `secret_negatives.jsonl`: 24 realistic
-negatives such as UUIDs, git SHAs, hashes, base64 image data, long
-identifiers, code naming `api_key` with no value, placeholders), with
-every built-in on:
+On the shipped corpus (`secret.jsonl`: 33 prompts, fr and en, at least
+one per built-in, an encrypted key block whole and cut off, 34 secrets;
+`secret_negatives.jsonl`: 32 realistic negatives such as UUIDs, git
+SHAs, hashes, base64 image data, long identifiers, code naming
+`api_key` with no value, placeholders, file paths and tokenizer names
+assigned to secret-like names), with every built-in on:
 
 | Category | Secrets | Recall | Precision | False-positive rate |
 |----------|---------|--------|-----------|---------------------|
-| `secret` | 32 | 1.00 | 0.97 | 0.006 (1 of 159 documents without a secret) |
+| `secret` | 34 | 1.00 | 1.00 | 0.000 (0 of 167 documents without a secret) |
 
-The one false positive is a path assigned to a name holding `token`
-(`tokenizer_path = "models/tokenizer-v3/tokenizer.model"`), from
-`generic_assignment`; disable it where such code is common. The
+Without the two exclusions of `generic_assignment` (file paths, `token`
+as the start of a longer word), eight of those negatives are flagged
+(precision 0.81, false-positive rate 0.048): paths such as
+`secret_file = "/run/secrets/db_password_v2.txt"` and
+`tokenizer_path = "models/tokenizer-v3/tokenizer.model"`, and the model
+name in `tokenizer_name = "meta-llama/Llama-3.1-8B-Instruct"`. Either
+rule alone leaves some: the path rule the model name, the name rule
+every path under a name such as `secret_file` or `api_key_path`. The
 positives are built when the corpus loads, from a prefix and a body
 drawn from a generator seeded by the line id (`{{secret:<kind>}}` in a
 `template` line, see `routellm/redact/harness_secrets.py`): no committed

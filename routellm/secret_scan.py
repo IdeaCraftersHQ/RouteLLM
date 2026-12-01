@@ -235,9 +235,18 @@ def _block_end(text: str, header: re.Match, ends: list[tuple[int, int, str]]) ->
 # position only where a token can begin, which keeps it linear.
 _L = r"(?<![A-Za-z0-9_-])"
 _R = r"(?![A-Za-z0-9_-])"
+# `token` as the start of a longer word (`tokenizer`, `tokens_per_minute`)
+# names something else: the next letter must not continue it in its case.
+_TOKEN = r"token(?-i:(?<=n)(?![a-z])|(?<=N)(?![A-Z]))"
 _SECRET_WORDS = (
-    r"(?:secret|passw(?:or)?d|passwd|pwd|token|api_?key|apikey|api-key|access_?key"
+    rf"(?:secret|passw(?:or)?d|passwd|pwd|{_TOKEN}|api_?key|apikey|api-key|access_?key"
     r"|auth_?key|private_?key|credentials?)"
+)
+_VALUE = r"[A-Za-z0-9+/_.~=-]"
+# A file path (a `/`, then a file extension at the end) names where a
+# secret is kept, not the secret.
+_NOT_PATH = (
+    rf"(?![A-Za-z0-9+_.~=-]{{0,511}}/{_VALUE}{{0,510}}\.[A-Za-z][A-Za-z0-9]{{0,7}}(?!{_VALUE}))"
 )
 
 #: The built-in matchers, in the order they run.
@@ -289,8 +298,7 @@ BUILTINS: tuple[Matcher, ...] = (
     Matcher(
         "generic_assignment",
         rf"{_SECRET_WORDS}[A-Za-z0-9_.-]{{0,40}}[\"']{{0,1}}[ \t]{{0,4}}(?::=|=>|=|:)[ \t]{{0,4}}"
-        r"[\"'`]{0,1}(?=[A-Za-z0-9+/_.~=-]{0,511}[0-9])([A-Za-z0-9+/_.~=-]{20,512})"
-        r"(?![A-Za-z0-9+/_.~=-])",
+        rf"[\"'`]{{0,1}}(?={_VALUE}{{0,511}}[0-9]){_NOT_PATH}({_VALUE}{{20,512}})(?!{_VALUE})",
         group=1,
         min_entropy=3.5,
         case_sensitive=False,
