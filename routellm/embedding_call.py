@@ -32,7 +32,7 @@ import struct
 from types import SimpleNamespace
 from typing import Any, Literal
 
-from litellm import aembedding
+from litellm import UnsupportedParamsError, aembedding
 from pydantic import BaseModel, Field, field_validator
 
 from routellm import telemetry
@@ -274,6 +274,12 @@ async def embed(
                 ),
                 timeout_ms=host.endpoints.resolve(ep).timeout_ms,
             )
+        except UnsupportedParamsError:
+            # litellm refuses a parameter it does not know the model to
+            # take before any request is sent; the type says so, and no
+            # other key or retry would change it.
+            audit_note(walk=walk)
+            raise RoutingError(_unsupported(params, ep, model)) from None
         except Exception as e:
             e = payment_refusal(e) or e
             logger.warning(f"Embedding endpoint {ep} failed: {e!s}")
@@ -293,6 +299,17 @@ async def embed(
     audit_note(walk=walk)
     host._raise_exhausted([name], last_err, [])
     raise RuntimeError(f"no call was made to embedding endpoint {name!r}")
+
+
+def _unsupported(params: dict[str, Any], endpoint: str, model: str) -> str:
+    """The 400 message for a parameter litellm will not send to `model`."""
+    names = sorted(params) or ["a parameter"]
+    what = names[0] if len(names) == 1 else "one of " + ", ".join(names)
+    return (
+        f"{what} is not supported for endpoint {endpoint!r} (model {model!r}): litellm "
+        "does not know this model to take it, so nothing was sent upstream. Drop it "
+        "from the request, or list it in the endpoint's extra.allowed_openai_params."
+    )
 
 
 def _attach(host, res, tier, used, key, walk, labels):

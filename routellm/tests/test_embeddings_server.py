@@ -336,6 +336,47 @@ emit({{"sent": sent, "events": events(), "L": hits("L"),
     assert {"unauthorized", "class_refused", "invalid_request", "loop_detected"} <= set(reasons)
 
 
+_DIMS_ENDPOINT = """
+cfg["endpoints"]["emb_dims"] = ep("emb-dims", "V", ["local", "jur:ca"],
+                                  extra={"max_retries": 0, "allowed_openai_params": ["dimensions"]})
+open(os.environ["ROUTELLM_SYSTEM_CONFIG"], "w").write(json.dumps(cfg))
+"""
+
+
+def test_dimensions_litellm_will_not_send_is_a_400_before_any_call(tmp_path):
+    out, _ = _run(
+        tmp_path,
+        """
+sent = {
+    "dims": embed("emb_cloud", "x", dimensions=8),
+    "dims_keys": embed("emb_keys", "x", dimensions=8),
+    "dims_user": embed("emb_cloud", "x", dimensions=8, user="u-1"),
+    "allowed": embed("emb_dims", "x", dimensions=8),
+}
+emit({"sent": sent, "events": events(), "V": hits("V"),
+      "others": {n: len(UP[n].hits) for n in ("C", "K1", "K2")}})
+""",
+        setup=_DIMS_ENDPOINT,
+    )
+    sent = out["sent"]
+    assert {k: v[0] for k, v in sent.items()} == {
+        "dims": 400,
+        "dims_keys": 400,
+        "dims_user": 400,
+        "allowed": 200,
+    }
+    message = sent["dims"][1]["message"]
+    assert message.startswith("dimensions is not supported for endpoint 'emb_cloud'")
+    assert "'openai/emb-cloud'" in message
+    assert "one of dimensions, user" in sent["dims_user"][1]["message"]
+    # Refused inside litellm: neither the endpoint nor any of its keys was called.
+    assert out["others"] == {"C": 0, "K1": 0, "K2": 0}
+    reasons = [(e["outcome"], e["reason"]) for e in out["events"][:3]]
+    assert reasons == [("refused", "routing_error")] * 3
+    # An endpoint that allows the parameter sends it.
+    assert [h["body"]["dimensions"] for h in out["V"]] == [8]
+
+
 def test_key_rotation_retries_and_failure_classes_on_a_failing_upstream(tmp_path):
     out, logs = _run(
         tmp_path,

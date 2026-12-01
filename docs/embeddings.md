@@ -49,8 +49,15 @@ once it declares `embeddings: true`.
 | `user` | forwarded to the upstream |
 
 Any other field is ignored and not forwarded. `dimensions` goes through
-litellm, which refuses it for a model it does not know to take it; that
-refusal fails the request like any upstream error (`502`).
+litellm, which refuses it for a model it does not know to take it (for
+an `openai/` endpoint, any model but `text-embedding-3-*`). That refusal
+happens before anything is sent: the request is answered `400`, naming
+the parameter, the endpoint and its model, and no upstream or key is
+called. An endpoint whose model does take it lists it in its `extra`:
+
+```yaml
+    extra: {allowed_openai_params: [dimensions]}
+```
 
 The answer is the OpenAI shape: `object: list`, one `data` entry per
 input (`object: embedding`, `index`, `embedding`), the upstream's
