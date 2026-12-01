@@ -6,7 +6,6 @@ and the semantic cache that embed, and that both really call the
 configured endpoint (a loopback fake; nothing leaves the host).
 """
 
-import importlib.util
 import logging
 import os
 import subprocess
@@ -283,10 +282,7 @@ def test_startup_logs_the_endpoint_and_its_reach(fake, caplog):
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(
-    importlib.util.find_spec("torch") is None,
-    reason="router module imports torch",
-)
+@pytest.mark.needs("ml")  # the router module imports torch
 def test_router_and_server_import_without_openai_key():
     env = {k: v for k, v in os.environ.items() if k != "OPENAI_API_KEY"}
     env["PYTHONPATH"] = "."

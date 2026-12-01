@@ -32,6 +32,7 @@ from litellm.types.utils import (
 
 from routellm.adapters import AdapterRefusal
 from routellm.adapters.gemini import GeminiAdapter
+from routellm.tests import optional
 from routellm.tests.adapters.conformance import (
     KEY,
     PNG_B64,
@@ -331,8 +332,8 @@ def test_openai_models_route_is_untouched(harness):
 
 @pytest.fixture
 def sdk(harness):
-    genai = pytest.importorskip("google.genai")
-    types = pytest.importorskip("google.genai.types")
+    genai = optional.importorskip("google.genai", "adapters")
+    types = optional.importorskip("google.genai.types", "adapters")
 
     def make(version="v1beta"):
         return genai.Client(

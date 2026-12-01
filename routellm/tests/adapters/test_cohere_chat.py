@@ -15,6 +15,7 @@ import pytest
 
 from routellm.adapters import Call, Route
 from routellm.adapters.cohere import CohereAdapter
+from routellm.tests import optional
 from routellm.tests.adapters.conformance import (
     KEY,
     PNG_B64,
@@ -566,7 +567,7 @@ def test_litellm_still_maps_the_v2_request_by_these_names():
 
 @pytest.fixture
 def client(harness):
-    cohere = pytest.importorskip("cohere")
+    cohere = optional.importorskip("cohere", "adapters")
     return cohere.ClientV2(api_key=KEY, base_url=harness.base)
 
 
@@ -636,7 +637,7 @@ def test_sdk_refusal_is_a_bad_request(harness, client):
 
 
 def test_sdk_bad_key_is_unauthorized(harness):
-    cohere = pytest.importorskip("cohere")
+    cohere = optional.importorskip("cohere", "adapters")
     from cohere.core.api_error import ApiError
 
     bad = cohere.ClientV2(api_key="sk-not-a-key", base_url=harness.base)

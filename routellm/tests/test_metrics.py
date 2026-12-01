@@ -11,10 +11,10 @@ import sys
 import pytest
 
 from routellm.config import ConfigError
+from routellm.tests import optional
 from routellm.tests.test_audit_server import CANARY, KEY_A, KEY_B, _run
 
 SESSION = "SESSION-7c41e0"
-NEEDS_EXTRA = "the metrics extra is not installed: pip install -e '.[metrics]'"
 ENABLED = {"metrics": {"enabled": True}}
 
 #: Every label name a scrape may carry; `le` is the histogram bucket.
@@ -38,7 +38,7 @@ def scrape(key="{KEY_A}"):
 
 
 def _families(text: str):
-    parser = pytest.importorskip("prometheus_client.parser")
+    parser = optional.importorskip("prometheus_client.parser", "metrics")
     return list(parser.text_string_to_metric_families(text))
 
 
@@ -131,7 +131,7 @@ def test_server_without_the_package_fails_at_startup(monkeypatch, tmp_path):
 
 
 def _metrics(**config):
-    pytest.importorskip("prometheus_client")
+    optional.importorskip("prometheus_client", "metrics")
     from types import SimpleNamespace
 
     from routellm.cost import Ledger
@@ -255,7 +255,7 @@ emit({{"served": r.status_code, "with_key": scrape(), "without_key": scrape(None
 
 @pytest.mark.slow
 def test_routed_request_cache_hit_and_sticky_series(tmp_path):
-    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    optional.importorskip("prometheus_client", "metrics")
     out = _run(
         tmp_path,
         _SCRAPE
@@ -304,7 +304,7 @@ emit({{"s": [r1.status_code, r2.status_code, odd.status_code], "scrape": scrape(
 
 @pytest.mark.slow
 def test_fallback_and_cooling_series(tmp_path):
-    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    optional.importorskip("prometheus_client", "metrics")
     out = _run(
         tmp_path,
         _SCRAPE
@@ -336,7 +336,7 @@ emit({{"s": r.status_code, "fallback": after_fallback, "cooling": scrape()}})
 
 @pytest.mark.slow
 def test_retries_in_place_are_counted_without_tracing_or_its_extra(monkeypatch, tmp_path):
-    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    optional.importorskip("prometheus_client", "metrics")
     from routellm.tests import test_audit_server
 
     preamble = _NO_OTEL.replace("{", "{{").replace("}", "}}") + test_audit_server._PREAMBLE
@@ -365,7 +365,7 @@ emit({{"s": r.status_code, "hits": [len(A.hits), len(B.hits)], "scrape": scrape(
 
 @pytest.mark.slow
 def test_a_fallback_is_not_counted_as_a_retry(tmp_path):
-    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    optional.importorskip("prometheus_client", "metrics")
     out = _run(
         tmp_path,
         _SCRAPE
@@ -429,7 +429,7 @@ def ask(text):
 
 @pytest.mark.slow
 def test_a_rule_or_middleware_pair_is_counted_by_side_and_has_a_baseline(tmp_path):
-    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    optional.importorskip("prometheus_client", "metrics")
     out = _run(
         tmp_path,
         _SCRAPE
@@ -471,7 +471,7 @@ emit({"answers": answers, "events": events(), "scrape": scrape(None)})
 
 @pytest.mark.slow
 def test_refusals_are_counted_and_the_scrape_needs_a_key(tmp_path):
-    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    optional.importorskip("prometheus_client", "metrics")
     out = _run(
         tmp_path,
         _SCRAPE
@@ -497,7 +497,7 @@ emit({{"s": [no_key.status_code, not_allowed.status_code], "anon": scrape(None),
 
 @pytest.mark.slow
 def test_streamed_request_with_the_data_class_label(tmp_path):
-    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    optional.importorskip("prometheus_client", "metrics")
     out = _run(
         tmp_path,
         _SCRAPE
@@ -521,7 +521,7 @@ emit({{"s": r.status_code, "done": any("[DONE]" in ln for ln in lines), "scrape"
 
 @pytest.mark.slow
 def test_stream_that_fails_after_its_first_chunk_is_counted_failed(tmp_path):
-    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    optional.importorskip("prometheus_client", "metrics")
     out = _run(
         tmp_path,
         _SCRAPE
@@ -542,7 +542,7 @@ emit({{"scrape": scrape()}})
 
 @pytest.mark.slow
 def test_two_apps_in_one_process_keep_their_own_counters(tmp_path):
-    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    optional.importorskip("prometheus_client", "metrics")
     # `a` is priced; every prompt differs, so none is a cache hit.
     out = _run(
         tmp_path,

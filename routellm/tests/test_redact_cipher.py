@@ -2,7 +2,6 @@
 
 import base64
 import builtins
-import importlib.util
 import os
 import sqlite3
 import stat
@@ -14,10 +13,7 @@ from routellm.redact.cipher import AesGcmCipher, PlainCipher, build_cipher
 from routellm.redact.placeholders import MappingError, RedactContext, Redactor
 from routellm.redact.tokens import TokenStore
 
-pytestmark = pytest.mark.skipif(
-    importlib.util.find_spec("cryptography") is None,
-    reason="the redact-encrypt extra is not installed",
-)
+pytestmark = pytest.mark.needs("redact-encrypt")
 
 VALUE = "Jean Tremblay"
 CTX = RedactContext(principal="team-a", request_id="r1", language="fr")

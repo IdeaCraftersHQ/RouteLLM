@@ -18,8 +18,8 @@ Modes, from the environment:
   recording run refuses to start.
 
 The binary is `$XRR_BIN`, else `xrr` on `PATH`. When it is missing, or too
-old to have `http serve`, the tests skip -- unless `ROUTELLM_REQUIRE_XRR=1`,
-which turns that into a failure so a job meant to run them cannot pass
+old to have `http serve`, the tests skip -- unless `ROUTELLM_REQUIRE` lists `xrr`
+(or `ROUTELLM_REQUIRE_XRR=1`, its alias), which turns that into a failure so a job meant to run them cannot pass
 by skipping. Install: DEVELOPING.md, "Cassette tests".
 """
 
@@ -44,12 +44,13 @@ from typing import Any
 import pytest
 import yaml
 
+from routellm.tests import optional
 from routellm.tests.subproc import WAIT_DEADLINE
 
 ENV_BIN = "XRR_BIN"
 ENV_MODE = "XRR_MODE"
 ENV_UPSTREAM = "ROUTELLM_XRR_UPSTREAM"
-ENV_REQUIRE = "ROUTELLM_REQUIRE_XRR"
+ENV_REQUIRE = optional.ENV_XRR
 
 RECORD, REPLAY = "record", "replay"
 
@@ -124,16 +125,14 @@ def find_xrr() -> tuple[str | None, str | None]:
 
 
 def require_xrr(mode: str = REPLAY) -> str:
-    """The binary, or skip (fail under `ROUTELLM_REQUIRE_XRR=1` or when recording)."""
+    """The binary, or skip (fail when the `xrr` group is required, or when recording)."""
     binary, reason = find_xrr()
     if binary:
         return binary
     message = f"cassette test needs xrr: {reason}; {INSTALL_HINT}"
-    if os.environ.get(ENV_REQUIRE) == "1":
-        pytest.fail(f"{message} ({ENV_REQUIRE}=1)", pytrace=False)
     if mode == RECORD:
         pytest.fail(f"{message} ({ENV_MODE}=record)", pytrace=False)
-    pytest.skip(message)
+    optional.absent("xrr", message)
 
 
 # -- settings -----------------------------------------------------------------

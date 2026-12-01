@@ -29,6 +29,7 @@ from routellm.controller import Controller
 from routellm.endpoints import EndpointRegistry
 from routellm.routers.base import Router
 from routellm.scoring import run_async, run_sync
+from routellm.tests import optional
 from routellm.tests.test_tiers import CONFIG, _inheritance_registry
 
 GUARD_S = 10  # a wait that times out means the behaviour under test is broken
@@ -353,7 +354,7 @@ def test_run_sync_and_run_async_throw_a_failure_into_the_walk_at_the_same_point(
 
 
 def test_the_router_span_is_current_inside_the_score_and_records_the_same(monkeypatch, upstream):
-    pytest.importorskip("opentelemetry.sdk")
+    optional.importorskip("opentelemetry.sdk", "telemetry")
     from opentelemetry import trace
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 

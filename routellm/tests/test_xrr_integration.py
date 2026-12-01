@@ -19,6 +19,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from routellm.tests import optional
+
 # xrr is a declared dev dependency (see the `dev` extra), so in a correctly
 # provisioned environment this import always succeeds. When it genuinely
 # cannot, these tests SKIP.
@@ -28,9 +30,10 @@ import pytest
 # whose replay returned a hardcoded string -- so the suite stayed green
 # with the real library never running. A skip states the truth; a fake
 # green does not.
-xrr = pytest.importorskip(
+xrr = optional.importorskip(
     "xrr",
-    reason="xrr is not installed -- install the dev extra: pip install -e '.[dev]'",
+    "xrr",
+    "the xrr package is not installed -- install the dev extra: pip install -e '.[dev]'",
 )
 
 RECORD = xrr.RECORD

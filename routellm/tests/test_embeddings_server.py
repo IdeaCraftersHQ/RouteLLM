@@ -25,7 +25,6 @@ pytestmark = pytest.mark.slow
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HAVE_METRICS = importlib.util.find_spec("prometheus_client") is not None
-HAVE_TRACING = importlib.util.find_spec("opentelemetry.sdk") is not None
 CANARY = "EMBED-CANARY-51c9"
 MODEL = "text-embedding-3-small"  # litellm passes `dimensions` only for models it knows take it
 
@@ -414,7 +413,7 @@ telemetry._exporter = lambda config: MEM
 """
 
 
-@pytest.mark.skipif(not HAVE_TRACING, reason="needs the telemetry extra")
+@pytest.mark.needs("telemetry")
 def test_the_request_and_its_attempt_are_traced_as_embeddings(tmp_path):
     out, _ = _run(
         tmp_path,

@@ -21,6 +21,7 @@ import pytest
 
 from routellm.adapters import AdapterRefusal, Call
 from routellm.adapters.anthropic import AnthropicAdapter
+from routellm.tests import optional
 from routellm.tests.adapters.conformance import (
     HI,
     KEY,
@@ -1152,7 +1153,7 @@ class TestWire:
 class TestSdk:
     @pytest.fixture
     def client(self, harness):
-        sdk = pytest.importorskip("anthropic")
+        sdk = optional.importorskip("anthropic", "adapters")
         return sdk.Anthropic(base_url=harness.base, api_key=KEY, max_retries=0)
 
     def test_create(self, harness, client):
@@ -1194,7 +1195,7 @@ class TestSdk:
         assert counted.input_tokens > 0
 
     def test_bad_key_raises_the_sdks_authentication_error(self, harness):
-        sdk = pytest.importorskip("anthropic")
+        sdk = optional.importorskip("anthropic", "adapters")
         bad = sdk.Anthropic(base_url=harness.base, api_key="sk-nope", max_retries=0)
         with pytest.raises(sdk.AuthenticationError):
             bad.messages.create(
@@ -1202,7 +1203,7 @@ class TestSdk:
             )
 
     def test_refusal_raises_bad_request(self, harness):
-        sdk = pytest.importorskip("anthropic")
+        sdk = optional.importorskip("anthropic", "adapters")
         client = sdk.Anthropic(base_url=harness.base, api_key=KEY, max_retries=0)
         with pytest.raises(sdk.BadRequestError):
             client.messages.create(

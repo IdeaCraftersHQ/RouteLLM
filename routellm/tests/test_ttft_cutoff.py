@@ -25,6 +25,7 @@ from routellm.endpoints import Endpoint, EndpointRegistry, Tier
 from routellm.failures import FailureClass, FirstTokenTimeout, classify
 from routellm.resilience import Resilience, ResilienceConfig
 from routellm.streaming import RoutedStream, carries_content, open_within
+from routellm.tests import optional
 from routellm.tests.audit_fixture import audit_section
 from routellm.tests.subproc import SUBPROCESS_TIMEOUT
 
@@ -447,7 +448,7 @@ def test_expiry_is_named_in_the_audit_walk_and_the_failed_reason(tier_run):
 @pytest.mark.slow
 def test_expiry_is_a_metrics_label(tier_run):
     if "metrics" not in tier_run:
-        pytest.skip("metrics extra not installed")
+        optional.absent("metrics", "metrics extra not installed")
     series = 'routellm_candidate_failures_total{endpoint="a",failure_class="first_token_timeout"}'
     # The late stream, both-expired, and the slow headers.
     assert f"{series} 3.0" in tier_run["metrics"]
@@ -457,7 +458,7 @@ def test_expiry_is_a_metrics_label(tier_run):
 @pytest.mark.slow
 def test_expiry_is_on_the_attempt_span(tier_run):
     if "spans" not in tier_run:
-        pytest.skip("telemetry extra not installed")
+        optional.absent("telemetry", "telemetry extra not installed")
     classes = [s.get("routellm.attempt.failure_class") for s in tier_run["spans"]]
     assert "first_token_timeout" in classes
     timed = [s for s in tier_run["spans"] if s.get("routellm.attempt.failure_class")]

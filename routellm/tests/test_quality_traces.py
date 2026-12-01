@@ -9,9 +9,8 @@ import json
 import logging
 import os
 
-import pytest
-
 from routellm.quality import FineTuneConfig, QualityManager
+from routellm.tests import optional
 
 
 def _response(text: str = "hi") -> dict:
@@ -40,7 +39,7 @@ def _traces(manager: QualityManager) -> list[dict]:
 
 def test_trace_has_every_fit_required_field(tmp_path):
     """A written trace survives fit's own ingester with its text intact."""
-    pytest.importorskip("fit")
+    optional.importorskip("fit", "fit")
     from fit.training import TraceIngester
 
     manager = _manager(tmp_path)

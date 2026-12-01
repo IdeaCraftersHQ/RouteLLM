@@ -16,6 +16,7 @@ from routellm.quality_scores import (
     load_traces,
     score_traces,
 )
+from routellm.tests import optional
 
 
 def _trace(trace_id: str, prompt: str = "hello", output: str = "hi", **routellm):
@@ -56,7 +57,7 @@ def _rows(path):
 
 
 def test_composite_spec_scores_every_trace(tmp_path):
-    pytest.importorskip("fit")
+    optional.importorskip("fit", "fit")
 
     traces = _write(tmp_path / "traces", _trace("trace-1"), _trace("trace-2"), _trace("trace-3"))
     out = tmp_path / "scores.jsonl"
@@ -107,7 +108,7 @@ def test_judge_spec_refused_without_allow_llm(tmp_path):
 
 
 def test_rubric_scorer_is_deterministic(tmp_path, monkeypatch):
-    pytest.importorskip("fit")
+    optional.importorskip("fit", "fit")
 
     def _explode(*args, **kwargs):
         raise AssertionError("a rubric scorer must not touch the network")
@@ -224,7 +225,7 @@ def null_scorer():
 
 def test_the_rubric_breakdown_agrees_with_the_score(tmp_path):
     """fit matches case-insensitively, so the breakdown must too."""
-    pytest.importorskip("fit")
+    optional.importorskip("fit", "fit")
 
     rubric = tmp_path / "rubric.yaml"
     rubric.write_text('patterns:\n  - ["\\\\bfirst\\\\b", 1.0]\n')
@@ -413,7 +414,7 @@ def test_cli_a_broken_scorer_spec_names_the_offending_input(tmp_path, capsys, sp
 
 
 def test_cli_a_malformed_rubric_names_the_file(tmp_path, capsys):
-    pytest.importorskip("fit")
+    optional.importorskip("fit", "fit")
 
     rubric = tmp_path / "rubric.yaml"
     rubric.write_text("just a string\n")

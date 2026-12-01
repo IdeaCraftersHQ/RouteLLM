@@ -9,6 +9,7 @@ import urllib.request
 
 import pytest
 
+from routellm.tests import optional
 from routellm.tests import xrr_upstream as xu
 from routellm.tests.cassette_world import MODEL
 
@@ -16,6 +17,7 @@ from routellm.tests.cassette_world import MODEL
 @pytest.fixture
 def no_xrr(monkeypatch, tmp_path):
     monkeypatch.delenv(xu.ENV_BIN, raising=False)
+    monkeypatch.delenv(optional.ENV, raising=False)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     xu._probe.cache_clear()
     yield
@@ -31,8 +33,10 @@ def test_a_missing_binary_skips_and_says_how_to_install(no_xrr, monkeypatch):
 
 def test_a_missing_binary_fails_when_required(no_xrr, monkeypatch):
     monkeypatch.setenv(xu.ENV_REQUIRE, "1")
-    with pytest.raises(pytest.fail.Exception) as caught:
+    # Catch a skip too: one escaping here would report this test skipped, not failed.
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception)) as caught:
         xu.require_xrr()
+    assert caught.type is pytest.fail.Exception
     assert xu.ENV_REQUIRE in str(caught.value)
 
 

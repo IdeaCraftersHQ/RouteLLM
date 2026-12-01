@@ -7,6 +7,7 @@ import pytest
 from routellm.redact import harness
 from routellm.redact.harness import end_to_end, load_canaries, run
 from routellm.redact.harness_world import CONTROL
+from routellm.tests import optional
 
 RAW = {"engine": "patterns", "client_id_patterns": [r"ACME-\d{5}"]}
 CANARIES = load_canaries()
@@ -171,7 +172,7 @@ def test_the_report_is_stamped_and_opens_the_gate(report, tmp_path):
 
 @pytest.mark.slow
 def test_the_store_is_scanned_under_aes_gcm(tmp_path):
-    pytest.importorskip("cryptography")
+    optional.importorskip("cryptography", "redact-encrypt")
     key = tmp_path / "k"
     import base64
     import os

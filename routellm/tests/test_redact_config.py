@@ -1,6 +1,5 @@
 """The `redact:` config section: what it builds and what stops startup."""
 
-import importlib.util
 import os
 import stat
 
@@ -58,9 +57,7 @@ def test_it_runs_before_the_user_s_transforms(tmp_path):
     assert isinstance(built[0], RedactTransform)
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("cryptography") is None, reason="the redact-encrypt extra is absent"
-)
+@pytest.mark.needs("redact-encrypt")
 def test_aes_gcm_is_selected_by_config(tmp_path):
     import base64
 

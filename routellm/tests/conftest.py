@@ -17,6 +17,7 @@ those keep working unchanged.
 import pytest
 
 import routellm.config as cfg
+from routellm.tests import optional
 
 try:
     import resource
@@ -44,12 +45,13 @@ def nofile_soft_target(soft: int, hard: int, infinity: int) -> int | None:
 
 
 def pytest_configure(config):
-    """Raise the soft open-file limit for this process and its children.
+    """Check `ROUTELLM_REQUIRE` names known groups; raise the soft open-file limit for this process and its children.
 
     Multi-file server runs exhaust 256 descriptors (the macOS default in
     ssh sessions) and fail with spurious connection errors. Subprocess
     servers inherit the raised limit. Best effort: a refusal is ignored.
     """
+    optional.requested()
     if resource is None:
         return
     try:
@@ -61,44 +63,26 @@ def pytest_configure(config):
         pass
 
 
-def _pairing_installed() -> bool:
-    try:
-        from hop import aim  # noqa: F401
-    except ImportError:
-        return False
-    return True
+#: Markers that name an optional group directly; `needs(<group>)` names any.
+GROUP_MARKERS = ("pairing", "redact")
 
 
-def _redact_installed() -> bool:
-    """The `redact` extra and both default spaCy models are present."""
-    try:
-        import presidio_analyzer  # noqa: F401
-        import spacy.util
-    except ImportError:
-        return False
-    from routellm.redact.presidio_adapter import DEFAULT_MODELS
-
-    return all(spacy.util.is_package(m) for m in DEFAULT_MODELS.values())
+def _groups(item) -> list[str]:
+    named = [m.args[0] for m in item.iter_markers("needs")]
+    named += [g for g in GROUP_MARKERS if item.get_closest_marker(g)]
+    return list(dict.fromkeys(named))
 
 
-def pytest_collection_modifyitems(config, items):
-    """Skip tests that need an optional extra when it is absent.
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Skip a test whose optional group is absent; fail it when the group is required.
 
-    A test that needs an optional extra must skip, naming the extra,
-    rather than fail with a bare `ModuleNotFoundError`.
+    A test that needs an optional extra must skip, naming what to install,
+    rather than fail with a bare `ModuleNotFoundError`; under
+    `ROUTELLM_REQUIRE` (see `optional.py`) a listed group must run.
     """
-    if not _pairing_installed():
-        skip = pytest.mark.skip(reason="needs the 'pairing' extra: pip install 'routellm[pairing]'")
-        for item in items:
-            if item.get_closest_marker("pairing"):
-                item.add_marker(skip)
-    if not _redact_installed():
-        skip = pytest.mark.skip(
-            reason="needs the 'redact' extra and its spaCy models: see docs/redact.md"
-        )
-        for item in items:
-            if item.get_closest_marker("redact"):
-                item.add_marker(skip)
+    for group in _groups(item):
+        optional.check(group)
 
 
 @pytest.fixture(autouse=True)

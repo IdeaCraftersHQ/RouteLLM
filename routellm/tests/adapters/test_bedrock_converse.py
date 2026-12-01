@@ -19,6 +19,7 @@ from routellm.adapters import AdapterRefusal, Call
 from routellm.adapters import bedrock as bedrock_module
 from routellm.adapters.bedrock import BedrockConverse
 from routellm.adapters.eventstream import encode_message
+from routellm.tests import optional
 from routellm.tests.adapters.conformance import (
     KEY,
     PNG_B64,
@@ -638,7 +639,7 @@ def test_stream_failure_is_an_exception_frame_without_terminator(harness):
 
 
 def test_encoder_round_trips_through_botocore():
-    buffer_module = pytest.importorskip("botocore.eventstream")
+    buffer_module = optional.importorskip("botocore.eventstream", "adapters")
     wire = encode_message({":event-type": "x", ":message-type": "event"}, b'{"a":1}')
     wire += encode_message({":event-type": "y"}, b"")
     buffer = buffer_module.EventStreamBuffer()
@@ -651,7 +652,7 @@ def test_encoder_round_trips_through_botocore():
 
 @pytest.mark.parametrize("offset", [0, 9, 14, -1])
 def test_corrupted_frames_fail_the_crc(offset):
-    buffer_module = pytest.importorskip("botocore.eventstream")
+    buffer_module = optional.importorskip("botocore.eventstream", "adapters")
     wire = bytearray(encode_message({":event-type": "x"}, b"payload"))
     wire[offset] ^= 0xFF
     buffer = buffer_module.EventStreamBuffer()
@@ -672,7 +673,7 @@ def test_own_decoder_rejects_what_botocore_rejects():
 
 @pytest.fixture
 def runtime(harness):
-    boto3 = pytest.importorskip("boto3")
+    boto3 = optional.importorskip("boto3", "adapters")
     from botocore.config import Config
 
     client = boto3.client(

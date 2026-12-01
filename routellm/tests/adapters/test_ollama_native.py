@@ -13,6 +13,7 @@ import pytest
 
 from routellm.adapters import Call, Route
 from routellm.adapters.ollama import OllamaAdapter
+from routellm.tests import optional
 from routellm.tests.adapters.conformance import (
     KEY,
     PNG_B64,
@@ -519,7 +520,7 @@ def test_chat_completions_route_is_untouched(harness):
 
 @pytest.fixture
 def client(harness):
-    ollama = pytest.importorskip("ollama")
+    ollama = optional.importorskip("ollama", "adapters")
     return ollama.Client(host=harness.base, headers=AUTH)
 
 
@@ -579,7 +580,7 @@ def test_client_list_and_show(client):
 
 
 def test_client_errors(client, harness):
-    ollama = pytest.importorskip("ollama")
+    ollama = optional.importorskip("ollama", "adapters")
     with pytest.raises(ollama.ResponseError) as missing:
         client.show("nope")
     assert missing.value.status_code == 404

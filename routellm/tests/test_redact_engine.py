@@ -13,6 +13,7 @@ import pytest
 
 from routellm import redact
 from routellm.redact.recognizers import analyze_patterns
+from routellm.tests import optional
 
 
 @pytest.fixture
@@ -70,8 +71,8 @@ def test_missing_extra_is_a_clear_error(monkeypatch):
 
 
 def test_missing_model_is_an_error_not_a_download(monkeypatch):
-    pytest.importorskip("presidio_analyzer")
-    spacy_util = pytest.importorskip("spacy.util")
+    optional.importorskip("presidio_analyzer", "redact")
+    spacy_util = optional.importorskip("spacy.util", "redact")
     monkeypatch.setattr(spacy_util, "is_package", lambda name: False)
     redact._cache.clear()
     with pytest.raises(redact.RedactUnavailable, match="never downloads"):
@@ -79,7 +80,7 @@ def test_missing_model_is_an_error_not_a_download(monkeypatch):
 
 
 def test_unknown_config_key_rejected():
-    pytest.importorskip("presidio_analyzer")
+    optional.importorskip("presidio_analyzer", "redact")
     with pytest.raises(ValueError, match="unknown key"):
         redact.build_analyzer({"client_ids": []})
 

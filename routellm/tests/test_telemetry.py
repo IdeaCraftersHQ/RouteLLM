@@ -11,12 +11,11 @@ import pytest
 
 from routellm.config import ConfigError
 from routellm.server_config import build_telemetry_config
-from routellm.tests import test_audit_server
+from routellm.tests import optional, test_audit_server
 from routellm.tests.test_audit_server import CANARY, KEY_A, KEY_B, _run
 
 pytestmark = pytest.mark.slow
 
-NEEDS_EXTRA = "the telemetry extra is not installed: pip install -e '.[telemetry]'"
 
 # Swaps the exporter before the app's lifespan configures telemetry, and
 # gives the case body `spans()`: every finished span, as plain data.
@@ -88,7 +87,7 @@ OPEN = {"X-Data-Class": "open"}
 def _traced(monkeypatch, tmp_path, body, *, telemetry=None, insert=_MEMORY, **kwargs):
     """Run `body` in the app with `telemetry:` set (enabled by default)."""
     if insert is _MEMORY:
-        pytest.importorskip("opentelemetry.sdk", reason=NEEDS_EXTRA)
+        optional.importorskip("opentelemetry.sdk", "telemetry")
     monkeypatch.setattr(
         test_audit_server,
         "_PREAMBLE",
@@ -434,7 +433,7 @@ def test_capture_content_never_keeps_text_for_a_class_that_is_not_raw(monkeypatc
 
 @pytest.fixture
 def memory(monkeypatch):
-    pytest.importorskip("opentelemetry.sdk", reason=NEEDS_EXTRA)
+    optional.importorskip("opentelemetry.sdk", "telemetry")
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     from routellm import telemetry
@@ -495,7 +494,7 @@ def test_hooks_do_nothing_once_shut_down(memory):
 
 def test_metrics_and_tracing_together_count_and_trace_a_streamed_request(monkeypatch, tmp_path):
     """Both wrap the stream's end; neither may swallow the other's signal."""
-    pytest.importorskip("prometheus_client")
+    optional.importorskip("prometheus_client", "metrics")
     from routellm.tests.test_metrics import _SCRAPE, value
 
     body = (

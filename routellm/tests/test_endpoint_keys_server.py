@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from routellm.tests import optional
 from routellm.tests.audit_fixture import audit_section
 from routellm.tests.fake_upstream import FakeUpstream
 from routellm.tests.subproc import SUBPROCESS_TIMEOUT
@@ -63,8 +64,8 @@ print("@@RESULT@@" + json.dumps(out))
 
 
 def _serve(tmp_path, config):
-    pytest.importorskip("opentelemetry.sdk")
-    pytest.importorskip("prometheus_client")
+    optional.importorskip("opentelemetry.sdk", "telemetry")
+    optional.importorskip("prometheus_client", "metrics")
     audit = audit_section(tmp_path)
     config = {
         **config,

@@ -13,6 +13,7 @@ import pytest
 
 from routellm.adapters import AdapterRefusal, Call
 from routellm.adapters.bedrock_invoke import BedrockInvoke
+from routellm.tests import optional
 from routellm.tests.adapters.conformance import (
     HI,
     KEY,
@@ -365,7 +366,7 @@ def test_count_tokens_refusals(harness, payload):
 
 
 def test_frames_round_trip_through_botocore(harness):
-    buffer_module = pytest.importorskip("botocore.eventstream")
+    buffer_module = optional.importorskip("botocore.eventstream", "adapters")
     harness.upstream.mode = "echo"
     response = invoke(harness, anthropic_body(), verb="invoke-with-response-stream")
     buffer = buffer_module.EventStreamBuffer()
@@ -381,7 +382,7 @@ def test_frames_round_trip_through_botocore(harness):
 
 @pytest.fixture
 def runtime(harness):
-    boto3 = pytest.importorskip("boto3")
+    boto3 = optional.importorskip("boto3", "adapters")
     from botocore.config import Config
 
     client = boto3.client(
@@ -446,7 +447,7 @@ def test_boto3_error_code(harness, runtime):
 
 def test_boto3_count_tokens(harness, runtime):
     if not hasattr(runtime, "count_tokens"):
-        pytest.skip("this botocore has no bedrock-runtime count_tokens")
+        optional.absent("adapters", "this botocore has no bedrock-runtime count_tokens")
     out = runtime.count_tokens(
         modelId="default",
         input={"invokeModel": {"body": json.dumps(anthropic_body())}},

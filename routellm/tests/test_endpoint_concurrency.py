@@ -25,6 +25,7 @@ from routellm.controller import Controller
 from routellm.endpoints import Endpoint, EndpointRegistry
 from routellm.failures import NOT_RETRIED, FailureClass, classify
 from routellm.resilience import CircuitState, ResilienceConfig
+from routellm.tests import optional
 from routellm.tests.fake_upstream import FakeUpstream
 from routellm.tests.subproc import SUBPROCESS_TIMEOUT
 
@@ -500,7 +501,7 @@ def test_a_saturated_group_member_is_skipped_for_the_next():
 
 
 def test_slots_gauge_and_failure_class_label():
-    pytest.importorskip("prometheus_client")
+    optional.importorskip("prometheus_client", "metrics")
     from prometheus_client import generate_latest
 
     from routellm.cost import Ledger
@@ -525,7 +526,7 @@ def test_slots_gauge_and_failure_class_label():
 
 
 def test_a_saturated_candidate_has_an_attempt_span(monkeypatch):
-    pytest.importorskip("opentelemetry.sdk")
+    optional.importorskip("opentelemetry.sdk", "telemetry")
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     from routellm import telemetry

@@ -164,8 +164,9 @@ fit = [
 [tool.pytest.ini_options]
 markers = [
 	"slow: imports the heavy ML stack or spawns a subprocess",
-	"pairing: needs the optional `pairing` extra; skipped when it is not installed",
-	"redact: needs the optional `redact` extra and its spaCy models; skipped when absent",
+	"needs(group): needs an optional test group (routellm/tests/optional.py); skipped when absent, failed when ROUTELLM_REQUIRE lists it",
+	"pairing: needs the optional `pairing` extra; same as needs('pairing')",
+	"redact: needs the optional `redact` extra and its spaCy models; same as needs('redact')",
 	"network: deliberately live; skipped unless ROUTELLM_TEST_NETWORK=1, which also lifts the socket blocker for it",
 	"blocker_probe: attempts a blocked connection on purpose to test the socket blocker; exempt from the zero-attempt check",
 ]
