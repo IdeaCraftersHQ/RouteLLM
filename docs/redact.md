@@ -468,8 +468,9 @@ config calls for a new run.
 
 CI runs the pattern-engine harness (`redact-harness` job, config in
 `routellm/tests/fixtures/redact/harness.yaml`). The presidio engine needs
-the extra and models; its test is marked `redact` and skipped without
-them.
+the extra and models; its test is marked `redact`, skips without them,
+and runs in the `redact` job, which installs both and fails if they are
+missing.
 
 ## Licences
 

@@ -38,8 +38,8 @@ needed. CI runs the suite on Python 3.12.
 `metrics` and `telemetry` extras. In project mode uv resolves every
 extra, including the git-URL ones (`pairing`, `fit`), so it needs network
 access to those repositories the first time. Tests for an optional
-feature skip when its extra is not installed; CI runs the suite both
-ways.
+feature skip when its extra is not installed; see "Optional test groups"
+for what runs where.
 
 Server tests spawn subprocess servers and open many sockets. The test
 session raises its own soft open-file limit (up to 8192, never above the
@@ -48,6 +48,56 @@ needs no `ulimit -n`. Where the hard limit is itself low, multi-file runs
 may still fail with spurious connection errors; raise it first.
 
 The server (`routellm/openai_server.py` et al.) listens on port 6060.
+
+## Optional test groups
+
+A test that needs an optional piece (an extra, a binary, a model) skips
+when it is missing, and the skip reason names what to install
+(`pytest -rs` lists them). Each such piece is a named group in
+`routellm/tests/optional.py`. `ROUTELLM_REQUIRE` lists the groups a run
+must exercise, comma-separated; for a listed group a missing piece fails
+the test instead of skipping it, so a CI job cannot pass without running
+what it exists for. An unknown group name is an error.
+
+```sh
+ROUTELLM_REQUIRE=metrics,telemetry python -m pytest routellm/tests -q -rs
+```
+
+New tests needing an optional piece use `optional.importorskip(module,
+group)` or `@pytest.mark.needs("<group>")`, not `pytest.importorskip` or
+`skipif`, so the requirement applies to them.
+
+| Group | Needs | Run locally | CI job |
+|---|---|---|---|
+| `xrr` | the xrr binary (see "Cassette tests") | `XRR_BIN=<path> python -m pytest routellm/tests/test_cassette_*.py` | `litellm` (both) |
+| `pairing` | `pairing` extra | `pip install -e '.[dev,serve,pairing]'`, then the suite | `pairing`, `litellm` |
+| `metrics` | `metrics` extra | `pip install -e '.[dev,serve,metrics]'`, then the suite | `pairing`, `litellm` |
+| `telemetry` | `telemetry` extra | `pip install -e '.[dev,serve,telemetry]'`, then the suite | `pairing`, `litellm` |
+| `fit` | `fit` extra | `pip install -e '.[dev,serve,fit]'`, then `python -m pytest routellm/tests/test_quality_*.py` | `pairing` |
+| `adapters` | `adapter-sdks` extra (anthropic, cohere, google-genai, ollama clients) | `pip install -e '.[dev,serve,adapter-sdks]'`, then `python -m pytest routellm/tests/adapters` | `adapters` |
+| `redact` | `redact` extra and both spaCy models (docs/redact.md) | install both, then `python -m pytest routellm/tests/test_redact_*.py` | `redact` |
+| `redact-encrypt` | `redact-encrypt` extra | `pip install -e '.[dev,serve,redact-encrypt]'`, then `python -m pytest routellm/tests/test_redact_*.py` | `redact` |
+| `ml` | `ml` extra (torch) | `pip install torch --index-url https://download.pytorch.org/whl/cpu`, `pip install -e '.[dev,serve,ml]'`, then the suite | `ml` |
+
+`make test` uses `uv run`, which resolves every extra at once; to install
+`fit` or `pairing` use `pip` as above.
+
+The entry-point plugin tests (`test_decision_entry_points.py`) need no
+group: the fixture writes the test plugin's installed layout directly, so
+they run in every job.
+
+Skips that remain on purpose:
+
+- **By design** (an impossible combination, never runs anywhere): the
+  dialect conformance cases a dialect cannot express. Text completions
+  take one prompt with no system role and no history, and have no image
+  input and no tools; Ollama's `generate` takes one prompt and has no
+  tools. Ten tests; the reason names the missing capability.
+- **Local only**: `test_no_network.py`'s live-network test (marker
+  `network`) checks that the socket blocker lets a real connection
+  through when lifted. It contacts the internet, so no CI job runs it.
+  Run it with `ROUTELLM_TEST_NETWORK=1 python -m pytest
+  routellm/tests/test_no_network.py -m network`.
 
 ## Cassette tests
 
@@ -88,7 +138,8 @@ cd go && go build -o ~/.local/bin/xrr ./cmd/xrr
 ```
 
 Without it the cassette tests skip, naming how to install it. With
-`ROUTELLM_REQUIRE_XRR=1` they fail instead; the CI `litellm` jobs build
+`xrr` in `ROUTELLM_REQUIRE` (or `ROUTELLM_REQUIRE_XRR=1`) they fail
+instead (see "Optional test groups"); the CI `litellm` jobs build
 the binary at the same commit and set it, so the cassettes are replayed
 against both ends of the litellm range.
 
