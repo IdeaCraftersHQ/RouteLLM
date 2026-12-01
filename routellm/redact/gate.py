@@ -36,7 +36,12 @@ REPORT_SCHEMA = 1
 #: Checks a passing report must carry, each with `passed: true`.
 REQUIRED_CHECKS = ("leak", "reidentification", "linkability")
 _PACKAGE = Path(__file__).resolve().parents[1]
-_SOURCES = ("redact/recognizers.py", "redact/presidio_adapter.py", "secret_scan.py")
+_SOURCES = (
+    "redact/recognizers.py",
+    "redact/language.py",
+    "redact/presidio_adapter.py",
+    "secret_scan.py",
+)
 
 
 def _version(dist: str) -> str:
