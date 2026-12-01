@@ -20,6 +20,7 @@ from routellm.chat_request import ChatCompletionRequest
 
 __all__ = [
     "CHAT",
+    "EMBEDDINGS",
     "Adapter",
     "AdapterRefusal",
     "Call",
@@ -33,6 +34,8 @@ __all__ = [
 #: The operation of a route that runs the chat completion pipeline. Any
 #: other operation is a custom route the adapter answers in `handle`.
 CHAT = "chat"
+#: The operation of a route that runs the `/v1/embeddings` pipeline.
+EMBEDDINGS = "embeddings"
 
 
 @dataclass(frozen=True)
@@ -44,8 +47,9 @@ class Route:
     adapters claiming the same method and path is a startup error.
 
     `operation` is `chat` (the default) for a route that generates a
-    completion, or any other name for a route the adapter answers itself
-    in `handle` (listing models, counting tokens, a version probe).
+    completion, `embeddings` for one that embeds, or any other name for a
+    route the adapter answers itself in `handle` (listing models, counting
+    tokens, a version probe).
 
     `body` is `json` (parsed before `decode`/`handle`) or `none`.
     """
@@ -217,6 +221,22 @@ class Adapter:
         `/v1/chat/completions`. Set `stream` when the dialect asks for a
         stream (a body flag, or the route). Stash anything the encoders
         need in `call.state`. Refuse with `refuse` / `refuse_unknown`.
+        """
+        raise NotImplementedError
+
+    def decode_embedding(self, call: Call) -> Any:
+        """Translate an `embeddings` route's body into an `EmbeddingRequest`.
+
+        Same rules as `decode`: the model field routes as on
+        `/v1/embeddings`, refuse with `refuse` / `refuse_unknown`.
+        """
+        raise NotImplementedError
+
+    def encode_embedding(self, response: dict, call: Call) -> Any:
+        """Translate the `/v1/embeddings` answer into the dialect's body.
+
+        `response` is the OpenAI embeddings body (`data`, `model`,
+        `usage`) plus a `routellm: {path: [...], cost_usd}` key.
         """
         raise NotImplementedError
 

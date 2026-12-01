@@ -1,4 +1,4 @@
-"""Dialect adapters: other LLM APIs in front of `/v1/chat/completions`.
+"""Dialect adapters: other LLM APIs in front of `/v1/chat/completions` and `/v1/embeddings`.
 
 Each module of this package holds one dialect: an `Adapter` subclass
 decorated with `@register`. `mount_adapters` imports them all and serves
@@ -8,6 +8,7 @@ See `docs/adapters.md`.
 
 from routellm.adapters.base import (
     CHAT,
+    EMBEDDINGS,
     Adapter,
     AdapterRefusal,
     Call,
@@ -21,13 +22,16 @@ from routellm.adapters.base import (
 from routellm.adapters.registry import adapters, discover, mount_adapters, register
 from routellm.adapters.stream import stream_events
 from routellm.chat_request import ChatCompletionRequest
+from routellm.embedding_call import EmbeddingRequest
 
 __all__ = [
     "CHAT",
+    "EMBEDDINGS",
     "Adapter",
     "AdapterRefusal",
     "Call",
     "ChatCompletionRequest",
+    "EmbeddingRequest",
     "Reply",
     "Route",
     "adapters",

@@ -17,7 +17,10 @@ For every route an adapter declares, in order, in process (never over HTTP):
    resolver as `/v1/chat/completions` maps it to a principal. A missing or
    unknown key is a 401 in the dialect's error shape.
 2. Loop refusal (the routing hop header), then the body is read as JSON.
-3. `adapter.decode(call)` returns a `ChatCompletionRequest`.
+3. `adapter.decode(call)` returns a `ChatCompletionRequest` (an
+   `embeddings` route: `adapter.decode_embedding(call)` returns an
+   `EmbeddingRequest`, and step 4 is `run_embedding`, the pipeline of
+   `/v1/embeddings`; see below).
 4. `run_chat_completion`: request class, routing, transforms, cache,
    resilience, audit trail. The model field carries routing parameters
    exactly as on `/v1/chat/completions`.
@@ -47,6 +50,7 @@ class MyDialect(Adapter):
     name = "mydialect"
     routes = (
         Route("POST", "/v1/mydialect/chat"),                       # runs the pipeline
+        Route("POST", "/v1/mydialect/embed", operation="embeddings"),
         Route("GET", "/v1/mydialect/models", operation="models", body="none"),
     )
     def credential(self, headers, query) -> str | None            # default: bearer token
@@ -57,12 +61,19 @@ class MyDialect(Adapter):
     def stream_headers(self, call) -> dict[str, str]              # default {}
     def encode_error(self, status, error: dict, call) -> body | Reply
     def encode_stream_error(self, error: dict, call) -> bytes     # default b""
+    def decode_embedding(self, call) -> EmbeddingRequest          # embeddings routes
+    def encode_embedding(self, response: dict, call) -> body | Reply
     async def handle(self, call) -> body | Reply                  # custom routes
 ```
 
 - `Route(method, path, operation="chat", body="json")`. The path is a
   Starlette path (`{name}`, `{name:path}`); path params are in
-  `call.path_params`. `operation="chat"` runs the pipeline; any other
+  `call.path_params`. `operation="chat"` runs the pipeline;
+  `operation="embeddings"` runs the `/v1/embeddings` pipeline (request
+  class, policy, gates, quota, keys and retries, cost, audit with
+  `route: embeddings`) between `decode_embedding` and `encode_embedding`,
+  whose `response` is the OpenAI embeddings body (`data`, `model`,
+  `usage`) plus `routellm`; any other
   operation is answered by `handle` (listing models, counting tokens, a
   version probe), after authentication. Two adapters claiming the same
   method and path stop startup.
@@ -195,6 +206,14 @@ received (system message, history order, `image_url` data URL, assistant
 `tool_calls`, `role: tool` results, the tools list) and what the `Outcome`
 read from the answer holds. `KEY` is the harness key; `Scenario`,
 `Message`, `ToolUse`, `ToolResult`, `ToolDef` are the neutral inputs.
+
+An embeddings route has its own suite: write an `EmbedDriver` (`build(model,
+inputs)`, `authorize`, `parse` returning `Embedded(vectors, input_tokens)`,
+`parse_error`, `unsupported`) and subclass `EmbeddingSuite`. Cases:
+`embed_one`, `embed_many_in_order`, `embed_usage`, `embed_decision_path_header`,
+`embed_chat_model_refused`, `embed_upstream_error`, `embed_unauthorized`,
+`embed_refuses_unsupported_field`. They run against the harness endpoint `e`
+(`EMBEDDER`), the only one that declares `embeddings: true`.
 
 Add dialect-specific tests beside the suite, using the `harness` fixture:
 `harness.base` (server URL), `harness.upstream` (the fake: set `.mode` to

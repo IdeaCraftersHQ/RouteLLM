@@ -14,6 +14,9 @@ curl -s http://127.0.0.1:6060/v1/embeddings \
   -d '{"model": "embedder", "input": ["first text", "second text"]}'
 ```
 
+Ollama clients reach the same pipeline through `POST /api/embed`
+([dialects.md](dialects.md#ollama)).
+
 ## Declaring an embedding endpoint
 
 An endpoint embeds when its `capabilities:` block says so:

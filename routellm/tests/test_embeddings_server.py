@@ -377,6 +377,43 @@ emit({"sent": sent, "events": events(), "V": hits("V"),
     assert [h["body"]["dimensions"] for h in out["V"]] == [8]
 
 
+def test_the_ollama_embed_route_runs_this_pipeline(tmp_path):
+    out, _ = _run(
+        tmp_path,
+        """
+def native(body, cls="open", key=KEY, **h):
+    r = client.post("/api/embed", json=body, headers=H(key, cls, **h))
+    return [r.status_code, r.json()]
+sent = {
+    "served": native({"model": "emb_local", "input": ["a", "bb"]}),
+    "reach": native({"model": "emb_cloud", "input": "x"}, cls="internal"),
+    "gate": native({"model": "emb_gated", "input": "x"}),
+    "loop": native({"model": "emb_local", "input": "x"}, **{"X-RouteLLM-Hop": "1"}),
+}
+emit({"sent": sent, "events": events(), "L": len(UP["L"].hits),
+      "others": {n: len(UP[n].hits) for n in ("C", "G")}})
+""".replace("KEY", repr(KEY_A)),
+    )
+    sent = out["sent"]
+    assert {k: v[0] for k, v in sent.items()} == {
+        "served": 200,
+        "reach": 403,
+        "gate": 403,
+        "loop": 508,
+    }
+    assert sent["served"][1]["embeddings"] == [[0.0, 1.0, 0.5], [1.0, 2.0, 0.5]]
+    assert sent["reach"][1]["error"].startswith("policy:internal:reach: 'emb_cloud'")
+    assert sent["gate"][1]["error"].startswith("gate:gated:")
+    assert out["L"] == 1 and out["others"] == {"C": 0, "G": 0}
+    events = out["events"]
+    assert {e["route"] for e in events} == {"embeddings"}
+    served = events[0]
+    assert (served["outcome"], served["endpoint"]) == ("served", "emb_local")
+    assert served["prompt_hmac"] == prompt_hmac("a\nbb")
+    assert served["cost_usd"] == pytest.approx(2 * 2.0 / 1e6)
+    assert [e["reason"] for e in events[1:]] == ["policy_denied", "policy_denied", "loop_detected"]
+
+
 def test_key_rotation_retries_and_failure_classes_on_a_failing_upstream(tmp_path):
     out, logs = _run(
         tmp_path,

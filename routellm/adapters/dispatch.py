@@ -1,10 +1,12 @@
-"""Run one adapter request through the chat pipeline, in process.
+"""Run one adapter request through the chat or embeddings pipeline, in process.
 
 Order, which mirrors `/v1/chat/completions`: credential, authenticate,
 loop refusal, then the body is read and decoded, then the shared
 `run_chat_completion` (request class, routing, transforms, cache,
-resilience, audit trail). Every refusal and failure leaves as the
-dialect's own error shape. Nothing here goes over HTTP.
+resilience, audit trail). An `embeddings` route runs the same steps into
+`run_embedding`, the pipeline of `/v1/embeddings`. Every refusal and
+failure leaves as the dialect's own error shape. Nothing here goes over
+HTTP.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 
-from routellm.adapters.base import CHAT, Adapter, AdapterRefusal, Call, Reply, Route
+from routellm.adapters.base import CHAT, EMBEDDINGS, Adapter, AdapterRefusal, Call, Reply, Route
 from routellm.audit_http import Trail, settle
 from routellm.auth import ClientNotListed
 from routellm.stream_guard import StreamFrame, StreamGuard
@@ -83,9 +85,9 @@ def _refusal(
     """Answer in the dialect's error shape and write the audit event."""
     response = _reply(adapter.encode_error(status, error, call), status, headers)
     trail = None
-    if call.route.operation == CHAT:
+    if call.route.operation in (CHAT, EMBEDDINGS):
         audit = call.pipeline.runtime(call.http_request).audit
-        trail = Trail.start(audit, call.http_request, None, "chat")
+        trail = Trail.start(audit, call.http_request, None, call.route.operation)
     return settle(trail, response, outcome, status, reason)
 
 
@@ -93,12 +95,13 @@ async def serve(adapter: Adapter, route: Route, http_request: Request, pipeline:
     """Answer one request to one of an adapter's routes."""
     call = Call(adapter=adapter, route=route, http_request=http_request, pipeline=pipeline)
     chat = route.operation == CHAT
+    embeddings = route.operation == EMBEDDINGS
 
     try:
         pipeline.authenticate(
             http_request, adapter.credential(http_request.headers, http_request.query_params)
         )
-        if chat:
+        if chat or embeddings:
             pipeline.refuse_loops(http_request)
     except pipeline.Unauthorized:
         error = error_info(401, {"message": "Missing or invalid API key", "code": "unauthorized"})
@@ -120,10 +123,13 @@ async def serve(adapter: Adapter, route: Route, http_request: Request, pipeline:
                 raise AdapterRefusal(
                     "Request body is not valid JSON", code="invalid_json"
                 ) from None
-        if not chat:
+        if embeddings:
+            call.request = adapter.decode_embedding(call)
+        elif not chat:
             result = await adapter.handle(call)
             return _reply(result, 200)
-        call.request = adapter.decode(call)
+        else:
+            call.request = adapter.decode(call)
     except AdapterRefusal as exc:
         error = error_info(
             exc.status, {"message": exc.message, "code": exc.code, "param": exc.param}
@@ -142,6 +148,10 @@ async def serve(adapter: Adapter, route: Route, http_request: Request, pipeline:
         logger.error(f"adapter {adapter.name} could not decode a request: {type(exc).__name__}")
         error = error_info(400, {"message": "Malformed request body", "code": "malformed"})
         return _refusal(adapter, call, 400, error, "malformed")
+
+    if embeddings:
+        response = await pipeline.run_embedding(call.request, http_request)
+        return _reshape(adapter, call, response, adapter.encode_embedding)
 
     request = call.request
     if request.stream:
@@ -163,7 +173,7 @@ async def serve(adapter: Adapter, route: Route, http_request: Request, pipeline:
     response = await pipeline.run_chat_completion(
         request, http_request, framing=_framing(call, extra)
     )
-    return _reshape(adapter, call, response)
+    return _reshape(adapter, call, response, adapter.encode)
 
 
 def _stream_headers(adapter: Adapter, call: Call) -> dict[str, str]:
@@ -232,8 +242,8 @@ async def _stream(adapter: Adapter, call: Call, res, request_id: str, done):
         await guard.finish()
 
 
-def _reshape(adapter: Adapter, call: Call, response: Response) -> Response:
-    """Re-encode the pipeline's OpenAI response in the dialect's shape."""
+def _reshape(adapter: Adapter, call: Call, response: Response, encode) -> Response:
+    """Re-encode the pipeline's OpenAI response in the dialect's shape with `encode`."""
     if isinstance(response, StreamingResponse) or not isinstance(response, JSONResponse):
         return response
     body = json.loads(response.body)
@@ -246,4 +256,4 @@ def _reshape(adapter: Adapter, call: Call, response: Response) -> Response:
     path = (body.get("routellm") or {}).get("path")
     if path:
         extra[PATH_HEADER] = json.dumps(path, separators=(",", ":"))
-    return _reply(adapter.encode(body, call), 200, extra)
+    return _reply(encode(body, call), 200, extra)

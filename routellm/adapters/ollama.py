@@ -1,4 +1,4 @@
-"""Ollama native API: `/api/chat`, `/api/generate`, `/api/tags`, `/api/show`, `/api/version`.
+"""Ollama native API: chat, generate, embed, tags, show and version under `/api/`.
 
 For tools that speak Ollama's own API rather than its OpenAI-compatible
 one. Inbound only: whatever routellm routes to upstream (a real Ollama
@@ -48,6 +48,16 @@ Tool calls: Ollama calls carry no id. A call with no `id` gets a stable
 one (`call_<message>_<position>`); a `tool` message is paired with an
 earlier unanswered call by `tool_call_id`, else by `tool_name`, else the
 oldest unanswered call; one with no call to pair is refused.
+`/api/embed`:
+  mapped    model, input (a string or a list of strings), dimensions
+  ignored   keep_alive; truncate (routellm never truncates: an input over
+            the upstream model's context is handled as that upstream
+            handles it); options that only tune the runner (num_ctx,
+            num_batch, num_gpu, ... as above)
+  refused   any other option or top-level field, an empty input (Ollama's
+            "load the model" call)
+  It runs the `/v1/embeddings` pipeline, so the model must be an endpoint
+  or tier that embeds (`docs/embeddings.md`).
 `raw: true` sends the prompt as the only user message and ignores
 `system`, as Ollama does; the chat template still applies upstream, so
 this is as close to raw as chat completions gets.
@@ -67,6 +77,10 @@ the upstream's usage. Durations are best effort, measured by routellm:
 `load_duration` and `prompt_eval_duration` are 0. A failure after the
 stream started is a final `{"error": ...}` line, never a `done` line.
 
+An embed answer is `model`, `embeddings` (one float list per input, in
+input order) and `prompt_eval_count` (the upstream's prompt tokens), with
+`total_duration` measured as above and `load_duration` 0.
+
 `/api/tags` and `/api/show` list the server's tiers and routers as models;
 `/api/show` of an unlisted model is a 404. `/api/version` reports the
 Ollama API level this dialect follows, not routellm's own version.
@@ -84,9 +98,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from routellm.adapters import (
+    EMBEDDINGS,
     Adapter,
     Call,
     ChatCompletionRequest,
+    EmbeddingRequest,
     Reply,
     Route,
     refuse,
@@ -111,10 +127,13 @@ OLLAMA_API_VERSION = "0.12.6"
 
 CHAT_PATH = "/api/chat"
 GENERATE_PATH = "/api/generate"
+EMBED_PATH = "/api/embed"
 
 _CHAT_FIELDS = {"model", "messages", "tools", "format", "options", "stream", "think"}
 _GENERATE_FIELDS = {"model", "prompt", "system", "images", "format", "options", "stream", "think"}
 _COMMON_IGNORED = {"keep_alive"}
+_EMBED_FIELDS = {"model", "input", "options", "dimensions"}
+_EMBED_IGNORED = {"keep_alive", "truncate"}
 _GENERATE_ONLY = {"raw"}
 _MESSAGE_FIELDS = {"role", "content", "images", "tool_calls", "tool_name", "tool_call_id"}
 _ROLES = {"system", "user", "assistant", "tool"}
@@ -409,8 +428,13 @@ def _frame(call: Call, text: str = "", **extra: Any) -> dict:
     return {**base, "message": message, **extra}
 
 
+def _elapsed_ns(call: Call) -> int:
+    """Wall time since `decode` started, in nanoseconds, as Ollama reports durations."""
+    return int((time.monotonic() - call.state["started"]) * 1e9)
+
+
 def _final(call: Call, finish: str | None, prompt: int, completion: int, **content: Any) -> dict:
-    elapsed = int((time.monotonic() - call.state["started"]) * 1e9)
+    elapsed = _elapsed_ns(call)
     return _frame(
         call,
         **content,
@@ -444,6 +468,7 @@ class OllamaAdapter(Adapter):
     routes = (
         Route("POST", CHAT_PATH),
         Route("POST", GENERATE_PATH),
+        Route("POST", EMBED_PATH, operation=EMBEDDINGS),
         Route("GET", "/api/tags", operation="tags", body="none"),
         Route("POST", "/api/show", operation="show"),
         Route("GET", "/api/version", operation="version", body="none"),
@@ -480,6 +505,36 @@ class OllamaAdapter(Adapter):
         if (effort := _think(body.get("think"))) is not None:
             fields["reasoning_effort"] = effort
         return ChatCompletionRequest(**fields)
+
+    def decode_embedding(self, call: Call) -> EmbeddingRequest:
+        body = call.body
+        if not isinstance(body, dict):
+            refuse("Request body must be a JSON object")
+        refuse_unknown(body, _EMBED_FIELDS, ignored=_EMBED_IGNORED, where="embed")
+        call.state.update(model=body.get("model"), started=time.monotonic())
+        model = _model(body.get("model"))
+        raw = body.get("input")
+        if isinstance(raw, str):
+            inputs: Any = raw
+        elif isinstance(raw, list) and all(isinstance(item, str) for item in raw):
+            inputs = raw
+        else:
+            refuse("input must be a string or a list of strings", "input")
+        if not inputs:
+            refuse("input must not be empty", "input")
+        options = body.get("options")
+        if options is not None:
+            if not isinstance(options, dict):
+                refuse("options must be an object", "options")
+            for key in options:
+                if key not in _IGNORED_OPTIONS:
+                    refuse(f"Unsupported option options.{key} for embed", f"options.{key}")
+        dimensions = body.get("dimensions")
+        if dimensions is not None and (
+            isinstance(dimensions, bool) or not isinstance(dimensions, int) or dimensions <= 0
+        ):
+            refuse("dimensions must be a positive whole number", "dimensions")
+        return EmbeddingRequest(model=model, input=inputs, dimensions=dimensions)
 
     @staticmethod
     def _tools(raw: Any) -> list[dict]:
@@ -544,6 +599,16 @@ class OllamaAdapter(Adapter):
             thinking=message.get("reasoning_content") or message.get("reasoning"),
             tool_calls=calls,
         )
+
+    def encode_embedding(self, response: dict, call: Call) -> Any:
+        data = sorted(response.get("data") or [], key=lambda item: item.get("index", 0))
+        return {
+            "model": call.state.get("model"),
+            "embeddings": [item.get("embedding") for item in data],
+            "total_duration": _elapsed_ns(call),
+            "load_duration": 0,
+            "prompt_eval_count": (response.get("usage") or {}).get("prompt_tokens") or 0,
+        }
 
     def stream_media_type(self, call: Call) -> str:
         return "application/x-ndjson"

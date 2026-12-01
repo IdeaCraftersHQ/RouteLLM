@@ -41,7 +41,7 @@ Contents: [Learn](#learn) · [Do](#do-client-setup) · [Fix](#fix) ·
 | OpenAI Responses | `POST /v1/responses` | `Authorization: Bearer` | body `model` | SSE (`response.*` events) |
 | OpenAI Completions (legacy) | `POST /v1/completions` | `Authorization: Bearer` | body `model` | SSE (`text_completion` chunks) |
 | Gemini | `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent`, `:countTokens`; `GET /v1beta/models[/{model}]`; also `/v1` (no listing) | `x-goog-api-key` or `?key=` | URL path `{model}` | `?alt=sse`: SSE; otherwise one JSON array |
-| Ollama | `POST /api/chat`, `POST /api/generate`, `GET /api/tags`, `POST /api/show`, `GET /api/version` | `Authorization: Bearer` | body `model` | NDJSON (default; `stream` defaults to true) |
+| Ollama | `POST /api/chat`, `POST /api/generate`, `POST /api/embed`, `GET /api/tags`, `POST /api/show`, `GET /api/version` | `Authorization: Bearer` | body `model` | NDJSON (default; `stream` defaults to true) |
 | Cohere v2 Chat | `POST /v2/chat` | `Authorization: Bearer` | body `model` | SSE (`message-start` ... `message-end`, no `[DONE]`; `stream` defaults to false) |
 | Bedrock Converse | `POST /model/{modelId}/converse`, `/converse-stream` | `Authorization: Bearer` (see [Bedrock auth](#bedrock-auth)) | URL path `{modelId}` | binary `application/vnd.amazon.eventstream` |
 | Bedrock InvokeModel (Anthropic body) | `POST /model/{modelId}/invoke`, `/invoke-with-response-stream`, `/count-tokens` | as Converse | URL path `{modelId}` | binary event stream; each frame wraps one Anthropic event |
@@ -427,6 +427,14 @@ source of truth.
   `/api/tags` and `/api/show` list the server's tiers and routers; `/api/show` of
   an unlisted model is a 404. `/api/version` reports the Ollama API level followed,
   not routellm's version.
+- **`/api/embed`:** runs the `/v1/embeddings` pipeline ([embeddings.md](embeddings.md)),
+  so `model` must be an endpoint or tier that embeds. Mapped: `model`, `input` (a
+  string or a list of strings), `dimensions`. Ignored: `keep_alive`, `truncate`
+  (routellm never truncates; an over-long input is handled as the upstream handles
+  it), the runner options listed above. Refused: any other option or field, an
+  empty input. The answer is `model`, `embeddings`, `prompt_eval_count`,
+  `total_duration` (wall time) and `load_duration` 0. The older
+  `/api/embeddings` is not served.
 
 ### Cohere v2 Chat
 
@@ -496,8 +504,10 @@ refused; answer `{"inputTokens": n}`, an estimate.
   under both. Trade-off: the OpenAI list is what most clients probe at startup, and
   serving both shapes would need dialect sniffing on that route, a framework change.
   Use `v1beta`.
-- **Non-generation endpoints are out of scope:** embeddings, audio, images. They
-  have no chat-completions equivalent, so dialects do not translate them.
+- **Non-generation endpoints are mostly out of scope:** audio and images have no
+  chat-completions equivalent, so dialects do not translate them. Embeddings are
+  served for Ollama (`/api/embed`) only; Cohere `embed`, Gemini `embedContent` /
+  `batchEmbedContents` and Ollama's older `/api/embeddings` are not.
 - **Hosted and server-side tools** (web search, file search, computer use, MCP
   servers, code execution) are refused in every dialect: only function tools are
   carried.
