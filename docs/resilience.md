@@ -112,6 +112,17 @@ any other.
   endpoint's `timeout_ms`), which keeps its meaning; a cutoff at or above
   that timeout never fires.
 - **Non-streamed requests** are not affected.
+- **First call in a process**: litellm and the OpenAI SDK load most of
+  their modules on first use, a few hundred milliseconds on a modest
+  host (measured 0.2 to 0.6 s for a local upstream), enough to trip a
+  short cutoff by itself. The server pays this at startup with one
+  streamed completion through litellm's OpenAI-compatible path against
+  an in-memory transport: no endpoint is called and nothing leaves the
+  process. The first request's time to first token then matches later
+  ones (about 10 ms against the same local upstream). Startup takes
+  that much longer. A provider litellm serves through its own module
+  (`anthropic/`, `ollama_chat/`, ...) may still load it on its first
+  call; keep a cutoff on such an endpoint well above that.
 - **Every candidate expiring**: the client gets the 502 an exhausted walk
   gets, with `"code": "first_token_timeout"` and a message naming the
   cutoff; the audit event's `reason` is `first_token_timeout`. The

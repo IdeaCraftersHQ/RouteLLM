@@ -95,12 +95,14 @@ def _walk(res):
 
 @pytest.fixture(scope="module", autouse=True)
 def _warm():
-    """Pay litellm's lazy imports once, before anything is timed."""
-    import os
+    """Pay litellm's lazy imports once, before anything is timed.
 
-    os.environ.setdefault("FAKE_KEY", "sk-fake")
-    controller, _, _ = _world()
-    asyncio.run(_ask(controller))
+    These tests drive the controller in process, so the server's startup
+    warm-up never runs; the same warm-up is run here instead.
+    """
+    from routellm.warmup import warm_up
+
+    assert asyncio.run(warm_up()) is not None
 
 
 # --- config ------------------------------------------------------------------------------

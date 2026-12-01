@@ -377,6 +377,62 @@ def test_a_request_fallback_tier_resolves_from_its_own_walk(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Startup warm-up: the first request does not pay litellm's lazy loading
+# ---------------------------------------------------------------------------
+
+_WARM_SCRIPT = """
+import asyncio, json, socket, sys
+from litellm import acompletion
+from routellm.tests.fake_upstream import FakeUpstream
+from routellm.warmup import warm_up
+
+UP = FakeUpstream("A")
+connect = socket.socket.connect
+
+def refuse(*args):
+    raise AssertionError("the warm-up opened a connection")
+
+async def first_call():
+    before = len(sys.modules)
+    stream = await acompletion(
+        model="openai/m", api_base=UP.base, api_key="sk-fake", stream=True,
+        messages=[{"role": "user", "content": "hi"}],
+    )
+    async for _ in stream:
+        pass
+    return len(sys.modules) - before
+
+socket.socket.connect = refuse
+warmed = asyncio.run(warm_up())
+socket.socket.connect = connect
+print(json.dumps({"warmed": warmed is not None, "loaded": asyncio.run(first_call()),
+                  "hits": len(UP.hits)}))
+"""
+
+
+def test_the_startup_warm_up_leaves_nothing_for_the_first_call_to_load(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-c", _WARM_SCRIPT],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        env={
+            "PYTHONPATH": ".",
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(tmp_path),
+            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+        },
+        timeout=SUBPROCESS_TIMEOUT,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    out = json.loads(result.stdout.strip().splitlines()[-1])
+    # Warmed without opening a connection; the real call then went to the
+    # upstream (no client left behind by the warm-up) and loaded nothing
+    # (a cold first call loads several hundred modules).
+    assert out == {"warmed": True, "loaded": 0, "hits": 1}
+
+
+# ---------------------------------------------------------------------------
 # Through the real app
 # ---------------------------------------------------------------------------
 
@@ -436,9 +492,8 @@ def reset(a_first=0.0, b_first=0.0, a_delay=0.0):
 out = {{}}
 with TestClient(server.app, raise_server_exceptions=False) as client:
     server.CONTROLLER.cache.config.enabled = False
-    # The first call in a process pays litellm's lazy imports, which can
-    # outlast a short cutoff on its own; warm up before measuring.
-    assert stream(client)["text"] == "hello from A"
+    # No warm-up request: the server's startup pays litellm's lazy
+    # imports, so the first request is timed like any other.
 {body}
     if "metrics" in config:
         out["metrics"] = client.get("/metrics").text

@@ -109,6 +109,7 @@ from routellm.traffic_config import build_canary_config, build_traffic_manager
 from routellm.transcription import TranscriptionError
 from routellm.transform import TransformError
 from routellm.video import VideoError, has_video
+from routellm.warmup import warm_up
 
 CONTROLLER = None
 #: The loaded `policy:` file, or None when the config names none.
@@ -1085,6 +1086,9 @@ async def _serve(app):
     # One per process; the cache, and so its sweeper, outlives a reload.
     app.state.cache_sweeper = cache_sweep.start(built.controller.cache)
     try:
+        # litellm's one-time module loading, paid here and not by the
+        # first request, whose time-to-first-token cutoff it could trip.
+        await warm_up()
         yield
     finally:
         if undo is not None:
