@@ -25,7 +25,6 @@ import logging
 import math
 import os
 import sqlite3
-import stat
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -36,7 +35,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from routellm.config import ConfigError, path_resolver
+from routellm.config import ConfigError, path_resolver, private_file
 
 __all__ = [
     "Quota",
@@ -152,22 +151,7 @@ def period_end(period: str, now: float) -> float:
 
 def _private(path: Path) -> None:
     """Create `path` 0600 in a 0700 directory; refuse a symlink or anything wider."""
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except OSError as exc:
-        raise QuotaError(f"quota dir {path.parent}: {exc.strerror or exc}") from None
-    if stat.S_IMODE(os.stat(path.parent).st_mode) & 0o077:
-        raise QuotaError(f"quota dir {path.parent} must be 0700, it is wider")
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    except OSError as exc:
-        raise QuotaError(f"quota file {path}: {exc.strerror or exc}") from None
-    try:
-        st = os.fstat(fd)
-    finally:
-        os.close(fd)
-    if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) & 0o077:
-        raise QuotaError(f"quota file {path} must be a regular file, 0600")
+    private_file(path, "quota", QuotaError)
 
 
 class QuotaStore:

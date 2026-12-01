@@ -4,9 +4,10 @@ Top-level sections configure what the server builds around the
 router: `cache:` (the response cache), `resilience:` (retries,
 timeouts, circuit breaker), `embeddings:` (which registry endpoint
 embeds prompts), `transforms:` (request transforms), `metrics:`
-(the Prometheus endpoint) and `quota:` (where per-principal quota
-counters are kept). `traffic:` and `canary:` are built against the
-registry by `routellm.traffic_config`. All are optional. An absent `cache:` means
+(the Prometheus endpoint), `quota:` (where per-principal quota
+counters are kept) and `state:` (the store runtime state is kept in).
+`traffic:` and `canary:` are built against the registry by
+`routellm.traffic_config`. All are optional. An absent `cache:` means
 no cache at all; an absent `resilience:` keeps the `ResilienceConfig`
 defaults.
 
@@ -28,6 +29,7 @@ from routellm.quality import CanaryConfig, FineTuneConfig, QualityManager
 from routellm.quota import QuotaConfig
 from routellm.resilience import ResilienceConfig
 from routellm.session_affinity import SessionAffinityConfig
+from routellm.state import StateConfig
 from routellm.telemetry import TelemetryConfig
 from routellm.transform import load_transforms
 
@@ -44,6 +46,7 @@ SERVER_SECTIONS = (
     "metrics",
     "telemetry",
     "quota",
+    "state",
     "traffic",
     "canary",
 )
@@ -165,6 +168,11 @@ def build_metrics_config(file_config: dict | None) -> MetricsConfig:
 def build_quota_config(file_config: dict | None) -> QuotaConfig:
     """Return the quota store settings; no path unless the config sets one."""
     return _validate(QuotaConfig, "quota", _section(file_config, "quota"))
+
+
+def build_state_config(file_config: dict | None) -> StateConfig:
+    """Return the state store settings; the memory backend unless the config names another."""
+    return _validate(StateConfig, "state", _section(file_config, "state"))
 
 
 def build_telemetry_config(file_config: dict | None) -> TelemetryConfig:

@@ -204,6 +204,7 @@ class Controller:
         allow_remote_embeddings: bool = False,
         transforms: list | None = None,
         session_affinity: SessionAffinityConfig | None = None,
+        state_store=None,
     ):
         """Initialize controller with routers and configuration.
 
@@ -298,6 +299,10 @@ class Controller:
         session_affinity : SessionAffinityConfig, optional
             Session-sticky routing. None, or a disabled config, keeps
             no bindings and the request path is untouched.
+        state_store : GuardedStore, optional
+            Where runtime state shared between worker processes is
+            kept (`routellm.state`). None opens a memory store, which
+            shares nothing. The caller that passes one closes it.
 
         Raises
         ------
@@ -375,6 +380,11 @@ class Controller:
         self.payment_gateway = payment_gateway
         self.payment_limits = payment_limits
         self.payment_budget = payment_budget
+        if state_store is None:
+            from routellm.state import StateConfig, build_state_store
+
+            state_store = build_state_store(StateConfig())
+        self.state_store = state_store
         self.resilience = Resilience(resilience_config)
         #: Per-endpoint `max_concurrency` slots, per process.
         self.concurrency = ConcurrencyLimits()

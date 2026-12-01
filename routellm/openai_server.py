@@ -83,10 +83,12 @@ from routellm.server_config import (
     build_quota_config,
     build_resilience_config,
     build_session_affinity_config,
+    build_state_config,
     build_telemetry_config,
     build_transforms,
 )
 from routellm.session_affinity import opted_out
+from routellm.state import build_state_store
 from routellm.stream_guard import StreamFrame, StreamGuard
 from routellm.traffic_config import build_canary_config, build_traffic_manager
 from routellm.transcription import TranscriptionError
@@ -577,6 +579,28 @@ def payment_budget_for(payment_budget):
     return PaymentBudget(payment_budget)
 
 
+def state_holders(payment_budget, comparison_config, decision, session_affinity) -> list[str]:
+    """Name the state holders this configuration turns on, for `check_holders`.
+
+    Cooldowns and breakers are always on. The rest follow their own
+    settings: a payment budget, a comparison or experiment budget, the
+    decision step's sticky class floor, session affinity.
+    """
+    holders = ["cooldowns", "breakers"]
+    if payment_budget is not None:
+        holders.append("payment_budget")
+    if comparison_config.enabled and (
+        comparison_config.budget_usd is not None
+        or any(e.budget_usd is not None for e in comparison_config.experiments.values())
+    ):
+        holders.append("comparison_budget")
+    if decision is not None and decision.config.sticky.enabled:
+        holders.append("sticky_floor")
+    if session_affinity.enabled:
+        holders.append("sessions")
+    return holders
+
+
 #: Resolver for `auth:`; None leaves the server unauthenticated.
 AUTH: PrincipalResolver | None = None
 AUDIT: Auditor | None = None
@@ -702,53 +726,72 @@ async def _serve(app):
             args.host,
         )
 
-    # Both model flags derive a `default` tier when the config has none,
-    # so its absence here means neither was given: no model is assumed.
-    # Checked last, so a more specific config error above is told first.
-    if not endpoints.has_tier("default"):
-        raise ValueError(f"{NO_DEFAULT_TIER} Config layers {layer_summary(loaded)}.")
+    comparison_config = build_comparison_config(file_config)
+    session_affinity = build_session_affinity_config(file_config)
+    # Built before anything reads it; the check refuses a backend that
+    # cannot hold the money or privacy state this config turns on.
+    app.state.state_store = build_state_store(
+        build_state_config(file_config),
+        config_origin,
+        loaded.resolve_path,
+        holders=state_holders(budget, comparison_config, decision, session_affinity),
+    )
 
-    CONTROLLER = Controller(
-        routers=args.routers,
-        config=router_config,
-        strong_model=args.strong_model,
-        weak_model=args.weak_model,
-        endpoints=endpoints,
-        api_base=args.base_url,
-        api_key=args.api_key,
-        progress_bar=True,
-        payment_gateway=gateway,
-        payment_limits=limits,
-        payment_budget=budget,
-        default_router=args.routers[0] if args.routers else None,
-        default_threshold=args.default_threshold,
-        middleware=[intents] if intents else None,
-        decision=decision,
-        cache_config=build_cache_config(file_config, config_origin, loaded.resolve_path),
-        resilience_config=build_resilience_config(file_config),
-        comparison_config=build_comparison_config(file_config),
-        traffic_manager=build_traffic_manager(file_config, endpoints),
-        quality_manager=build_quality_manager(
-            file_config,
-            config_origin,
-            loaded.resolve_path,
-            canary_config=build_canary_config(file_config, endpoints),
-        ),
-        strict_registry=endpoints.strict_registry,
-        policy=POLICY,
-        egress_gates=build_egress_gates(file_config),
-        policy_routing=build_policy_routing(file_config, POLICY),
-        embedding_endpoint=build_embedding_endpoint(file_config),
-        allow_remote_embeddings=args.allow_remote_embeddings,
-        transforms=build_transforms(file_config, config_origin, loaded.resolve_path),
-        session_affinity=build_session_affinity_config(file_config),
-    )
-    if AUDIT is not None:
-        AUDIT.resolve = _endpoint_facts
-    app.state.ledger = Ledger()
-    app.state.metrics = build_metrics(
-        build_metrics_config(file_config), CONTROLLER, ledger=app.state.ledger
-    )
+    # From here a startup error must not leave the store open: a
+    # file-backed backend holds a handle.
+    try:
+        # Both model flags derive a `default` tier when the config has none,
+        # so its absence here means neither was given: no model is assumed.
+        # Checked last, so a more specific config error above is told first.
+        if not endpoints.has_tier("default"):
+            raise ValueError(f"{NO_DEFAULT_TIER} Config layers {layer_summary(loaded)}.")
+
+        CONTROLLER = Controller(
+            routers=args.routers,
+            config=router_config,
+            strong_model=args.strong_model,
+            weak_model=args.weak_model,
+            endpoints=endpoints,
+            api_base=args.base_url,
+            api_key=args.api_key,
+            progress_bar=True,
+            payment_gateway=gateway,
+            payment_limits=limits,
+            payment_budget=budget,
+            default_router=args.routers[0] if args.routers else None,
+            default_threshold=args.default_threshold,
+            middleware=[intents] if intents else None,
+            decision=decision,
+            cache_config=build_cache_config(file_config, config_origin, loaded.resolve_path),
+            resilience_config=build_resilience_config(file_config),
+            comparison_config=comparison_config,
+            traffic_manager=build_traffic_manager(file_config, endpoints),
+            quality_manager=build_quality_manager(
+                file_config,
+                config_origin,
+                loaded.resolve_path,
+                canary_config=build_canary_config(file_config, endpoints),
+            ),
+            strict_registry=endpoints.strict_registry,
+            policy=POLICY,
+            egress_gates=build_egress_gates(file_config),
+            policy_routing=build_policy_routing(file_config, POLICY),
+            embedding_endpoint=build_embedding_endpoint(file_config),
+            allow_remote_embeddings=args.allow_remote_embeddings,
+            transforms=build_transforms(file_config, config_origin, loaded.resolve_path),
+            session_affinity=session_affinity,
+            state_store=app.state.state_store,
+        )
+        if AUDIT is not None:
+            AUDIT.resolve = _endpoint_facts
+        app.state.ledger = Ledger()
+        app.state.metrics = build_metrics(
+            build_metrics_config(file_config), CONTROLLER, ledger=app.state.ledger
+        )
+    except BaseException:
+        await app.state.state_store.close()
+        app.state.state_store = None
+        raise
     yield
     CONTROLLER = None
     AUTH = None
@@ -759,6 +802,8 @@ async def _serve(app):
     if app.state.quota is not None:
         app.state.quota.close()
         app.state.quota = None
+    await app.state.state_store.close()
+    app.state.state_store = None
 
 
 #: Routes and exception handlers every app built by `create_app` carries.
@@ -1800,6 +1845,7 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     app.state.settings = settings
     app.state.metrics = None
     app.state.quota = None
+    app.state.state_store = None
     app.add_middleware(RequestMetrics, state=app.state)
     for exc, handler in EXCEPTION_HANDLERS.items():
         app.add_exception_handler(exc, handler)

@@ -564,6 +564,19 @@ endpoints:
 # quota:
 #   path: /var/lib/routellm/quota.db
 
+# Runtime state store: where state such as cooldowns, breaker trips and
+# budgets is kept. Absent means `memory`, each worker process keeping its
+# own, exactly as without the section; memory is the only backend for
+# now. `prefix` namespaces every key; a call slower than `timeout_ms`
+# counts as a store failure; `refresh_ms` bounds how stale a local copy
+# may get. `path` is for a file-backed backend only (refused for memory).
+# Unknown keys stop startup. See docs/state.md.
+# state:
+#   backend: memory
+#   prefix: routellm/
+#   timeout_ms: 50
+#   refresh_ms: 1000
+
 # Policy routing (optional; needs `policy:`). Request attributes, read from
 # headers, pick a routing policy; its rules pick the tier. A request
 # addressed to an `entry` tier goes to the first matching rule's tier, else

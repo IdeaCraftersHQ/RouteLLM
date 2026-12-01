@@ -48,9 +48,10 @@ literal is never read, and an error names the file that set the value.
 Every relative path a config file sets (`policy`, `auth.keys_file`,
 `audit.path`, `audit.hmac_key_file`, `cache.db_path`, `traces.trace_dir`,
 `quality_from`, `redact.store.path`, `redact.store.key_file`,
-`redact.harness_report`) resolves against the directory of the layer file
-that set it, never the CWD and never another layer's file; `origins`
-records which layer last set each leaf key so `resolve_path` can do that.
+`redact.harness_report`, `quota.path`, `state.path`) resolves against the
+directory of the layer file that set it, never the CWD and never another
+layer's file; `origins` records which layer last set each leaf key so
+`resolve_path` can do that.
 A value that no file set (a default, a flag, an environment variable)
 resolves against the CWD. Absolute paths are unchanged; `~` is expanded.
 """
@@ -58,6 +59,7 @@ resolves against the CWD. Absolute paths are unchanged; `~` is expanded.
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -195,6 +197,29 @@ def path_resolver(config_path: str | Path | None = None, resolve_path=None):
         return Path(config_path).resolve().parent / path
 
     return resolve
+
+
+def private_file(path: Path, label: str, error: type[Exception] = ConfigError) -> None:
+    """Create `path` 0600 in a 0700 directory; refuse a symlink or anything wider.
+
+    `label` starts each message (`quota`, `state`); `error` is what is raised.
+    """
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        raise error(f"{label} dir {path.parent}: {exc.strerror or exc}") from None
+    if stat.S_IMODE(os.stat(path.parent).st_mode) & 0o077:
+        raise error(f"{label} dir {path.parent} must be 0700, it is wider")
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise error(f"{label} file {path}: {exc.strerror or exc}") from None
+    try:
+        st = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) & 0o077:
+        raise error(f"{label} file {path} must be a regular file, 0600")
 
 
 def system_path() -> Path:
