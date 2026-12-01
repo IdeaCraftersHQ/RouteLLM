@@ -8,7 +8,8 @@ its own and a scrape reaches one of them.
 Request series are recorded once per request, when its response has been
 sent: `settle` notes the outcome and the routed response (decision path,
 endpoint served, cache flag), a stream's end callback corrects the
-outcome, and `RequestMetrics` adds the duration and records. Circuit
+outcome, `observe_attempt` notes each upstream call retried in place,
+and `RequestMetrics` adds the duration and records. Circuit
 breakers, cooling endpoints, session bindings and the cost ledger are
 read at scrape time.
 
@@ -42,9 +43,11 @@ __all__ = [
     "MetricsConfig",
     "RequestMetrics",
     "build_metrics",
+    "observe_attempt",
     "observe_failed_candidate",
     "observe_settled",
     "observe_stream_end",
+    "observing",
     "unobserved",
 ]
 
@@ -92,6 +95,8 @@ class Observation:
     data_class: str | None = None
     #: `(endpoint, failure_class)` of each candidate the walk gave up on.
     failed: list[tuple[str, str]] = field(default_factory=list)
+    #: `(endpoint, failure class)` of each upstream call retried in place.
+    retries: list[tuple[str, str | None]] = field(default_factory=list)
 
 
 _CURRENT: ContextVar[Observation | None] = ContextVar("routellm_metrics", default=None)
@@ -119,6 +124,18 @@ def observe_failed_candidate(endpoint: str, failure_class: str) -> None:
     obs = _CURRENT.get()
     if obs is not None:
         obs.failed.append((endpoint, failure_class))
+
+
+def observing() -> bool:
+    """Whether the current request is being counted (metrics on, inside a request)."""
+    return _CURRENT.get() is not None
+
+
+def observe_attempt(attempt: Any) -> None:
+    """Note one upstream attempt (an `attempts.Attempt`); only a retry in place counts."""
+    obs = _CURRENT.get()
+    if obs is not None and attempt.retry:
+        obs.retries.append((attempt.endpoint, attempt.after_class))
 
 
 def observe_stream_end(done: Callable[..., None]) -> Callable[..., None]:
@@ -363,6 +380,12 @@ class Metrics:
             buckets=QUEUE_WAIT_BUCKETS,
             registry=reg,
         )
+        self.retries = Counter(
+            "routellm_upstream_retries",
+            "Upstream calls retried on the same endpoint and key, by the failure class retried.",
+            ["endpoint", "reason"],
+            registry=reg,
+        )
         self.quota_refusals = Counter(
             "routellm_quota_refusals",
             "Requests refused by a principal's quota, by reason.",
@@ -401,6 +424,9 @@ class Metrics:
         for name, failure in obs.failed:
             cls = failure if failure in FAILURE_CLASSES else OTHER
             self.candidate_failures.labels(endpoint=lab.endpoint(name), failure_class=cls).inc()
+        for name, failure in obs.retries:
+            reason = failure if failure in FAILURE_CLASSES else OTHER
+            self.retries.labels(endpoint=lab.endpoint(name), reason=reason).inc()
         if obs.queue_wait_ms is not None:
             self.queue_wait.labels(endpoint=endpoint).observe(obs.queue_wait_ms / 1000)
         if entry.get("sticky") in STICKY:

@@ -242,6 +242,44 @@ def test_fallback_shows_the_failed_attempt_and_the_one_that_served(monkeypatch, 
     assert server["status"] == "UNSET"
 
 
+# Refuses the metrics client, as an install without that extra does;
+# goes before the app is imported.
+_NO_METRICS = """
+import importlib.abc, sys
+class _NoMetrics(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name.split(".")[0] == "prometheus_client":
+            raise ModuleNotFoundError(f"No module named {name!r}")
+        return None
+sys.meta_path.insert(0, _NoMetrics())
+"""
+
+
+def test_a_retry_in_place_is_traced_without_the_metrics_extra(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        test_audit_server, "_PREAMBLE", _literal(_NO_METRICS) + test_audit_server._PREAMBLE
+    )
+    body = f"""
+server.CONTROLLER.resilience.config.max_retries = 2
+server.CONTROLLER.resilience.config.initial_backoff_ms = 0
+A.mode = lambda body: "500" if len(A.hits) <= 2 else "ok"
+r = client.post("/v1/chat/completions", json=BODY, headers=H("{KEY_A}", **{OPEN!r}))
+emit({{"status": r.status_code, "spans": spans(), "metrics": "prometheus_client" in sys.modules}})
+"""
+    out = _traced(monkeypatch, tmp_path, body)
+    assert out["status"] == 200 and out["metrics"] is False
+    attempts = [s["attrs"] for s in _attempts(out["spans"])]
+    assert [(a["routellm.endpoint"], a["routellm.attempt.number"]) for a in attempts] == [
+        ("a", 1),
+        ("a", 2),
+        ("a", 3),
+    ]
+    reasons = [a["routellm.attempt.reason"] for a in attempts]
+    assert reasons == ["initial", "retry", "retry"]
+    assert [a["routellm.attempt.outcome"] for a in attempts] == ["failed", "failed", "served"]
+    assert attempts[1]["routellm.attempt.after_error"] == attempts[0]["error.type"]
+
+
 def test_upstream_failure_marks_the_server_span_as_an_error(monkeypatch, tmp_path):
     out = _traced(monkeypatch, tmp_path, 'A.mode = B.mode = "500"\n' + _post(KEY_A))
     assert out["status"] == 502
@@ -437,13 +475,7 @@ def test_hooks_do_nothing_once_shut_down(memory):
         0.1,
     )
     assert telemetry.inject() == {}
-    opener = object()
-    assert (
-        telemetry.attempt(
-            opener, host=None, endpoint="a", model="m", streaming=False, messages=[], reqs=None
-        )
-        is opener
-    )
+    assert telemetry.attempt(host=None, model="m", streaming=False, messages=[], reqs=None) is None
 
 
 def test_metrics_and_tracing_together_count_and_trace_a_streamed_request(monkeypatch, tmp_path):
@@ -482,11 +514,11 @@ def _failed_attempt(memory, call, **resilience):
     import asyncio
 
     from routellm import telemetry
+    from routellm.attempts import Attempts
     from routellm.resilience import Resilience, ResilienceConfig
 
-    traced = telemetry.attempt(
-        call, host=None, endpoint="a", model="openai/m", streaming=False, messages=[], reqs=None
-    )
+    span = telemetry.attempt(host=None, model="openai/m", streaming=False, messages=[], reqs=None)
+    traced = Attempts().observe(call, endpoint="a", span=span)
     config = ResilienceConfig(max_retries=0, cb_enabled=False, **resilience)
 
     async def go():

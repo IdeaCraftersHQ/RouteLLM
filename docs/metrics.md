@@ -61,6 +61,7 @@ served `/v1/models` are not counted.
 | `routellm_capability_forced_total` | counter | `tier` | Levels where only one side could serve the request |
 | `routellm_fallbacks_total` | counter | `tier`, `endpoint` | Requests served by an endpoint other than the first one tried |
 | `routellm_candidate_failures_total` | counter | `endpoint`, `failure_class` | Candidates the fallback walk gave up on, by failure class (see [resilience.md](resilience.md)), `first_token_timeout` among them |
+| `routellm_upstream_retries_total` | counter | `endpoint`, `reason` | Upstream calls retried in place (same endpoint, same key); `reason` is the failure class of the call retried |
 | `routellm_sticky_routing_total` | counter | `outcome` | Session affinity: `hit`, `miss`, `rebound`, `off` |
 | `routellm_cache_hits_total` | counter | `tier` | Requests answered from the response cache |
 | `routellm_upstream_queue_wait_seconds` | histogram | `endpoint` | Queue wait the upstream reported, when it did |
@@ -82,8 +83,17 @@ per-level series, the tier of that level (`none` for a flat pair).
 
 Token, cost and unpriced counts come from the app's cost ledger. The
 breaker, cooling and binding gauges are read when the scrape arrives.
-Retries inside one endpoint call are not counted; a move to another
-endpoint is a fallback.
+
+A retry is the resilience layer calling the same endpoint with the same
+key again after a failure (see [resilience.md](resilience.md)); a
+request retried twice adds 2. Its `reason` is the failure class of the
+call that failed: `transient`, `timeout`, `rate_limit`, `caller_fault`,
+... (`other` outside that set). A move to another endpoint is a
+fallback, counted in `routellm_fallbacks_total` and never as a retry.
+So is a move to the next key of the same endpoint (see
+[keys-and-groups.md](keys-and-groups.md)): it is a step of the fallback
+walk, with its own breaker and cooldown, not a repeat of the call. Retries
+are counted with or without tracing.
 
 ## Labels
 
@@ -92,7 +102,7 @@ Every label value comes from a bounded set:
 - `tier`, `endpoint`, `router`: names from the config (and the
   `--strong-model` / `--weak-model` pair). A name outside the config is
   `other`; a request that never reached routing has `none`.
-- `outcome`, `status_class`, `side`, `state`: fixed enums.
+- `outcome`, `status_class`, `side`, `state`, `reason`: fixed enums.
 - `data_class`, only with `data_class_label: true`, on the two request
   series: the request's validated data class (a class of the policy or
   of the decision classifier), else `other`, or `none` when it has none.

@@ -22,6 +22,7 @@ from tqdm import tqdm
 
 from routellm import requirements as requirements_module
 from routellm import telemetry, transcription, video
+from routellm.attempts import Attempts
 from routellm.audit import note as audit_note
 from routellm.auth import Principal, current_principal
 from routellm.caching import Cache, CacheConfig, cache_namespace, context_key, conversation_key
@@ -2697,6 +2698,7 @@ class Controller:
         last_err = None
         walk: list[dict[str, Any]] = []
         labels = attempt_labels(self.endpoints, path)
+        tries = Attempts()
         prefer = steer.bound_key if steer is not None else None
         for model_name, key in attempts(self, models_to_try, walk, labels, prefer):
             # 3. Resolve the endpoint, then apply load balancing
@@ -2781,15 +2783,18 @@ class Controller:
 
                 res = await self.resilience.wrap_acompletion(
                     slot(model_name, key),
-                    telemetry.attempt(
+                    tries.observe(
                         _open,
-                        host=self,
                         endpoint=model_name,
-                        model=model,
-                        streaming=streaming,
-                        messages=call_src["messages"],
-                        reqs=reqs,
-                        labels=labels(model_name, key),
+                        key=key,
+                        span=telemetry.attempt(
+                            host=self,
+                            model=model,
+                            streaming=streaming,
+                            messages=call_src["messages"],
+                            reqs=reqs,
+                            labels=labels(model_name, key),
+                        ),
                     ),
                     timeout_ms=self.endpoints.resolve(model_name).timeout_ms,
                     defer_success=streaming,

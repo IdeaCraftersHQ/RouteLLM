@@ -18,7 +18,17 @@ NEEDS_EXTRA = "the metrics extra is not installed: pip install -e '.[metrics]'"
 ENABLED = {"metrics": {"enabled": True}}
 
 #: Every label name a scrape may carry; `le` is the histogram bucket.
-ALLOWED_LABELS = {"tier", "endpoint", "outcome", "status_class", "router", "side", "state", "le"}
+ALLOWED_LABELS = {
+    "tier",
+    "endpoint",
+    "outcome",
+    "status_class",
+    "router",
+    "side",
+    "state",
+    "reason",
+    "le",
+}
 
 _SCRAPE = f"""
 def scrape(key="{KEY_A}"):
@@ -54,6 +64,26 @@ def label_values(text: str) -> set[str]:
 
 
 SERVED_A = {"tier": "default", "endpoint": "a", "outcome": "served", "status_class": "2xx"}
+
+# Refuses the tracing SDK and exporter, as an install without the
+# telemetry extra does; goes before the app is imported.
+_NO_OTEL = """
+import importlib.abc, sys
+class _NoOtel(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name.startswith(("opentelemetry.sdk", "opentelemetry.exporter")):
+            raise ModuleNotFoundError(f"No module named {name!r}")
+        return None
+sys.meta_path.insert(0, _NoOtel())
+"""
+
+
+def _retrying(times: int) -> str:
+    """Case-body lines: `times` retries in place, no backoff."""
+    return f"""
+server.CONTROLLER.resilience.config.max_retries = {times}
+server.CONTROLLER.resilience.config.initial_backoff_ms = 0
+"""
 
 
 # --- config and install -------------------------------------------------------
@@ -156,6 +186,19 @@ def test_names_outside_the_config_are_labelled_other():
     assert value(text, "routellm_router_picks_total", tier="default", side="weak") == 1
     assert value(text, "routellm_router_picks_total", tier="other") == 0
     assert value(text, "routellm_fallbacks_total", tier="other", endpoint="other") == 1
+
+
+def test_retry_labels_are_bounded():
+    from routellm.metrics import Observation
+
+    metrics = _metrics()
+    retries = [(f"{CANARY}-endpoint", f"{CANARY}-class"), ("a", "timeout"), ("a", None)]
+    metrics.record(Observation(settled=True, outcome="served", status=200, retries=retries), 1)
+    text = _scrape(metrics)
+    assert not any(CANARY in v for v in label_values(text))
+    assert value(text, "routellm_upstream_retries_total", endpoint="other", reason="other") == 1
+    assert value(text, "routellm_upstream_retries_total", endpoint="a", reason="timeout") == 1
+    assert value(text, "routellm_upstream_retries_total", endpoint="a", reason="other") == 1
 
 
 def test_a_refusal_without_a_decision_is_labelled_none():
@@ -268,6 +311,82 @@ emit({{"s": r.status_code, "fallback": after_fallback, "cooling": scrape()}})
     assert value(cooling, "routellm_endpoint_cooling", endpoint="a") == 1
     assert value(cooling, "routellm_endpoint_cooling", endpoint="b") == 0
     assert value(cooling, "routellm_cooling_endpoints") == 1
+
+
+@pytest.mark.slow
+def test_retries_in_place_are_counted_without_tracing_or_its_extra(monkeypatch, tmp_path):
+    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    from routellm.tests import test_audit_server
+
+    preamble = _NO_OTEL.replace("{", "{{").replace("}", "}}") + test_audit_server._PREAMBLE
+    monkeypatch.setattr(test_audit_server, "_PREAMBLE", preamble)
+    out = _run(
+        tmp_path,
+        _SCRAPE
+        + _retrying(3)
+        + f"""
+A.mode = lambda body: "500" if len(A.hits) <= 2 else "ok"
+r = client.post("/v1/chat/completions", json=BODY, headers=H("{KEY_A}", **{{"X-Data-Class": "open"}}))
+emit({{"s": r.status_code, "hits": [len(A.hits), len(B.hits)], "scrape": scrape(),
+      "otel": sorted(m for m in sys.modules if m.startswith("opentelemetry.sdk"))}})
+""",
+        config_extra=ENABLED,
+    )
+    assert out["s"] == 200 and out["hits"] == [3, 0]
+    assert out["otel"] == []
+    text = out["scrape"]["text"]
+    assert value(text, "routellm_upstream_retries_total", endpoint="a", reason="transient") == 2
+    assert value(text, "routellm_upstream_retries_total") == 2
+    assert value(text, "routellm_fallbacks_total") == 0
+    assert value(text, "routellm_requests_total", **SERVED_A) == 1
+    assert label_names(text) <= ALLOWED_LABELS
+
+
+@pytest.mark.slow
+def test_a_fallback_is_not_counted_as_a_retry(tmp_path):
+    pytest.importorskip("prometheus_client", reason=NEEDS_EXTRA)
+    out = _run(
+        tmp_path,
+        _SCRAPE
+        + _retrying(1)
+        + f"""
+A.mode = "500"
+r = client.post("/v1/chat/completions", json=BODY, headers=H("{KEY_A}", **{{"X-Data-Class": "open"}}))
+emit({{"s": r.status_code, "hits": [len(A.hits), len(B.hits)], "scrape": scrape()}})
+""",
+        config_extra=ENABLED,
+    )
+    # One retry on `a`, then the move to `b`: a fallback, and only that.
+    assert out["s"] == 200 and out["hits"] == [2, 1]
+    text = out["scrape"]["text"]
+    assert value(text, "routellm_upstream_retries_total", endpoint="a", reason="transient") == 1
+    assert value(text, "routellm_upstream_retries_total", endpoint="b") == 0
+    assert value(text, "routellm_upstream_retries_total") == 1
+    assert value(text, "routellm_fallbacks_total", tier="default", endpoint="b") == 1
+
+
+@pytest.mark.slow
+def test_disabled_a_retried_request_is_not_observed_and_imports_no_client(tmp_path):
+    out = _run(
+        tmp_path,
+        _retrying(1)
+        + """
+import routellm.metrics as metrics
+seen = []
+metrics.observe_attempt = seen.append
+A.mode = lambda body: "500" if len(A.hits) <= 1 else "ok"
+r = client.post("/v1/chat/completions", json=BODY)
+emit({"s": r.status_code, "hits": len(A.hits), "seen": len(seen),
+      "metrics": server.app.state.metrics is None, "scrape": client.get("/metrics").status_code,
+      "imported": "prometheus_client" in sys.modules})
+""",
+        policy=False,
+        auth=False,
+        audit=False,
+    )
+    assert out["s"] == 200 and out["hits"] == 2
+    assert out["seen"] == 0 and out["metrics"] is True and out["scrape"] == 404
+    assert out["imported"] is False
 
 
 @pytest.mark.slow

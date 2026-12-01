@@ -150,6 +150,9 @@ def test_a_429_on_one_key_is_served_by_the_next_names_recorded_values_nowhere(tm
 
     assert 'routellm_endpoint_cooling{endpoint="cloud"} 0.0' in out["metrics"]
     assert '"ka"' not in out["metrics"] and "cloud#" not in out["metrics"]
+    # The next key is a step of the walk (a fallback), never a retry in place.
+    assert "routellm_upstream_retries_total{" not in out["metrics"]
+    assert 'routellm_fallbacks_total{endpoint="cloud",tier="default"} 1.0' in out["metrics"]
 
     everything = json.dumps(out) + logs
     for secret in (SECRET_A, SECRET_B):

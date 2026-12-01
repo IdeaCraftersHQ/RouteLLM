@@ -55,13 +55,10 @@ _tracer: Any = None
 
 
 class _Request:
-    """What one request's hooks share: its span and its upstream attempts."""
+    """What one request's hooks share: its span and its open attempt spans."""
 
     def __init__(self, span):
         self.span = span
-        self.tries: dict[str, int] = {}
-        self.failed: str | None = None
-        self.after_error: str | None = None
         self.open: list = []
 
 
@@ -319,38 +316,29 @@ def call_router_steps(tier: str | None, run, router: str, threshold: float, prom
         return result
 
 
-def attempt(
-    open_call, *, host, endpoint: str, model: str, streaming: bool, messages, reqs, labels=None
-):
-    """Return `open_call` with each call of it in an upstream attempt span.
+def attempt(*, host, model: str, streaming: bool, messages, reqs, labels=None):
+    """The attempt-span observer for `attempts.Attempts.observe`; None when tracing is off.
 
-    `open_call` is what the resilience layer retries: one call is one
-    attempt. A stream's span stays open until the stream ends. `labels`
-    (`key`, `group`) become `routellm.key` and `routellm.group`: the
-    name of the endpoint key used, never its value.
+    Each call it runs is one upstream attempt, numbered and given its
+    reason by the `Attempt` it is handed. A stream's span stays open
+    until the stream ends. `labels` (`key`, `group`) become
+    `routellm.key` and `routellm.group`: the name of the endpoint key
+    used, never its value.
     """
     if _tracer is None:
-        return open_call
+        return None
 
-    async def traced(*args, **kwargs):
-        call = functools.partial(open_call, *args, **kwargs)
-        return await _attempt(call, host, endpoint, model, streaming, messages, reqs, labels)
+    async def traced(call, seen):
+        return await _attempt(call, seen, host, model, streaming, messages, reqs, labels)
 
     return traced
 
 
-async def _attempt(call, host, endpoint, model, streaming, messages, reqs, labels=None):
+async def _attempt(call, seen, host, model, streaming, messages, reqs, labels=None):
     from opentelemetry import trace
 
     req = _current.get()
-    number = reason = after = None
-    if req is not None:
-        number = req.tries[endpoint] = req.tries.get(endpoint, 0) + 1
-        if req.failed is None:
-            reason = "initial"
-        else:
-            reason = "retry" if req.failed == endpoint else "fallback"
-            after = req.after_error
+    endpoint = seen.endpoint
     provider = model.split("/", 1)[0] if "/" in model else None
     attrs = {
         "gen_ai.operation.name": "chat",
@@ -359,9 +347,9 @@ async def _attempt(call, host, endpoint, model, streaming, messages, reqs, label
         "routellm.endpoint": endpoint,
         "routellm.key": (labels or {}).get("key"),
         "routellm.group": (labels or {}).get("group"),
-        "routellm.attempt.number": number,
-        "routellm.attempt.reason": reason,
-        "routellm.attempt.after_error": after,
+        "routellm.attempt.number": seen.number,
+        "routellm.attempt.reason": seen.reason,
+        "routellm.attempt.after_error": seen.after_error,
     }
     span = _tracer.start_span(f"chat {model}", kind=trace.SpanKind.CLIENT, attributes=_clean(attrs))
     capture = _may_capture(host, reqs)
@@ -371,8 +359,6 @@ async def _attempt(call, host, endpoint, model, streaming, messages, reqs, label
         with trace.use_span(span, end_on_exit=False):
             res = await call()
     except BaseException as exc:
-        if req is not None:
-            req.failed, req.after_error = endpoint, type(exc).__name__
         _fail(span, exc)
         raise
     span.set_attribute("routellm.attempt.outcome", "served")
