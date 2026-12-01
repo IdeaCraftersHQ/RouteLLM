@@ -46,12 +46,8 @@ def registry():
 
 @pytest.fixture(scope="module")
 def server_config():
-    argv = sys.argv
-    sys.argv = ["routellm.openai_server"]
-    try:
-        import routellm.openai_server as module
-    finally:
-        sys.argv = argv
+    import routellm.openai_server as module
+
     return module
 
 

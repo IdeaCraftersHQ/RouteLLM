@@ -8,7 +8,6 @@ tests build the registry both ways, from the same config, and require the
 same settings.
 """
 
-import sys
 from argparse import Namespace
 
 import pytest
@@ -31,12 +30,8 @@ CONFIG = {
 
 @pytest.fixture(scope="module")
 def server():
-    argv = sys.argv
-    sys.argv = ["routellm.openai_server"]
-    try:
-        import routellm.openai_server as module
-    finally:
-        sys.argv = argv
+    import routellm.openai_server as module
+
     return module
 
 

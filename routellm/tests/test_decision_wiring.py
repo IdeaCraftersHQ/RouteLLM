@@ -104,10 +104,7 @@ def test_bad_config_is_a_load_error(over, needle):
         build(**over)
 
 
-def test_decision_key_is_not_router_config(monkeypatch):
-    import sys
-
-    monkeypatch.setattr(sys, "argv", ["routellm.openai_server"])
+def test_decision_key_is_not_router_config():
     from routellm.openai_server import build_router_config
 
     assert build_router_config({"decision": {"x": 1}, "other": 2}) == {"other": 2}

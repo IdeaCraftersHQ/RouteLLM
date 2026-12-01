@@ -15,7 +15,6 @@ server parses no flags, so the argv is only a precaution.
 """
 
 import logging
-import sys
 
 import pytest
 import yaml
@@ -55,9 +54,8 @@ def _registry(**qualities):
     )
 
 
-def _server(monkeypatch):
-    """Import `openai_server` behind a neutral argv."""
-    monkeypatch.setattr(sys, "argv", ["routellm.openai_server"])
+def _server():
+    """The `openai_server` module."""
     import routellm.openai_server as server
 
     return server
@@ -227,9 +225,9 @@ def test_selector_ordering_uses_the_merged_quality(tmp_path):
     assert resolve_pairing(registry, selector) == "beta"
 
 
-def test_server_pops_quality_keys_out_of_router_config(tmp_path, monkeypatch):
+def test_server_pops_quality_keys_out_of_router_config(tmp_path):
     """An unknown key handed to every router is a config error."""
-    openai_server = _server(monkeypatch)
+    openai_server = _server()
 
     _write(tmp_path)
     config = tmp_path / "routellm.yaml"

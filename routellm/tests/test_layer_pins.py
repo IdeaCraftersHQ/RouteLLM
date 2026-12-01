@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 from pathlib import Path
 
 import pytest
@@ -308,12 +307,8 @@ def test_default_system_path_is_etc():
 
 @pytest.fixture(scope="module")
 def server():
-    argv = sys.argv
-    sys.argv = ["routellm.openai_server"]
-    try:
-        import routellm.openai_server as module
-    finally:
-        sys.argv = argv
+    import routellm.openai_server as module
+
     return module
 
 

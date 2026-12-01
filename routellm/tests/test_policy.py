@@ -275,10 +275,7 @@ def test_decision_classes_must_all_be_in_policy():
         check_decision_classes(_policy_for(["general", "internal"]), decision.config.data_classes)
 
 
-def test_policy_key_is_not_handed_to_routers(monkeypatch):
-    import sys
-
-    monkeypatch.setattr(sys, "argv", ["routellm.openai_server"])
+def test_policy_key_is_not_handed_to_routers():
     from routellm.openai_server import build_router_config
 
     assert build_router_config({"policy": "p.yaml", "endpoints": {}}) is None

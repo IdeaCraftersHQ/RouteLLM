@@ -10,29 +10,15 @@ flag to a running server authorises exactly the endpoints it is written
 on and no others.
 """
 
-import sys
-
 import pytest
 
 from routellm.endpoints import EndpointRegistry
 
 
 def _server_module():
-    """Import the server with a clean argv.
+    """Import the server; the scope resolver is a plain function, so no app is built."""
+    import routellm.openai_server as server
 
-    Importing `routellm.openai_server` parses no flags, so the clean
-    argv is only a precaution. The scope resolver is a plain function,
-    so no app is built.
-    """
-    if "routellm.openai_server" in sys.modules:
-        return sys.modules["routellm.openai_server"]
-
-    previous = sys.argv
-    sys.argv = ["routellm.openai_server"]
-    try:
-        import routellm.openai_server as server
-    finally:
-        sys.argv = previous
     return server
 
 

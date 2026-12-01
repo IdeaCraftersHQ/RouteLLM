@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import sys
 
 import pytest
 import yaml
@@ -12,12 +11,8 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture(scope="module")
 def server():
-    argv = sys.argv
-    sys.argv = ["routellm.openai_server"]
-    try:
-        import routellm.openai_server as module
-    finally:
-        sys.argv = argv
+    import routellm.openai_server as module
+
     return module
 
 

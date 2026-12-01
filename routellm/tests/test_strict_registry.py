@@ -1,7 +1,6 @@
 """Strict registry mode: no raw model name reaches litellm on any path."""
 
 import asyncio
-import sys
 from argparse import Namespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -266,12 +265,8 @@ async def test_canary_and_traffic_rule_endpoints_route_per_request(monkeypatch):
 
 @pytest.fixture(scope="module")
 def server():
-    argv = sys.argv
-    sys.argv = ["routellm.openai_server"]
-    try:
-        import routellm.openai_server as module
-    finally:
-        sys.argv = argv
+    import routellm.openai_server as module
+
     return module
 
 

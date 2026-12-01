@@ -340,13 +340,9 @@ def registry():
 
 @pytest.fixture(scope="module")
 def server_config():
-    """Import the server module behind a neutral argv."""
-    argv = sys.argv
-    sys.argv = ["routellm.openai_server"]
-    try:
-        import routellm.openai_server as module
-    finally:
-        sys.argv = argv
+    """The server module."""
+    import routellm.openai_server as module
+
     return module
 
 
