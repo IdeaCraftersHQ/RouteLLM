@@ -16,7 +16,7 @@ Runs offline by construction:
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from routellm.redact.recognizers import (
@@ -37,6 +37,11 @@ from routellm.redact.recognizers import (
 )
 
 __all__ = ["DEFAULT_MODELS", "PresidioAnalyzer", "RedactUnavailable"]
+
+#: Score of a civic address here: above spaCy's 0.85, so a street name
+#: the model tags alone (`rue Saint-Denis` as a location, `Rue Principale`
+#: as a person) does not displace the whole address in overlap resolution.
+ADDRESS_SCORE = 0.9
 
 #: spaCy model per language. Overridable through `redact.models`.
 DEFAULT_MODELS: dict[str, str] = {"fr": "fr_core_news_lg", "en": "en_core_web_lg"}
@@ -138,7 +143,7 @@ class PresidioAnalyzer:
             # Presidio's own PHONE_NUMBER scores at the bare threshold; this
             # one is scored to stand clear of it and wins any overlap.
             "PHONE": lambda t, _l: find_phones(t),
-            "ADDRESS": lambda t, _l: find_addresses(t),
+            "ADDRESS": lambda t, _l: [replace(s, score=ADDRESS_SCORE) for s in find_addresses(t)],
             "CLIENT_ID": lambda t, _l: find_client_ids(t, client_ids),
             "SECRET": lambda t, _l: find_secrets(t, secrets),
         }

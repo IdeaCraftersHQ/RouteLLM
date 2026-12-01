@@ -121,6 +121,23 @@ def test_english_message(no_network):
 
 
 @pytest.mark.redact
+@pytest.mark.parametrize(
+    ("text", "lang", "address"),
+    [
+        ("Il réside au 1234, rue Saint-Denis, Montréal.", "fr", "1234, rue Saint-Denis"),
+        ("Retour à 45, chemin du Lac, Sherbrooke.", "fr", "45, chemin du Lac"),
+        ("Branch at 77 Rue Principale, Trois-Rivières.", "en", "77 Rue Principale"),
+        ("Deliver to 1500 Maisonneuve Boulevard, Montreal.", "en", "1500 Maisonneuve Boulevard"),
+    ],
+)
+def test_a_civic_address_wins_over_an_entity_inside_it(no_network, text, lang, address):
+    """spaCy tags the street name alone (location, person); the whole address is kept."""
+    spans = redact.analyze(text, lang)
+    got = [(s["category"], text[s["start"] : s["end"]]) for s in spans]
+    assert ("address", address) in got
+
+
+@pytest.mark.redact
 def test_invalid_sin_and_card_not_reported(no_network):
     text = "NAS 046 454 287 et carte 4111 1111 1111 1112"
     cats = {s["category"] for s in redact.analyze(text, "fr")}
