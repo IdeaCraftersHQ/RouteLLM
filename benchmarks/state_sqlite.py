@@ -30,7 +30,15 @@ repeat, so a burst of other load on the host does not land on one cell.
 `own-full` and `own-normal` run the same adapter and guard over the same
 statements on a connection the benchmark opens itself, with `PRAGMA
 synchronous` FULL (what kit's connection has: SQLite's default) or
-NORMAL; `own-full` against `kit` checks that the copy is faithful.
+NORMAL; `own-full` against `kit` checks that the copy is faithful
+(`benchmarks/state_sqlite_own.py`).
+
+`--busy` holds the guard's timeout and tries busy timeouts apart from
+it (by default three quarters of it, as the product sets).
+
+Beside every run, a thread makes plain 4 KB file writes (no sync) next
+to the state file, 20 a second, and the report counts those over 50 ms:
+a run whose plain writes stalled measured the host, not SQLite.
 """
 
 from __future__ import annotations
@@ -42,10 +50,10 @@ import json
 import os
 import random
 import shutil
-import sqlite3
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -57,113 +65,32 @@ SESSIONS, ENDPOINTS = 1000, 50
 CEILING = 2**62
 
 
-# -- the benchmark's own connection, for the disk-sync comparison ---------------
-
-
-class OwnKv:
-    """kit's statements for the calls the mix makes, on a connection opened here.
-
-    Same table, same SQL, same autocommit and `BEGIN IMMEDIATE`, so the
-    only difference from kit's store is `PRAGMA synchronous`.
-    """
-
-    def __init__(self, path: Path, busy_timeout_ms: int, synchronous: str):
-        from hop_top_kit import kv
-
-        self._kv = kv
-        self._conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
-        # Under sqlite3's own wait (5 s), as kit sets up; then the short one.
-        self._conn.execute(f"PRAGMA synchronous={synchronous}")
-        self._conn.execute("SELECT count(*) FROM kv").fetchone()
-        self._conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
-
-    def _now_ms(self) -> int:
-        return time.time_ns() // 1_000_000
-
-    def _sql(self, sql: str, params: tuple) -> sqlite3.Cursor:
-        try:
-            return self._conn.execute(sql, params)
-        except sqlite3.Error as err:
-            raise self._kv.KvError(f"sqlite kv: {err}") from err
-
-    def get(self, key: str) -> bytes | None:
-        row = self._sql(
-            "SELECT value FROM kv WHERE key = CAST(? AS TEXT) "
-            "AND (expires_at IS NULL OR expires_at > ?)",
-            (key.encode(), self._now_ms()),
-        ).fetchone()
-        return None if row is None else bytes(row[0])
-
-    def put_with_ttl(self, key: str, value: bytes, ttl: float) -> None:
-        self._sql(
-            "INSERT OR REPLACE INTO kv (key, value, expires_at) VALUES (CAST(? AS TEXT), ?, ?)",
-            (key.encode(), value, self._now_ms() + int(ttl * 1000)),
-        )
-
-    def compare_and_swap(self, key: str, expected, value: bytes, ttl) -> bool:
-        k, now = key.encode(), self._now_ms()
-        if expected is None:
-            cur = self._sql(
-                "INSERT INTO kv (key, value, expires_at) VALUES (CAST(? AS TEXT), ?, NULL) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
-                "expires_at = excluded.expires_at "
-                "WHERE kv.expires_at IS NOT NULL AND kv.expires_at <= ?",
-                (k, value, now),
-            )
-        else:
-            cur = self._sql(
-                "UPDATE kv SET value = ?, expires_at = NULL WHERE key = CAST(? AS TEXT) "
-                "AND value = ? AND (expires_at IS NULL OR expires_at > ?)",
-                (value, k, expected, now),
-            )
-        return cur.rowcount > 0
-
-    def increment(self, key: str, delta: int, ceiling: int, ttl) -> tuple[int, bool]:
-        k = key.encode()
-        self._sql("BEGIN IMMEDIATE", ())
-        try:
-            row = self._sql(
-                "SELECT CAST(value AS BLOB), expires_at FROM kv WHERE key = CAST(? AS TEXT) "
-                "AND (expires_at IS NULL OR expires_at > ?)",
-                (k, self._now_ms()),
-            ).fetchone()
-            current, exp = (0, None) if row is None else (int(bytes(row[0])), row[1])
-            result = current + delta
-            applied = delta <= 0 or result <= ceiling
-            if applied:
-                self._sql(
-                    "INSERT OR REPLACE INTO kv (key, value, expires_at) "
-                    "VALUES (CAST(? AS TEXT), ?, ?)",
-                    (k, str(result).encode(), exp),
-                )
-                self._sql("COMMIT", ())
-            return (result if applied else current), applied
-        finally:
-            if self._conn.in_transaction:
-                self._conn.execute("ROLLBACK")
-
-    def close(self) -> None:
-        self._conn.close()
-
-
 # -- one worker process -----------------------------------------------------------
 
 
 def _open_store(args: dict):
-    from routellm.state import StateConfig, build_state_store
+    from routellm.state import GuardedStore, StateConfig, build_state_store
+    from routellm.state.kit import SqliteStore, busy_timeout_ms
 
-    config = StateConfig(backend="sqlite", path=args["path"], timeout_ms=args["timeout_ms"])
-    store = build_state_store(config)
+    timeout_ms, busy_ms = args["timeout_ms"], args["busy_ms"]
+    if busy_ms is None:
+        config = StateConfig(backend="sqlite", path=args["path"], timeout_ms=timeout_ms)
+        store = build_state_store(config)
+        busy_ms = busy_timeout_ms(timeout_ms)
+    else:
+        # The guard's timeout held, the busy timeout chosen apart from it.
+        inner = SqliteStore(Path(args["path"]), busy_timeout_ms=busy_ms)
+        store = GuardedStore(inner, backend="sqlite", prefix="routellm/", timeout_ms=timeout_ms)
     if not args["breaker"]:
         store.failure_threshold = 2**62
     if args["variant"] != "kit":
-        from routellm.state.kit import busy_timeout_ms
-
         # Benchmark only: swap kit's connection for one whose sync level we set.
         inner = store.inner
         inner._store.close()
         sync = "FULL" if args["variant"] == "own-full" else "NORMAL"
-        inner._store = OwnKv(Path(args["path"]), busy_timeout_ms(args["timeout_ms"]), sync)
+        from benchmarks.state_sqlite_own import OwnKv
+
+        inner._store = OwnKv(Path(args["path"]), busy_ms, sync)
     return store
 
 
@@ -310,8 +237,47 @@ def _prepare(path: Path) -> None:
     asyncio.run(setup())
 
 
+class DiskProbe(threading.Thread):
+    """Plain 4 KB writes to a file beside the state file, 20 a second, no sync.
+
+    Runs alongside a cell: a write that stalls here stalled for a reason
+    outside SQLite (the filesystem, memory pressure), so the cell's tail
+    can be read against it.
+    """
+
+    def __init__(self, path: Path):
+        super().__init__(daemon=True)
+        self.path, self.lat, self.done = path, [], threading.Event()
+
+    def run(self) -> None:
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            i = 0
+            while not self.done.wait(0.05):
+                started = time.perf_counter()
+                os.pwrite(fd, os.urandom(4096), (i % 256) * 4096)
+                self.lat.append((time.perf_counter() - started) * 1000)
+                i += 1
+        finally:
+            os.close(fd)
+
+    def summary(self) -> dict:
+        return {
+            "writes": len(self.lat),
+            "over_50ms": sum(v > 50 for v in self.lat),
+            "max_ms": round(max(self.lat), 1) if self.lat else None,
+        }
+
+
 def run_cell(
-    base: Path, variant: str, procs: int, rate: int, timeout_ms: int, duration: float, breaker: bool
+    base: Path,
+    variant: str,
+    procs: int,
+    rate: int,
+    timeout_ms: int,
+    busy_ms: int | None,
+    duration: float,
+    breaker: bool,
 ):
     work = base / f"{variant}-{procs}-{rate}-{timeout_ms}-{os.getpid()}-{time.time_ns()}"
     work.mkdir(mode=0o700, parents=True)
@@ -319,12 +285,15 @@ def run_cell(
     _prepare(path)
     start = time.time() + 2.0 + 0.4 * procs
     load_before = os.getloadavg()
+    disk = DiskProbe(work / "probe.bin")
+    disk.start()
     children = []
     for index in range(procs):
         spec = {
             "variant": variant,
             "path": str(path),
             "timeout_ms": timeout_ms,
+            "busy_ms": busy_ms,
             "procs": procs,
             "rate": rate,
             "index": index,
@@ -344,6 +313,8 @@ def run_cell(
     for child in children:
         if child.wait() != 0:
             raise RuntimeError(f"worker exited {child.returncode}")
+    disk.done.set()
+    disk.join()
     outs = [json.loads((work / f"w{i}.json").read_text()) for i in range(procs)]
     load_after = os.getloadavg()
     shutil.rmtree(work)
@@ -352,8 +323,10 @@ def run_cell(
         "procs": procs,
         "rate": rate,
         "timeout_ms": timeout_ms,
+        "busy_ms": busy_ms,
         "duration": duration,
         "breaker": breaker,
+        "disk": disk.summary(),
         "load_before": [round(x, 2) for x in load_before],
         "load_after": [round(x, 2) for x in load_after],
         "requests": sum(o["requests"]["n"] for o in outs),
@@ -377,7 +350,7 @@ def run_cell(
 
 def run(argv: argparse.Namespace) -> int:
     cells = list(
-        itertools.product(argv.variants, argv.procs, argv.rates, argv.timeouts),
+        itertools.product(argv.variants, argv.procs, argv.rates, argv.timeouts, argv.busy),
     )
     base = Path(argv.dir)
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -385,9 +358,16 @@ def run(argv: argparse.Namespace) -> int:
         for repeat in range(argv.repeats):
             order = cells[:]
             random.Random(argv.seed + repeat).shuffle(order)
-            for variant, procs, rate, timeout_ms in order:
+            for variant, procs, rate, timeout_ms, busy_ms in order:
                 row = run_cell(
-                    base, variant, procs, rate, timeout_ms, argv.duration, not argv.no_breaker
+                    base,
+                    variant,
+                    procs,
+                    rate,
+                    timeout_ms,
+                    busy_ms,
+                    argv.duration,
+                    not argv.no_breaker,
                 )
                 row["repeat"] = repeat
                 out.write(json.dumps(row) + "\n")
@@ -402,7 +382,8 @@ def _summary(row: dict) -> str:
         f"{row['variant']} N={row['procs']} rate={row['rate']} t={row['timeout_ms']} "
         f"rep={row.get('repeat')} incr p99={incr['p99']} p999={incr['p999']} "
         f"req failed={row['requests_failed']}/{row['requests']} "
-        f"breaker={row['breaker_open_s']}s load={row['load_before'][0]}"
+        f"breaker={row['breaker_open_s']}s load={row['load_before'][0]} "
+        f"busy={row.get('busy_ms')} disk={row.get('disk')}"
     )
 
 
@@ -435,15 +416,17 @@ def report(path: str) -> int:
     groups: dict[tuple, list[dict]] = {}
     for row in rows:
         variant = row["variant"] + ("" if row.get("breaker", True) else " (no breaker)")
-        key = (variant, row["procs"], row["rate"], row["timeout_ms"])
+        busy = row.get("busy_ms")
+        key = (variant, row["procs"], row["rate"], row["timeout_ms"], -1 if busy is None else busy)
         groups.setdefault(key, []).append(row)
     print(
-        "| variant | N | req/s | timeout ms | runs | load (1 min) | get p99 | incr p50 | "
+        "| variant | N | req/s | timeout ms | busy ms | runs | load (1 min) | "
+        "disk writes > 50 ms (sum) / max ms | get p99 | incr p50 | "
         "incr p99 | incr p999 | cas p99 | put p99 | incr unavailable % | "
         "requests refused % | refused (sum) | failed calls lock/timeout/skipped | "
         "breaker open s |"
     )
-    print("|" + "---|" * 17)
+    print("|" + "---|" * 19)
     for key in sorted(groups):
         runs = groups[key]
 
@@ -452,9 +435,16 @@ def report(path: str) -> int:
 
         refused = sum(r["requests_failed"] for r in runs)
         total = sum(r["requests"] for r in runs)
+        busy = "3/4" if key[4] < 0 else key[4]
+        disks = [r["disk"] for r in runs if "disk" in r]
+        disk = (
+            f"{sum(d['over_50ms'] for d in disks)} / {max(d['max_ms'] or 0 for d in disks)}"
+            if disks
+            else "-"
+        )
         print(
-            f"| {key[0]} | {key[1]} | {key[2]} | {key[3]} | {len(runs)} | "
-            f"{_mr([r['load_before'][0] for r in runs])} | {op('get', 'p99')} | "
+            f"| {key[0]} | {key[1]} | {key[2]} | {key[3]} | {busy} | {len(runs)} | "
+            f"{_mr([r['load_before'][0] for r in runs])} | {disk} | {op('get', 'p99')} | "
             f"{op('incr', 'p50')} | {op('incr', 'p99')} | {op('incr', 'p999')} | "
             f"{op('cas', 'p99')} | {op('put', 'p99')} | "
             f"{_mr([100 * _unavailable(r['ops']['incr']) for r in runs])} | "
@@ -476,6 +466,13 @@ def main(argv: list[str]) -> int:
     r.add_argument("--timeouts", nargs="+", type=int, default=[50, 100, 250])
     r.add_argument("--duration", type=float, default=40.0, help="seconds per run")
     r.add_argument("--repeats", type=int, default=3)
+    r.add_argument(
+        "--busy",
+        nargs="+",
+        type=int,
+        default=[None],
+        help="busy timeouts (ms) to try, the guard's timeout held; default: 3/4 of it",
+    )
     r.add_argument("--seed", type=int, default=0)
     r.add_argument(
         "--no-breaker",
