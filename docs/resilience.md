@@ -38,7 +38,11 @@ connection error in place, sleeping for the upstream's `Retry-After`;
 every call the router makes turns theirs off (`num_retries` and
 `max_retries` set to 0, over any value in an endpoint's `extra` or a
 request), so one attempt is one upstream call and a rate limit reaches
-the cooldown and the next key at once.
+the cooldown and the next key at once. That covers the comparison calls
+too: a shadow or a `/v1/compare` candidate is made once and never
+retried, so one that fails reaches its upstream once and gives its
+concurrency slot back at once instead of holding it through an in-SDK
+wait.
 
 Message text is never matched to class a failure. The provider error
 codes read from the body are structured fields. Two consequences:

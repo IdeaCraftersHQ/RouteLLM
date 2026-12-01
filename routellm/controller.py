@@ -64,7 +64,7 @@ from routellm.policy_routing import PolicyRouter, RequestAttributes
 from routellm.prompt_cache import auto_inject
 from routellm.quality import QualityManager
 from routellm.request_fallbacks import Segment
-from routellm.resilience import EndpointsCooling, Resilience, ResilienceConfig
+from routellm.resilience import EndpointsCooling, Resilience, ResilienceConfig, no_inner_retries
 from routellm.routers.embeddings import configure_embeddings, require_embeddings
 from routellm.routers.routers import ROUTER_CLS
 from routellm.routing import (
@@ -1664,21 +1664,8 @@ class Controller:
             walk.extend(seg.skipped)
 
     def _no_inner_retries(self, call_kwargs: dict[str, Any]) -> None:
-        """Stop litellm and the provider SDK retrying a call themselves.
-
-        The provider SDK underneath litellm retries a 408, 409, 429 or
-        5xx on its own, sleeping for the upstream's `Retry-After`, and
-        litellm retries again when given `num_retries`: a call the
-        resilience layer counts once would reach the endpoint several
-        times and hold the request for the wait, defeating the
-        cooldown, the key rotation and `resilience.max_retries`. The
-        resilience layer owns every retry, so both are forced to zero
-        here, over anything an endpoint's `extra` or the request set.
-        litellm's chat path hands `num_retries` to the SDK as its
-        `max_retries`; both are set so neither can be left non-zero.
-        """
-        call_kwargs["num_retries"] = 0
-        call_kwargs["max_retries"] = 0
+        """Stop litellm and the provider SDK retrying a call; see `resilience.no_inner_retries`."""
+        no_inner_retries(call_kwargs)
 
     async def _take_slot(
         self, name, key, tries, model, streaming, messages, reqs, labels

@@ -15,6 +15,7 @@ from litellm import acompletion
 from routellm.concurrency import UNLIMITED
 from routellm.cost import cache_usage, price_tokens
 from routellm.leaf_params import drop_kwargs, log_dropped
+from routellm.resilience import no_inner_retries
 from routellm.streaming import assemble_stream
 from routellm.transform import TransformError, forward_call
 
@@ -235,6 +236,7 @@ class CallMixin:
         call.pop("stream_options", None)
         call.pop("extra_headers", None)
         call["model"] = endpoint.model
+        no_inner_retries(call)
         log_dropped(name, endpoint.model, api_base, call)
         headers = outbound_headers(extra.get("extra_headers"), kwargs.get("extra_headers"))
 

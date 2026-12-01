@@ -22,6 +22,24 @@ from routellm.failures import NOT_RETRIED, attempt_deadline, classify
 logger = logging.getLogger(__name__)
 
 
+def no_inner_retries(call_kwargs: dict[str, Any]) -> None:
+    """Stop litellm and the provider SDK retrying a call themselves.
+
+    The provider SDK underneath litellm retries a 408, 409, 429 or 5xx
+    on its own, sleeping for the upstream's `Retry-After`, and litellm
+    retries again when given `num_retries`: a call counted once would
+    reach the endpoint several times and hold its request, and its
+    concurrency slot, for the wait, defeating the cooldown, the key
+    rotation and `resilience.max_retries`. The resilience layer owns
+    every retry, and a comparison call is never retried, so both are
+    forced to zero here, over anything an endpoint's `extra` or the
+    request set. litellm's chat path hands `num_retries` to the SDK as
+    its `max_retries`; both are set so neither can be left non-zero.
+    """
+    call_kwargs["num_retries"] = 0
+    call_kwargs["max_retries"] = 0
+
+
 class CircuitState(Enum):
     """States in circuit breaker pattern.
 
