@@ -26,6 +26,9 @@ stream's usage chunk).
 `native` (a dict, or a callable taking the parsed body) is sent as the
 whole JSON answer of a non-streamed request, in place of the chat
 completion: a provider's own response shape.
+A POST to `.../embeddings` is answered in the OpenAI embeddings shape:
+one vector `[<index>, <length of that input>, 0.5]` per input (a string
+or a token array), and `usage` (default: one prompt token per input).
 `delay` holds every answer back, before the first byte.
 `first_delay` holds a streamed `ok` answer back after its headers and a
 role-only chunk, before the first chunk with text. While it waits, a
@@ -50,6 +53,21 @@ def _last_text(body) -> str:
     if isinstance(content, list):
         return " ".join(p.get("text", "") for p in content if isinstance(p, dict))
     return content or ""
+
+
+def _embeddings(body, usage) -> dict:
+    """The OpenAI embeddings answer for `body`: one small vector per input."""
+    raw = body.get("input")
+    items = [raw] if isinstance(raw, str) or (raw and isinstance(raw[0], int)) else raw or []
+    return {
+        "object": "list",
+        "model": body.get("model", "m"),
+        "data": [
+            {"object": "embedding", "index": i, "embedding": [float(i), float(len(item)), 0.5]}
+            for i, item in enumerate(items)
+        ],
+        "usage": usage or {"prompt_tokens": len(items), "total_tokens": len(items)},
+    }
 
 
 class FakeUpstream:
@@ -100,6 +118,16 @@ class FakeUpstream:
                     time.sleep(0.02)
                 return True
 
+            def _json(self, out):
+                data = json.dumps(out).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                for key, value in fake.headers.items():
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(data)
+
             def do_POST(self):
                 length = int(self.headers.get("content-length") or 0)
                 body = json.loads(self.rfile.read(length) or b"{}")
@@ -143,6 +171,10 @@ class FakeUpstream:
                     self.send_header("content-length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
+                    return
+
+                if self.path.rstrip("/").endswith("/embeddings"):
+                    self._json(_embeddings(body, fake.usage))
                     return
 
                 if body.get("stream"):

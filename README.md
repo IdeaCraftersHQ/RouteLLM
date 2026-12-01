@@ -576,6 +576,10 @@ Many OpenAI clients probe the model list before their first request. The server 
 
 Each entry carries an additive `routellm` object. For a tier id it holds the union of what every reachable leaf can do plus `unknown`, the keys no reachable leaf knows; for a `router-<name>-<thr>` id it holds `kind: router`, plus the flat pair's capabilities when the controller carries one. The standard OpenAI keys keep their exact values and order, and unknown keys are ignored by every OpenAI client.
 
+### `POST /v1/embeddings`
+
+The OpenAI embeddings request, answered by one embedding model. `model` names an endpoint whose `capabilities:` say `embeddings: true`, or a tier reaching exactly one such endpoint; no router runs. Authentication, the request's data class and the class policy, egress gates, quota, cost, audit, metrics, tracing, retries and `keys:` apply as on chat; a class whose treatment is `redact` embeds on a `local` endpoint only, and nothing is cached. See [docs/embeddings.md](docs/embeddings.md).
+
 ### Selectors
 
 A tier side may say what it wants instead of naming one endpoint, and the winner is chosen once at startup from the configured endpoints' own tags plus the [models.dev](https://models.dev) catalog:
@@ -676,6 +680,8 @@ endpoints:
 ```
 
 Three sources fill the record, highest precedence first: the explicit `capabilities:` block, the deprecated capability tags, then the [models.dev](https://models.dev) record the pairing path already fetches. Tags sit *between* the block and the catalog because a hand-written capability tag on a catalogued model is nearly always a correction to a catalog the operator found wrong, and an operator who wants to override a tag has the block.
+
+`embeddings: true` marks an embedding model, the only kind [`POST /v1/embeddings`](#post-v1embeddings) calls; only the block states it.
 
 An omitted field is `null`, which means **not known** — a different answer from `false`, which means known not to. Nothing is inferred: a field is filled only by a source that states it.
 
@@ -1193,7 +1199,7 @@ The file sink appends one JSON object per line with `O_APPEND`, to a 0600 file i
 |---|---|
 | `ts`, `request_id` | UTC time; the id in the server log and error bodies |
 | `phase` | `complete`, or for a stream `decision` then `outcome` |
-| `route` | `chat` or `compare` |
+| `route` | `chat`, `compare` or `embeddings` |
 | `principal`, `profile` | the authenticated caller |
 | `data_class`, `operation` | as declared; `effective_class` is the class the request was held to |
 | `policy`, `entry_tier` | the routing policy selected, the tier addressed |

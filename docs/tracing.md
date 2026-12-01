@@ -79,6 +79,12 @@ POST /v1/chat/completions            SERVER    http.response.status_code=200
 A request refused before routing (a class the caller may not declare,
 say) has the server span only.
 
+`POST /v1/embeddings` has the same tree without a router span: the
+server span, `routellm.decide` when configured, and one
+`embeddings <model>` attempt span per upstream call. Both carry
+`gen_ai.operation.name: embeddings`, and no input text is ever put on
+them.
+
 ## Attributes
 
 GenAI semantic-convention names where one exists, `routellm.*` for the
@@ -89,7 +95,7 @@ Server span:
 | Attribute | Value |
 |-----------|-------|
 | `http.request.method`, `http.route`, `http.response.status_code` | HTTP semantic conventions |
-| `gen_ai.operation.name` | `chat` |
+| `gen_ai.operation.name` | `chat`, or `embeddings` on `POST /v1/embeddings` |
 | `gen_ai.request.model` | the model name the caller sent (a tier or router name) |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | the answer's token counts |
 | `routellm.outcome` | `served`, `refused` (4xx) or `failed` (5xx) |
@@ -126,7 +132,7 @@ Attempt span:
 
 | Attribute | Value |
 |-----------|-------|
-| `gen_ai.operation.name` | `chat` |
+| `gen_ai.operation.name` | `chat`, or `embeddings` on `POST /v1/embeddings` |
 | `gen_ai.request.model`, `gen_ai.provider.name` | the upstream model string, and its provider prefix |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | what the upstream reported |
 | `routellm.endpoint` | the registry endpoint |

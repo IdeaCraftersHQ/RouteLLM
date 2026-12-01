@@ -434,11 +434,16 @@ endpoints:
   # endpoint called `embedding` (or the one `embeddings.endpoint` names)
   # refuses to start. `mf` expects 1536-wide vectors. Point it at a local
   # embedding server to keep prompts on the host; tag it `local`.
+  # `capabilities: {embeddings: true}` also lets clients call it through
+  # `POST /v1/embeddings` (model: embedding), under the same class policy,
+  # gates, audit and quota as chat; without it that route refuses it.
   embedding:
     model: openai/<your-embedding-model>
     api_base: ${ROUTE_EMBED_BASE:-http://127.0.0.1:11434/v1}
     api_key_env: ROUTE_EMBED_KEY
     tags: [local]
+    capabilities:
+      embeddings: true
 
 # Which endpoint embeds prompts (optional; the one named `embedding` when
 # unset). `--allow-remote-embeddings` instead falls back to OPENAI_BASE_URL

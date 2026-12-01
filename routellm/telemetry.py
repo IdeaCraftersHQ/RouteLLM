@@ -123,28 +123,35 @@ def shutdown() -> None:
 # --- the request span ---------------------------------------------------------
 
 
-def traced_request(fn):
-    """Wrap `fn(request, http_request, ...)`, the chat pipeline, in the request span."""
+def traced_request(fn=None, *, operation: str = "chat"):
+    """Wrap `fn(request, http_request, ...)`, a request pipeline, in the request span.
+
+    Bare (`@traced_request`) for the chat pipeline; `operation` names
+    another (`@traced_request(operation="embeddings")`) as
+    `gen_ai.operation.name`.
+    """
+    if fn is None:
+        return functools.partial(traced_request, operation=operation)
 
     @functools.wraps(fn)
     async def wrapper(request, http_request, *args, **kwargs):
         if _tracer is None:
             return await fn(request, http_request, *args, **kwargs)
-        return await _traced(fn, request, http_request, args, kwargs)
+        return await _traced(fn, request, http_request, args, kwargs, operation)
 
     return wrapper
 
 
-async def _traced(fn, request, http_request, args, kwargs):
+async def _traced(fn, request, http_request, args, kwargs, operation="chat"):
     from opentelemetry import context, propagate, trace
 
     route = getattr(http_request.scope.get("route"), "path", None) or http_request.url.path
     attrs = {
         "http.request.method": http_request.method,
         "http.route": route,
-        "gen_ai.operation.name": "chat",
+        "gen_ai.operation.name": operation,
         "gen_ai.request.model": request.model,
-        "routellm.stream": bool(request.stream),
+        "routellm.stream": bool(getattr(request, "stream", False)),
     }
     # One server span per request: under a framework that already opened
     # one, this span is its child; otherwise it is the server span, under
@@ -316,32 +323,37 @@ def call_router_steps(tier: str | None, run, router: str, threshold: float, prom
         return result
 
 
-def attempt(*, host, model: str, streaming: bool, messages, reqs, labels=None):
+def attempt(
+    *, host, model: str, streaming: bool, messages, reqs, labels=None, operation: str = "chat"
+):
     """The attempt-span observer for `attempts.Attempts.observe`; None when tracing is off.
 
     Each call it runs is one upstream attempt, numbered and given its
     reason by the `Attempt` it is handed. A stream's span stays open
     until the stream ends. `labels` (`key`, `group`) become
     `routellm.key` and `routellm.group`: the name of the endpoint key
-    used, never its value.
+    used, never its value. `operation` names the span (`chat`,
+    `embeddings`); content is captured on a `chat` attempt only.
     """
     if _tracer is None:
         return None
 
     async def traced(call, seen):
-        return await _attempt(call, seen, host, model, streaming, messages, reqs, labels)
+        return await _attempt(call, seen, host, model, streaming, messages, reqs, labels, operation)
 
     return traced
 
 
-async def _attempt(call, seen, host, model, streaming, messages, reqs, labels=None):
+async def _attempt(
+    call, seen, host, model, streaming, messages, reqs, labels=None, operation="chat"
+):
     from opentelemetry import trace
 
     req = _current.get()
     endpoint = seen.endpoint
     provider = model.split("/", 1)[0] if "/" in model else None
     attrs = {
-        "gen_ai.operation.name": "chat",
+        "gen_ai.operation.name": operation,
         "gen_ai.request.model": model,
         "gen_ai.provider.name": provider,
         "routellm.endpoint": endpoint,
@@ -351,8 +363,10 @@ async def _attempt(call, seen, host, model, streaming, messages, reqs, labels=No
         "routellm.attempt.reason": seen.reason,
         "routellm.attempt.after_error": seen.after_error,
     }
-    span = _tracer.start_span(f"chat {model}", kind=trace.SpanKind.CLIENT, attributes=_clean(attrs))
-    capture = _may_capture(host, reqs)
+    span = _tracer.start_span(
+        f"{operation} {model}", kind=trace.SpanKind.CLIENT, attributes=_clean(attrs)
+    )
+    capture = operation == "chat" and _may_capture(host, reqs)
     if capture:
         span.set_attribute("gen_ai.input.messages", _input_messages(messages))
     try:

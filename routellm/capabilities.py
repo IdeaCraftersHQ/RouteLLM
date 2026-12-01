@@ -93,6 +93,11 @@ _FIELDS = (
     "modalities_in",
 )
 
+#: Every field `merge` carries. `embeddings` is merged but never reported
+#: unknown: an endpoint that does not say it embeds is a chat model, and
+#: listing the gap on every one of them would be noise.
+_MERGED = (*_FIELDS, "embeddings")
+
 
 class Capabilities(BaseModel):
     """What one endpoint can do, with `None` meaning "not known".
@@ -123,6 +128,10 @@ class Capabilities(BaseModel):
         Maximum output tokens in one response.
     modalities_in : list[str], optional
         Input modalities the endpoint accepts, e.g. `["text", "image"]`.
+    embeddings : bool, optional
+        Whether it is an embedding model `POST /v1/embeddings` may call.
+        Only the explicit block states it; the catalog does not, and it
+        is never listed by `unknown_fields`.
     """
 
     vision: bool | None = None
@@ -134,6 +143,7 @@ class Capabilities(BaseModel):
     context: int | None = None
     max_output: int | None = None
     modalities_in: list[str] | None = None
+    embeddings: bool | None = None
 
     @model_validator(mode="after")
     def _audio_from_modalities(self) -> "Capabilities":
@@ -185,7 +195,7 @@ def merge(
     from_record = _from_record(record)
 
     values = {}
-    for name in _FIELDS:
+    for name in _MERGED:
         for source in (explicit, tag_derived, from_record):
             if source is None:
                 continue
@@ -632,7 +642,15 @@ def union(parts: list[Capabilities]) -> Capabilities:
 
     values: dict[str, object] = {}
 
-    for name in ("vision", "audio", "tools", "structured_output", "reasoning", "open_weights"):
+    for name in (
+        "vision",
+        "audio",
+        "tools",
+        "structured_output",
+        "reasoning",
+        "open_weights",
+        "embeddings",
+    ):
         known = [getattr(part, name) for part in parts if getattr(part, name) is not None]
         if known:
             values[name] = any(known)

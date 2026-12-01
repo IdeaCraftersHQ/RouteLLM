@@ -138,6 +138,12 @@ its tokens are the sum over the compared models and its cost is the sum
 of the costs the comparison priced; a model whose cost is unknown adds
 its tokens only.
 
+## `/v1/embeddings`
+
+`POST /v1/embeddings` is admitted and refused the same way, and an
+answered request counts as one request with the input tokens the
+upstream reported, priced at the endpoint's input price.
+
 ## Several workers
 
 Every update is one SQL statement (an upsert keyed by principal and

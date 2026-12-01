@@ -1,6 +1,7 @@
 """A server that provides OpenAI-compatible RESTful APIs.
 
-It current only supports Chat Completions: https://platform.openai.com/docs/api-reference/chat)
+Chat Completions (https://platform.openai.com/docs/api-reference/chat) and
+Embeddings (https://platform.openai.com/docs/api-reference/embeddings).
 """
 
 import argparse
@@ -13,6 +14,7 @@ import sys
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field, fields, replace
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import fastapi
@@ -44,6 +46,7 @@ from routellm.cost import Ledger, charge_response, stream_charger
 from routellm.decision import build_decision
 from routellm.decision.build import check_secret_redaction
 from routellm.egress_gate import build_egress_gates
+from routellm.embedding_call import EmbeddingRequest, embed, embedding_body, embedding_prompt
 from routellm.endpoints import Endpoint, EndpointRegistry, Tier
 from routellm.failures import FirstTokenTimeout
 from routellm.hints import TYPESAFE_INSTALL_HINT
@@ -792,12 +795,20 @@ def _endpoint_facts(name: str) -> tuple[list[str], str | None]:
     return sorted(endpoint.reach), endpoint.jur
 
 
+#: The audited routes, by path, and the `route` their events carry.
+AUDITED_ROUTES = {
+    "/v1/chat/completions": "chat",
+    "/v1/compare": "compare",
+    "/v1/embeddings": "embeddings",
+}
+
+
 def _early_trail(request: Request) -> "Trail | None":
     """A trail for a request refused before its handler ran; None off the audited routes."""
-    path = request.url.path
-    if request.method != "POST" or path not in ("/v1/chat/completions", "/v1/compare"):
+    route = AUDITED_ROUTES.get(request.url.path)
+    if request.method != "POST" or route is None:
         return None
-    return Trail.start(AUDIT, request, None, "compare" if path == "/v1/compare" else "chat")
+    return Trail.start(AUDIT, request, None, route)
 
 
 @_handles(Unauthorized)
@@ -1411,6 +1422,77 @@ async def create_comparison(request: CompareRequest, http_request: Request):
         principal = getattr(http_request.state.principal, "principal", None)
         http_request.app.state.quota.charge(principal, *compare_usage(body))
     return settle(trail, JSONResponse(content=body), "served", 200)
+
+
+@api.post(
+    "/v1/embeddings",
+    dependencies=[fastapi.Depends(require_principal), fastapi.Depends(refuse_loops)],
+)
+async def create_embedding(request: EmbeddingRequest, http_request: Request):
+    """Embed the input on the one endpoint its `model` names, in OpenAI's shape.
+
+    `model` is an endpoint whose capabilities say `embeddings: true`, or
+    a tier reaching exactly one such endpoint. No router runs. The
+    request class, the class's tiers and reach, egress gates, quota,
+    keys and retries apply as on chat; nothing is cached and nothing
+    streams. The response carries the endpoint and the cost under a
+    top-level `routellm` key, as a chat answer does.
+    """
+    return await run_embedding(request, http_request)
+
+
+@telemetry.traced_request(operation="embeddings")
+async def run_embedding(request: EmbeddingRequest, http_request: Request):
+    """The pipeline behind `/v1/embeddings`; the caller has authenticated."""
+    request_id = shortuuid.uuid()
+    count = len(request.input) if isinstance(request.input, list) else 1
+    summary = f"model={request.model} inputs={count} request_id={request_id}"
+    logging.info(f"Received embeddings request: {summary}")
+    trail = Trail.start(
+        AUDIT, http_request, request_id, "embeddings", prompt=embedding_prompt(request.input)
+    )
+    try:
+        declared = _declare(SimpleNamespace(metadata=None), http_request)
+    except RequestClassRefusal as e:
+        return settle(trail, _class_refusal(e), "refused", e.status, "class_refused")
+    if trail is not None:
+        trail.declared(declared)
+        trail.record.cache = "bypass"
+    if (refused := _admit(http_request, trail, request_id)) is not None:
+        return refused
+
+    try:
+        res = await embed(
+            CONTROLLER,
+            request,
+            declared_class=declared.data_class,
+            principal=http_request.state.principal,
+            attributes=_attributes(http_request),
+            request_id=request_id,
+        )
+    except PolicyDenied as e:
+        response = JSONResponse(ErrorResponse(message=str(e)).model_dump(), status_code=e.status)
+        return settle(trail, response, "refused", e.status, "policy_denied")
+    except RoutingError as e:
+        response = JSONResponse(ErrorResponse(message=str(e)).model_dump(), status_code=400)
+        return settle(trail, response, "refused", 400, "routing_error")
+    except EndpointsCooling as e:
+        return settle(trail, _cooling_response(e, request_id), "failed", 503, "endpoints_cooling")
+    except Exception as e:
+        logging.getLogger(__name__).error(
+            f"Embedding failed (request id {request_id}): {type(e).__name__}: {e!s}"
+        )
+        response = JSONResponse({"object": "error", **_error_body(request_id)}, status_code=502)
+        return settle(trail, response, "failed", 502, "provider_error")
+
+    principal = getattr(http_request.state.principal, "principal", None)
+    ledger = http_request.app.state.ledger
+    if http_request.app.state.quota is not None:
+        ledger = http_request.app.state.quota.charging(ledger)
+    cost = charge_response(CONTROLLER, res, principal, ledger=ledger)
+    body = embedding_body(res, request.encoding_format)
+    body["routellm"] = {"path": res._hidden_params["routellm_path"], **cost}
+    return settle(trail, JSONResponse(content=body), "served", 200, res=res, **cost)
 
 
 @api.get("/v1/models", dependencies=[fastapi.Depends(require_principal)])
