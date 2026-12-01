@@ -143,7 +143,9 @@ What the config file cannot express:
 - **Canary answer validation.** `QualityManager.validate_canary` accepts
   every answer. Override it in a subclass to reject one: the canary then
   counts as failed for that request and the pick serves. It runs for
-  non-streamed answers on the async path (the server's).
+  non-streamed answers, on `Controller.acompletion` (the server's path)
+  and on the synchronous `Controller.completion` alike; a streamed
+  answer is never checked.
 - **Load balancers.** `TrafficManager(load_balancers=...)` has no config
   form; weighted endpoint `groups:` cover the same need (see
   [keys-and-groups.md](keys-and-groups.md)).

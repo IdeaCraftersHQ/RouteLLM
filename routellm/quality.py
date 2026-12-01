@@ -190,8 +190,11 @@ class QualityManager:
         Returning False counts the canary as failed for this request,
         so the walk moves on to the routed pick exactly as after an
         upstream error (the walk records the canary as `failed`). It
-        runs on the async path for non-streamed answers only; a stream
-        is handed to the caller before the answer is complete.
+        runs for non-streamed answers on both entry points: awaited by
+        `Controller.acompletion`, and run on an event loop of its own
+        by the synchronous `Controller.completion`. A stream is handed
+        to the caller before the answer is complete, so it is never
+        checked.
 
         Parameters
         ----------

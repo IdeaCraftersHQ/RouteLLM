@@ -172,6 +172,22 @@ def _needs_embedding(router_cls) -> bool:
     return bool(getattr(router_cls, "requires_embedding", False))
 
 
+def _await_sync(coro):
+    """Run `coro` to its result from synchronous code, on a loop of its own.
+
+    Inside a running loop (sync `completion` called from async code) the
+    coroutine runs on a worker thread, since that loop cannot be re-entered.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
 class Controller:
     """Main router controller for intelligent model routing.
 
@@ -647,15 +663,7 @@ class Controller:
         """`_decide` for the synchronous entry point, on a loop of its own."""
         if self.decision is None:
             return None
-        coro = self._decide(kwargs, declared_class, conversation_id)
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(coro)
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(asyncio.run, coro).result()
+        return _await_sync(self._decide(kwargs, declared_class, conversation_id))
 
     @staticmethod
     def _request_class(declared_class, decision, effective=None):
@@ -2520,6 +2528,19 @@ class Controller:
                     return self._attach_path(
                         res, path, model_name, sibling, sibling_reference, walk, key
                     )
+
+                # 4. Validate the canary's answer, as `acompletion` does
+                if is_canary and model_name == model_to_use:
+                    passed = _await_sync(
+                        self.quality_manager.validate_canary(
+                            res.choices[0].message.content, rec_prompt
+                        )
+                    )
+                    if not passed:
+                        logger.warning(
+                            f"Canary model {model_name} failed validation, trying fallback."
+                        )
+                        raise Exception(f"Canary validation failed for {model_name}")
 
                 # Cache the response
                 try:

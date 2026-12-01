@@ -300,7 +300,7 @@ def seeing():
         fake.server.server_close()
 
 
-def _caps_controller(seeing, file_config):
+def _caps_controller(seeing, file_config, quality_manager=None):
     eps = {
         n: {
             "model": "openai/m",
@@ -321,9 +321,8 @@ def _caps_controller(seeing, file_config):
         endpoints=registry,
         cache_config=CacheConfig(enabled=False),
         traffic_manager=build_traffic_manager(file_config, registry),
-        quality_manager=QualityManager(
-            canary_config=build_canary_config(file_config, registry) or None
-        ),
+        quality_manager=quality_manager
+        or QualityManager(canary_config=build_canary_config(file_config, registry) or None),
     )
     c.resilience.config.max_retries = 0
     return c
@@ -353,3 +352,38 @@ def test_a_config_canary_that_cannot_see_is_skipped_for_an_image(seeing):
     res = _ask(c, MESSAGES)
     assert res._hidden_params["routellm_path"][-1]["canary"] == "blind"
     assert len(seeing["blind"].hits) == 1
+
+
+# --- canary answer check ----------------------------------------------------------
+
+
+class _Rejecting(QualityManager):
+    """Refuses every canary answer, noting the prompts it was shown."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.checked: list[str] = []
+
+    async def validate_canary(self, response_text, prompt):
+        self.checked.append(prompt)
+        return False
+
+
+@pytest.mark.parametrize("entry", ["completion", "acompletion"])
+def test_a_rejected_canary_answer_falls_to_the_pick_on_both_entry_points(seeing, entry):
+    built = build_canary_config(
+        {"canary": {"enabled": True, "endpoint": "blind", "weight": 1.0}},
+        EndpointRegistry.from_config(
+            {"endpoints": {n: {"model": "openai/m"} for n in ("seeing", "blind")}}
+        ),
+    )
+    manager = _Rejecting(canary_config=built)
+    c = _caps_controller(seeing, {}, quality_manager=manager)
+    if entry == "completion":
+        res = c.completion(model="default", messages=MESSAGES)
+    else:
+        res = _ask(c, MESSAGES)
+
+    assert len(manager.checked) == 1
+    assert (len(seeing["blind"].hits), len(seeing["seeing"].hits)) == (1, 1)
+    assert res._hidden_params["routellm_path"][-1]["canary"] == "blind"
