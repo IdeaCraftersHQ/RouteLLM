@@ -113,7 +113,9 @@ class MyDialect(Adapter):
   wins on a clash.
 - `decode` sets `stream` when the dialect asks for one (a body flag, or the
   route). For streams the framework adds `stream_options.include_usage` so
-  usage arrives.
+  the adapter reads the usage chunk: the gateway asks the upstream for
+  usage on every stream, but hands the usage chunk only to a caller that
+  asked for it.
 - `encode` gets the OpenAI completion dict, plus `routellm: {path: [...]}`.
 - `encode_error(status, error, call)`: `error` is OpenAI-style and always
   has `message`, `type`, `code`, `param`, `request_id` (None when unknown).

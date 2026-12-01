@@ -155,9 +155,10 @@ def test_streamed_cost_is_recorded_at_stream_end_from_reported_usage(tmp_path):
 
 
 def test_stream_without_reported_usage_costs_null(tmp_path):
+    # Asked for usage, the upstream reports none.
     out = _run(
         tmp_path,
-        _LEDGER + _STREAM.format(key=KEY_A, options=""),
+        _LEDGER + "B.stream_usage = False\n" + _STREAM.format(key=KEY_A, options=""),
         ep_extra=PRICED,
         config_extra=WEAK_TIERS,
     )
@@ -311,6 +312,7 @@ def test_traces_price_cached_tokens_at_their_rates(ups, tmp_path, monkeypatch):
 
 def test_stream_trace_without_reported_usage_costs_null(ups, tmp_path):
     controller, traces = _controller(ups, tmp_path)
+    ups["b"].stream_usage = False
     _stream(controller)
     (trace,) = traces
     assert trace["cost_usd"] is None

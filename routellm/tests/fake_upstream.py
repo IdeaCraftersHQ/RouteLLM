@@ -23,6 +23,8 @@ which is either a string or a callable taking the parsed body:
 `reply` replaces the default answer text of `ok`.
 `usage` replaces the default usage object of an answer (and of a
 stream's usage chunk).
+`stream_usage` False makes a stream never carry a usage chunk, asked
+or not: an upstream that ignores `stream_options`.
 `native` (a dict, or a callable taking the parsed body) is sent as the
 whole JSON answer of a non-streamed request, in place of the chat
 completion: a provider's own response shape.
@@ -87,6 +89,7 @@ class FakeUpstream:
         self.headers = {}  # extra response headers on a 200
         self.error_body = None  # JSON body of an `http_<code>` answer
         self.usage = None  # usage object in place of the default
+        self.stream_usage = True  # False: no usage chunk even when asked
         self.native = None  # whole non-stream answer (or callable(body) -> answer)
         self.first_delay = 0.0  # seconds between a stream's role chunk and its text
         self.dropped = 0  # streams whose client closed during `first_delay`
@@ -271,7 +274,8 @@ class FakeUpstream:
                             return
                         self._event(chunk({}, finish="stop"))
 
-                    if (body.get("stream_options") or {}).get("include_usage"):
+                    asked = (body.get("stream_options") or {}).get("include_usage")
+                    if asked and fake.stream_usage:
                         self._event(
                             chunk(
                                 {},

@@ -141,8 +141,10 @@ none, 0 when it reported zero. Both are already counted inside
 | Anthropic Messages / Bedrock InvokeModel answers | `usage.cache_read_input_tokens`, `usage.cache_creation_input_tokens` (input tokens exclude both) |
 | `/v1/chat/completions` answers | the usage litellm returns, unchanged |
 
-A stream reports usage only when the provider sends it (OpenAI-compatible
-servers: `stream_options.include_usage`).
+The gateway asks every streamed call for usage
+(`stream_options.include_usage`), so a stream's cached tokens are
+counted whether or not its client asked; a client that did not ask never
+reads the usage chunk. A provider that sends no usage reports none.
 
 ## Cost
 

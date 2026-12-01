@@ -124,7 +124,8 @@ did count toward the minute.
 
 A USD budget can only count what has a price. A request served by an
 endpoint with no `price`, no `free: true` and no catalog price, or whose
-upstream reported no usage, adds to `requests`, the token counts it has
+upstream reported no usage (a stream is asked for usage whether or not
+its client asked), adds to `requests`, the token counts it has
 and `unpriced`, but not to `cost_usd`. Such traffic is never stopped by
 `budget_usd`; use `requests_per_minute` to bound it.
 

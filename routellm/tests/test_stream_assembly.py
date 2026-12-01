@@ -6,6 +6,8 @@ which LiteLLM cannot map to a provider: rebuilding must not send that
 name to LiteLLM's provider lookup, whose miss prints a "Provider List"
 banner. What the trace and the comparison metrics hold must not change:
 `fixtures/stream_traces.json` was captured from the code before the fix.
+In `chat_no_usage` the client does not ask for usage; the gateway asks
+the upstream all the same, so its trace holds the reported usage.
 
 Every upstream is a thread on 127.0.0.1. Nothing leaves the machine.
 """
@@ -145,3 +147,18 @@ def test_recorded_values_match_the_ones_before_the_fix(case, ups, tmp_path):
     expected = json.loads(FIXTURE.read_text())[case]
 
     assert run_case(case, ups, tmp_path) == expected
+
+
+def test_a_stream_that_reported_no_usage_is_counted_without_a_lookup(ups, tmp_path, lookups, capfd):
+    ups["a"].stream_usage = False
+    controller = build(ups, {"enabled": False}, tmp_path, capture=True, extra=PRICED)
+    _stream(controller)
+
+    (trace,) = traces(tmp_path)
+    # LiteLLM's count of the text, unpriced: no report, no cost.
+    assert trace["frontier"]["usage"]["prompt_tokens"] > 0
+    assert trace["frontier"]["usage"]["completion_tokens"] > 0
+    assert trace["routellm"]["cost_usd"] is None
+    assert BARE.isdisjoint(lookups), lookups
+    out, err = capfd.readouterr()
+    assert "Provider List" not in out + err

@@ -17,6 +17,20 @@ holding back any role-only or empty chunk before it, and the whole of
 that is bounded. Expiry closes the upstream and raises
 `FirstTokenTimeout`, an ordinary failure before the first chunk.
 
+The gateway asks the upstream for usage on every streamed call. With
+`hide_usage` (a consumer that did not ask) the usage-only chunk is not
+handed out and no chunk carries a `usage` field; the end hooks still read
+every chunk as it came. Either way the last reported usage is kept in
+`_hidden_params["routellm_usage"]` (None until one arrives), which the
+stream's bookkeeping (`StreamGuard`) reads in place of the chunks.
+
+Asked for usage, LiteLLM ends a stream with a usage chunk even when the
+provider reported none, holding its own count of the text. That count is
+not a report: the end hooks never see that chunk and it is not kept as
+the stream's usage, so such a stream is priced as unknown, as one that
+reported nothing. A consumer that asked still reads the chunk, as
+LiteLLM yields it.
+
 `assemble_stream` rebuilds a finished stream's answer for its trace.
 """
 
@@ -28,7 +42,7 @@ import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from litellm import stream_chunk_builder
+from litellm import CustomStreamWrapper, stream_chunk_builder
 
 from routellm.failures import FirstTokenTimeout
 
@@ -66,6 +80,18 @@ def _field(obj: Any, name: str) -> Any:
 
 #: Delta fields whose presence makes a chunk worth forwarding.
 _CONTENT_FIELDS = ("content", "reasoning_content", "tool_calls", "function_call", "audio")
+
+
+def _without_usage(chunk: Any) -> Any:
+    """A copy of `chunk` with no `usage` field; the chunk itself is left as it came."""
+    if isinstance(chunk, dict):
+        return {k: v for k, v in chunk.items() if k != "usage"}
+    out = copy.copy(chunk)
+    try:
+        del out.usage
+    except AttributeError:
+        out.usage = None
+    return out
 
 
 def carries_content(chunk: Any) -> bool:
@@ -138,6 +164,11 @@ class RoutedStream:
         inverse). `on_end` still gets the chunks as the upstream sent
         them, the transformed form, so a trace never holds the restored
         text; only what the consumer reads is restored.
+    hide_usage : bool, optional
+        The consumer did not ask for usage: a chunk that carries usage and
+        nothing of the answer is not handed out and any other loses its
+        `usage` field. `on_end` still gets every chunk as the upstream
+        sent it.
 
     The upstream is closed however the stream ends: exhausted, failed,
     or abandoned by `aclose()`.
@@ -150,8 +181,10 @@ class RoutedStream:
         on_end: Callable[[list, Exception | None], Any] | None = None,
         stream=None,
         restore=None,
+        hide_usage: bool = False,
     ):
         self._pending = [first]
+        self._hide_usage = hide_usage
         self._exhausted = False
         self._restore = restore
         self._out: list = []
@@ -164,7 +197,8 @@ class RoutedStream:
         self._also: list[Callable[[list, Exception | None], Any]] = []
         self._on_close: list[Callable[[], Any]] = []
         self._ended = False
-        self._hidden_params: dict[str, Any] = {}
+        # The last usage the upstream reported, whatever the consumer reads.
+        self._hidden_params: dict[str, Any] = {"routellm_usage": None}
         # The upstream's response headers, as litellm records them on its
         # own stream, so a header read off a stream reads the same way.
         upstream = getattr(stream, "_hidden_params", None)
@@ -173,7 +207,12 @@ class RoutedStream:
 
     @classmethod
     async def open(
-        cls, stream, on_end=None, restore=None, until_content: bool = False
+        cls,
+        stream,
+        on_end=None,
+        restore=None,
+        until_content: bool = False,
+        hide_usage: bool = False,
     ) -> "RoutedStream":
         """Read the first chunk of `stream` and return the primed stream.
 
@@ -215,7 +254,7 @@ class RoutedStream:
             # and only this close frees the upstream.
             await _close_upstream(source, stream)
             raise
-        primed = cls(read[0], source, on_end, stream=stream, restore=restore)
+        primed = cls(read[0], source, on_end, stream=stream, restore=restore, hide_usage=hide_usage)
         primed._pending = read
         primed._exhausted = exhausted
         return primed
@@ -249,7 +288,17 @@ class RoutedStream:
                 self._finish(e)
                 await self.aclose()
                 raise
-            self._chunks.append(chunk)
+            usage = _field(chunk, "usage")
+            content = carries_content(chunk) if usage else True
+            counted = not content and self._counted()
+            if not counted:
+                self._chunks.append(chunk)
+                if usage:
+                    self._hidden_params["routellm_usage"] = usage
+            if self._hide_usage and usage:
+                if not content:
+                    continue
+                chunk = _without_usage(chunk)
             if self._restore is None:
                 return chunk
             try:
@@ -260,6 +309,17 @@ class RoutedStream:
                 self._finish(e)
                 await self.aclose()
                 raise
+
+    def _counted(self) -> bool:
+        """Whether LiteLLM counted the usage it hands out, the provider having reported none.
+
+        LiteLLM keeps the chunks it built from the provider's stream
+        (`chunks`); a provider that reported usage left it on one of them.
+        A stream that is not LiteLLM's is taken at its word.
+        """
+        if not isinstance(self._stream, CustomStreamWrapper):
+            return False
+        return not any(_field(chunk, "usage") for chunk in self._stream.chunks)
 
     def also_on_end(self, hook: Callable[[list, Exception | None], Any]) -> None:
         """Call `hook(chunks, error)` as well when the stream ends, after `on_end`."""
@@ -326,13 +386,20 @@ def assemble_stream(chunks: list, messages: Any = None) -> Any:
     chunks : list
         Every chunk the stream yielded, in order.
     messages : Any, optional
-        The request's messages, for a prompt count when the stream
+        The request's messages, for the prompt count of a stream that
         reported no usage.
 
     Returns
     -------
     ModelResponse or None
         What `litellm.stream_chunk_builder` builds; None for no chunks.
+        Its usage is the stream's own report. A stream that reported none
+        (an upstream that ignores `stream_options`) gets LiteLLM's count
+        of the prompt and the answer text instead: LiteLLM stamps a zero
+        usage on such a stream's chunks, which the builder would take for
+        a report, so it is handed the chunks as plain dicts, without that
+        stamp. The count is never priced: cost comes from the report
+        alone (`routellm.cost.last_usage`).
     """
     provider = None
     for chunk in reversed(chunks):
@@ -341,4 +408,12 @@ def assemble_stream(chunks: list, messages: Any = None) -> Any:
         if isinstance(hidden, dict) and hidden.get("custom_llm_provider"):
             provider = hidden["custom_llm_provider"]
             break
+    if not any(_field(chunk, "usage") for chunk in chunks):
+        chunks = [_plain(chunk) for chunk in chunks]
     return stream_chunk_builder(chunks, messages=messages, logging_obj=_Unpriced(provider))
+
+
+def _plain(chunk: Any) -> Any:
+    """`chunk` as a dict, the form whose usage the builder counts itself."""
+    dump = getattr(chunk, "model_dump", None)
+    return dump() if dump is not None else chunk

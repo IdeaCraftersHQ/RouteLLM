@@ -104,6 +104,9 @@ emit({{"status": r.status_code, "lines": lines}})
     relayed = sse_data(out["lines"])
     assert streamed_tool_calls(relayed) == sent
     assert finish_reasons(relayed) == finish_reasons(upstream) == ["tool_calls"]
+    # The gateway asked for usage; this client did not, and reads none.
+    assert any(chunk.get("usage") for chunk in upstream)
+    assert not any("usage" in chunk for chunk in relayed)
 
 
 def test_messages_dialect_turns_the_real_tool_call_into_a_tool_use_block(tmp_path, xrr_upstream):

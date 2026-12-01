@@ -28,6 +28,7 @@ litellm applies the result: `additional_drop_params` removes the named
 params before its support check, and `drop_params` relaxes the check.
 """
 
+import functools
 import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -134,6 +135,30 @@ def drop_kwargs(
             n for n in out["additional_drop_params"] if n not in merged
         ]
     return out
+
+
+@functools.lru_cache(maxsize=256)
+def _lists_stream_options(model: str, api_base: str | None) -> bool:
+    return not unsupported_by(model, api_base, ("stream_options",))
+
+
+def ask_for_usage(kwargs: dict[str, Any], model: str, api_base: str | None) -> None:
+    """Ask a streamed call's upstream for usage, in place.
+
+    Sets `stream_options.include_usage`, keeping the caller's other
+    options, wherever the flag cannot fail the call: the provider lists
+    it, or the call's drop policy removes it before the request is sent.
+    A removed flag still makes litellm yield the usage the provider's own
+    stream carries (Anthropic, Ollama and the like report it natively).
+    Under `drop_params: false` a provider that does not list it is left
+    as the caller asked: nothing that call sends may be dropped, and an
+    unlisted flag could fail it.
+    """
+    dropped = kwargs.get("drop_params") is True or "stream_options" in (
+        kwargs.get("additional_drop_params") or ()
+    )
+    if dropped or _lists_stream_options(model, api_base):
+        kwargs["stream_options"] = {**(kwargs.get("stream_options") or {}), "include_usage": True}
 
 
 def log_dropped(endpoint: str, model: str, api_base: str | None, kwargs: Mapping[str, Any]) -> None:

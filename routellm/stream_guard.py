@@ -31,7 +31,11 @@ class StreamGuard:
     given, is called once from `finish`: `served`, or `failed` for an
     upstream error or a caller that went away; `usage` is the last usage
     a chunk carried (None when none did), for
-    `routellm.cost.stream_charger` to price and break down.
+    `routellm.cost.stream_charger` to price and break down. A
+    `RoutedStream` keeps the usage its upstream reported in
+    `_hidden_params["routellm_usage"]`, and that is what counts: it
+    holds usage withheld from a consumer that did not ask, and never
+    LiteLLM's own count for an upstream that reported none.
     """
 
     def __init__(self, response: Any, request_id: str, done: Callable[..., None] | None = None):
@@ -65,10 +69,14 @@ class StreamGuard:
                 await closer()
         finally:
             if self.done is not None:
+                usage = self.usage
+                hidden = getattr(self.response, "_hidden_params", None)
+                if isinstance(hidden, dict) and "routellm_usage" in hidden:
+                    usage = hidden["routellm_usage"]
                 self.done(
                     self.outcome,
                     self.reason,
-                    getattr(self.usage, "prompt_tokens", None),
-                    getattr(self.usage, "completion_tokens", None),
-                    usage=self.usage,
+                    getattr(usage, "prompt_tokens", None),
+                    getattr(usage, "completion_tokens", None),
+                    usage=usage,
                 )

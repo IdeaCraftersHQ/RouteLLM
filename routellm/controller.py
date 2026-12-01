@@ -55,7 +55,13 @@ from routellm.endpoints import EndpointRegistry, Selector
 from routellm.failures import FailureClass, failure_fields, payment_refusal
 from routellm.hints import TYPESAFE_INSTALL_HINT
 from routellm.kv_slots import Extensions
-from routellm.leaf_params import drop_kwargs, log_dropped, refused_params, unsupported_message
+from routellm.leaf_params import (
+    ask_for_usage,
+    drop_kwargs,
+    log_dropped,
+    refused_params,
+    unsupported_message,
+)
 from routellm.metrics import observe_failed_candidate, observe_request_fallback
 from routellm.payment.gateway import PaymentGateway
 from routellm.payment.types import PaymentChallenge, PaymentRefused
@@ -2833,6 +2839,10 @@ class Controller:
         # A stream is neither served from the cache nor stored in it: the
         # cache holds whole responses, and a stream has none to hold.
         streaming = bool(kwargs.get("stream"))
+        # Every streamed call asks its upstream for usage, so the stream's
+        # end can price it; a caller that did not ask never reads it.
+        asked = (kwargs.get("stream_options") or {}).get("include_usage") is True
+        hide_usage = streaming and not asked
 
         # Try cache
         cache_params = self._cache_params(kwargs)
@@ -2941,6 +2951,8 @@ class Controller:
             async def _call(extra_headers=None, call_src=call_src):
                 kwargs_copy = {**extra, **call_src}
                 kwargs_copy["model"] = model
+                if streaming:
+                    ask_for_usage(kwargs_copy, model, curr_api_base)
                 log_dropped(model_name, model, curr_api_base, kwargs_copy)
                 # The endpoint's headers, the request's, then a payment
                 # proof, merged into the one `extra_headers` litellm takes.
@@ -3025,6 +3037,7 @@ class Controller:
                             key=key,
                         ),
                         restore=applied.stream_restore() if applied.active else None,
+                        hide_usage=hide_usage,
                     )
 
                 async def _open(_start=_start, model_name=model_name, key=key, cutoff=cutoff):
