@@ -44,6 +44,21 @@ retried, so one that fails reaches its upstream once and gives its
 concurrency slot back at once instead of holding it through an in-SDK
 wait.
 
+A parameter litellm's own mapping will not send to a candidate's model
+(`UnsupportedParamsError`, raised before any request) is not a failure
+and has no class: that candidate cannot take the request as sent, which
+says nothing about its health. The walk records it `unsupported` (with
+`reason: params:<names>`), leaves the endpoint without trying its other
+keys, and moves to the next candidate, which may be another provider
+that takes the parameter. Nothing is retried, counted by the breaker,
+cooled, or counted in `routellm_candidate_failures_total`. When no
+candidate could take the request (and none failed, was saturated or
+was denied), the client gets a 400 naming the endpoint, its model and
+the parameter, with the hint to list it in the endpoint's
+`extra.allowed_openai_params`; the audit reason is `routing_error`.
+An endpoint's `drop_params:` still applies first: a dropped parameter
+is never refused.
+
 Message text is never matched to class a failure. The provider error
 codes read from the body are structured fields. Two consequences:
 

@@ -362,8 +362,11 @@ endpoints:
     # Params this endpoint's provider rejects. Unset (as here), the
     # advisory flags an agent client sends -- `parallel_tool_calls`,
     # `reasoning_effort`, `stream_options` -- are dropped when the
-    # provider lacks them, so the request is still served. Other
-    # unsupported params fail the call. Set `true` to drop anything the
+    # provider lacks them, so the request is still served. Any other
+    # param the provider rejects makes this endpoint unable to take the
+    # request: the walk moves to the next candidate (not a failure), and
+    # when none can take it the client gets a 400 naming the endpoint,
+    # its model and the param. Set `true` to drop anything the
     # provider rejects, `false` to drop nothing, or a list of names to
     # drop those too. Dropped names are logged at DEBUG, never values.
     # drop_params: [logit_bias]

@@ -17,7 +17,7 @@ from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from litellm import acompletion, completion
+from litellm import UnsupportedParamsError, acompletion, completion
 from tqdm import tqdm
 
 from routellm import request_fallbacks, telemetry, transcription, video
@@ -55,7 +55,7 @@ from routellm.endpoints import EndpointRegistry, Selector
 from routellm.failures import FailureClass, failure_fields, payment_refusal
 from routellm.hints import TYPESAFE_INSTALL_HINT
 from routellm.kv_slots import Extensions
-from routellm.leaf_params import drop_kwargs, log_dropped
+from routellm.leaf_params import drop_kwargs, log_dropped, refused_params, unsupported_message
 from routellm.metrics import observe_failed_candidate, observe_request_fallback
 from routellm.payment.gateway import PaymentGateway
 from routellm.payment.types import PaymentChallenge, PaymentRefused
@@ -2907,6 +2907,7 @@ class Controller:
                 )
 
         last_err = None
+        unsupported: list[tuple[str, str, list[str]]] = []
         walk: list[dict[str, Any]] = []
         tries = Attempts()
         prefer = steer.bound_key if steer is not None else None
@@ -3123,6 +3124,22 @@ class Controller:
             except TransformError:
                 # Not the leaf's fault: no other leaf is tried.
                 raise
+            except UnsupportedParamsError:
+                # litellm's own mapping refused a param for this model before
+                # anything was sent: not the endpoint's failure. The next
+                # candidate (another provider) may take the request.
+                names = refused_params(model, curr_api_base, {**extra, **call_src})
+                unsupported.append((model_name, model, names))
+                walk.append(
+                    {
+                        "endpoint": model_name,
+                        **labels(model_name, key),
+                        "outcome": "unsupported",
+                        "error": "UnsupportedParamsError",
+                        "reason": "params:" + ",".join(names),
+                    }
+                )
+                continue
             except Exception as e:
                 import logging
 
@@ -3151,3 +3168,5 @@ class Controller:
 
         audit_note(walk=walk)
         self._raise_exhausted(tried or models_to_try, last_err, denied, walk)
+        if unsupported:
+            raise RoutingError(unsupported_message(unsupported))

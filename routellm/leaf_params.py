@@ -153,3 +153,40 @@ def log_dropped(endpoint: str, model: str, api_base: str | None, kwargs: Mapping
         logger.debug(
             "endpoint %s (%s) drops params its provider rejects: %s", endpoint, model, dropped
         )
+
+
+def refused_params(model: str, api_base: str | None, call: Mapping[str, Any]) -> list[str]:
+    """Return the OpenAI params set on `call` that litellm does not list for `model`'s provider.
+
+    Read after litellm refused the call (`UnsupportedParamsError`), to
+    name what it refused without reading its message. A param the
+    endpoint's `extra.allowed_openai_params` lets through is not one.
+    """
+    allowed = set(call.get("allowed_openai_params") or ())
+    sent = [
+        name
+        for name, value in call.items()
+        if value is not None
+        and name in litellm.OPENAI_CHAT_COMPLETION_PARAMS
+        and name not in allowed
+    ]
+    return unsupported_by(model, api_base, sent)
+
+
+def unsupported_message(refused: list[tuple[str, str, list[str]]]) -> str:
+    """The 400 message for a request no candidate's provider mapping would take.
+
+    `refused` holds `(endpoint, model, params)` per refusing candidate,
+    in walk order: the first is named, and the other endpoints after it.
+    """
+    endpoint, model, names = refused[0]
+    what = "a parameter"
+    if names:
+        what = names[0] if len(names) == 1 else "one of " + ", ".join(names)
+    others = [repr(name) for name in dict.fromkeys(n for n, _, _ in refused) if name != endpoint]
+    nor = f", nor by {', '.join(others)}" if others else ""
+    return (
+        f"{what} is not supported for endpoint {endpoint!r} (model {model!r}){nor}: litellm "
+        "does not know this model to take it, so nothing was sent upstream. Drop it "
+        "from the request, or list it in the endpoint's extra.allowed_openai_params."
+    )
