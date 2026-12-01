@@ -38,6 +38,16 @@ Only the explicit block states it; the models.dev catalog does not. An
 endpoint without it is refused with `400`, whatever its model is. A raw
 model name that is not a registry endpoint is refused too.
 
+An Ollama embedding endpoint uses the `ollama/` prefix (or
+`custom_llm_provider: ollama`): `model: ollama/nomic-embed-text` calls
+the server's `/api/embed`. litellm's `ollama_chat/` provider has no
+embeddings, so an endpoint on it that declares `embeddings: true`, or
+is named as the gateway's own embedding endpoint, is refused when the
+config loads, with an error naming the endpoint and the prefix to use.
+A call whose model is known only when it is made (a library load
+balancer's raw target) is refused the same way with `400`, before
+anything is sent, and never counts against the endpoint.
+
 The gateway's own embeddings (the `mf` and `sw_ranking` routers and the
 semantic cache, see `embeddings.endpoint`) are a separate setting. The
 same endpoint may serve both, but it is reachable on this route only

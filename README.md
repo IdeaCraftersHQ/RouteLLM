@@ -584,7 +584,7 @@ Each entry carries an additive `routellm` object. For a tier id it holds the uni
 
 ### `POST /v1/embeddings`
 
-The OpenAI embeddings request, answered by one embedding model. `model` names an endpoint whose `capabilities:` say `embeddings: true`, or a tier reaching exactly one such endpoint; no router runs. Authentication, the request's data class and the class policy, egress gates, quota, cost, audit, metrics, tracing, retries and `keys:` apply as on chat; a class whose treatment is `redact` embeds on a `local` endpoint only, and nothing is cached. See [docs/embeddings.md](docs/embeddings.md).
+The OpenAI embeddings request, answered by one embedding model. `model` names an endpoint whose `capabilities:` say `embeddings: true`, or a tier reaching exactly one such endpoint; no router runs. Authentication, the request's data class and the class policy, egress gates, quota, cost, audit, metrics, tracing, retries and `keys:` apply as on chat; a class whose treatment is `redact` embeds on a `local` endpoint only, and nothing is cached. An Ollama embedding endpoint uses the `ollama/` prefix; `ollama_chat/` cannot embed and is refused at load. See [docs/embeddings.md](docs/embeddings.md).
 
 ### Selectors
 

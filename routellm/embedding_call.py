@@ -45,6 +45,7 @@ from routellm.controller import RoutingError, outbound_headers
 from routellm.embedding_native import NativeParams, native_kwargs, upstream_usage
 from routellm.embedding_parts import EmbeddingIncomplete, EmbeddingPart, merge
 from routellm.failures import failure_fields, payment_refusal
+from routellm.ollama_models import embedding_refusal as ollama_embedding_refusal
 from routellm.policy import PolicyDenied
 from routellm.target_walk import attempt_labels, attempts
 from routellm.targets import slot
@@ -314,6 +315,12 @@ async def _call_endpoint(
     tries = Attempts()
     for ep, key in attempts(host, [name], walk, labels):
         model, api_base, api_key, extra = host._endpoint_call_params(ep, reqs, None, None, key)
+        refusal = ollama_embedding_refusal(ep, model, extra.get("custom_llm_provider"))
+        if refusal is not None:
+            # A configuration the load could not tell was for embeddings:
+            # the same on every key, so the caller's 400, never a strike.
+            audit_note(walk=walk)
+            raise RoutingError(f"{refusal} Nothing was sent upstream.")
         try:
             native = native_kwargs(native_params, ep, model)
             for other in check:

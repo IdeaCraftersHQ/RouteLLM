@@ -53,7 +53,7 @@ import threading
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-__all__ = ["FAMILIES", "PREFIXES", "contain", "contain_call"]
+__all__ = ["FAMILIES", "PREFIXES", "contain", "contain_call", "embedding_refusal", "family"]
 
 #: litellm providers that look a model up on the default Ollama host.
 FAMILIES = ("ollama", "ollama_chat")
@@ -175,3 +175,39 @@ def contain_call(call: Mapping[str, Any]) -> None:
         if _map[0] is litellm.model_cost:
             return
     contain([pair])
+
+
+def family(model: str | None, provider: str | None = None) -> str | None:
+    """The Ollama provider litellm sends `model` to (`ollama`, `ollama_chat`), or None.
+
+    A `custom_llm_provider` given with the model wins over its prefix,
+    as in `litellm.get_llm_provider`; no import.
+    """
+    if isinstance(provider, str) and provider:
+        return provider if provider in FAMILIES else None
+    if isinstance(model, str):
+        for name in FAMILIES:
+            if model.startswith(f"{name}/"):
+                return name
+    return None
+
+
+def embedding_refusal(endpoint: str, model: str | None, provider: str | None = None) -> str | None:
+    """Why `endpoint` cannot embed on litellm's `ollama_chat` provider, or None if it is not on it.
+
+    litellm has no embeddings on `ollama_chat` (it raises
+    `LiteLLMUnknownProvider`); its `ollama` provider calls the same
+    server's `/api/embed`.
+    """
+    if family(model, provider) != "ollama_chat":
+        return None
+    if isinstance(provider, str) and provider:
+        fix = "set `custom_llm_provider: ollama` in its `extra`"
+    else:
+        fix = f"use the `ollama/` prefix (`ollama/{str(model).removeprefix('ollama_chat/')}`)"
+    return (
+        f"endpoint {endpoint!r} (model {model!r}) is used for embeddings on litellm's "
+        "`ollama_chat` provider, which has no embeddings: every embedding call to it "
+        f"would fail. For an Ollama embedding endpoint {fix}; it reaches the same "
+        "server's /api/embed."
+    )

@@ -108,6 +108,7 @@ from routellm.governance import (
 )
 from routellm.kv_slots import EXTENSION_PARAMS, KIND_EXTENSIONS, MAX_KV_SLOTS
 from routellm.ollama_models import contain as contain_ollama_lookups
+from routellm.ollama_models import embedding_refusal as ollama_embedding_refusal
 from routellm.requirements import DEFAULT_AUDIO_TOKENS_PER_SECOND
 from routellm.targets import EndpointKey, Group, check_keys, weighted_order
 from routellm.transcription import LOCAL_TAG, TranscriberConfig
@@ -599,6 +600,16 @@ class Endpoint(BaseModel):
                 "so it can never spend and the cap bounds nothing. Add "
                 "`pay: true` to authorise it, or drop max_payment."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_ollama_embeddings(self) -> "Endpoint":
+        """An embedding endpoint is not on litellm's `ollama_chat` provider, which cannot embed."""
+        if self.capabilities is not None and self.capabilities.embeddings is True:
+            provider = (self.extra or {}).get("custom_llm_provider")
+            refusal = ollama_embedding_refusal(self.name, self.model, provider)
+            if refusal is not None:
+                raise ValueError(refusal)
         return self
 
     def key_named(self, name: str | None) -> EndpointKey | None:

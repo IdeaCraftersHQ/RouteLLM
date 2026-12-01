@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from routellm.endpoints import EndpointRegistry
-from routellm.ollama_models import contain_call
+from routellm.ollama_models import contain_call, embedding_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +170,9 @@ def require_embeddings(consumers: list[str]) -> str | None:
     name = embedding_endpoint_name()
     if name is not None:
         endpoint = registry.get(name)
+        refusal = embedding_refusal(name, endpoint.model, endpoint.extra.get("custom_llm_provider"))
+        if refusal is not None:
+            raise ValueError(refusal)
         logger.info(
             "embeddings via endpoint %s (reach: %s)",
             name,
