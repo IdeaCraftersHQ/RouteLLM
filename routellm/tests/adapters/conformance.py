@@ -18,31 +18,62 @@ images, tool calls and results arrive as chat completions) and what the
 A dialect with an embeddings route supplies an `EmbedDriver` and
 subclasses `EmbeddingSuite` the same way; its cases run against the
 harness's embedding endpoint `e` (`capabilities: embeddings: true`).
+
+The server under test is in `conformance_harness.py`, the embedding
+cases in `conformance_embeddings.py`; every name is importable from here.
 """
 
 from __future__ import annotations
 
 import base64
 import json
-import os
-import socket
-import subprocess
-import sys
-import time
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
 
-from routellm.tests.fake_upstream import FakeUpstream
-from routellm.tests.subproc import SUBPROCESS_TIMEOUT, WAIT_DEADLINE
+from routellm.tests.adapters.conformance_embeddings import (
+    EMBEDDER,
+    Embedded,
+    EmbeddingSuite,
+    EmbedDriver,
+    fake_vector,
+)
+from routellm.tests.adapters.conformance_harness import (
+    KEY,
+    REPO_ROOT,
+    Harness,
+    Http,
+    start_harness,
+)
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+__all__ = [
+    "ECHO",
+    "EMBEDDER",
+    "HI",
+    "KEY",
+    "PNG_B64",
+    "READ_FILE",
+    "REPO_ROOT",
+    "ConformanceSuite",
+    "Driver",
+    "EmbedDriver",
+    "Embedded",
+    "EmbeddingSuite",
+    "Harness",
+    "Http",
+    "Message",
+    "Outcome",
+    "Scenario",
+    "ToolDef",
+    "ToolResult",
+    "ToolUse",
+    "fake_vector",
+    "images_of",
+    "start_harness",
+    "text_of",
+]
 
-#: The key the harness server knows. Every authorized case sends it.
-KEY = "sk-harness-0000"
 #: What the fake upstream answers in `echo` mode, for the user text "hi".
 ECHO = "echo: hi"
 #: A 1x1 PNG, base64: the image every image case sends.
@@ -110,18 +141,6 @@ HI = Message("user", "hi")
 
 
 @dataclass
-class Http:
-    """One request on the wire. `json` and `content` are exclusive."""
-
-    method: str
-    path: str
-    headers: dict[str, str] = field(default_factory=dict)
-    params: dict[str, str] = field(default_factory=dict)
-    json: Any = None
-    content: bytes | None = None
-
-
-@dataclass
 class Outcome:
     """What a dialect's answer says, in neutral terms.
 
@@ -164,134 +183,6 @@ class Driver:
         Expected: a 400 in the dialect's error shape, nothing sent upstream.
         """
         return None
-
-
-# -- the server under test ----------------------------------------------------
-
-
-class Harness:
-    """A routellm server in a child process, one fake upstream behind it."""
-
-    def __init__(self, workdir: Path, modules: str = ""):
-        self.upstream = FakeUpstream("A")
-        self.other = FakeUpstream("B")
-        self.workdir = workdir
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        self.base = f"http://127.0.0.1:{port}"
-        keys = workdir / "keys.yaml"
-        import hashlib
-
-        digest = hashlib.sha256(KEY.encode()).hexdigest()
-        keys.write_text(f'keys:\n  - key_sha256: "{digest}"\n    principal: harness\n')
-        config = workdir / "config.json"
-
-        def ep(name, up):
-            return {"model": f"openai/model-{name}", "api_base": up.base, "api_key_env": "FAKE_KEY"}
-
-        embedder = {
-            **ep("e", self.upstream),
-            "capabilities": {"embeddings": True},
-            "extra": {"allowed_openai_params": ["dimensions"]},
-        }
-        config.write_text(
-            json.dumps(
-                {
-                    "endpoints": {
-                        "a": ep("a", self.upstream),
-                        "b": ep("b", self.other),
-                        "e": embedder,
-                    },
-                    "tiers": {
-                        "default": {
-                            "router": "random",
-                            "threshold": 0.0,
-                            "strong": "a",
-                            "weak": "b",
-                        }
-                    },
-                    "auth": {"keys_file": str(keys)},
-                    "resilience": {"max_retries": 0, "timeout_ms": 600_000},
-                }
-            )
-        )
-        self.log = (workdir / "server.log").open("w")
-        env = {
-            "PYTHONPATH": ".",
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(workdir),
-            "XDG_CONFIG_HOME": str(workdir / "xdg"),
-            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
-            "FAKE_KEY": "sk-fake",
-            "ROUTELLM_ADAPTER_MODULES": modules,
-        }
-        self.proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "routellm.openai_server",
-                "--config",
-                str(config),
-                "--routers",
-                "random",
-                "--port",
-                str(port),
-            ],
-            cwd=REPO_ROOT,
-            env=env,
-            stdout=self.log,
-            stderr=subprocess.STDOUT,
-        )
-        self._wait()
-
-    def _wait(self) -> None:
-        deadline = time.monotonic() + min(WAIT_DEADLINE, SUBPROCESS_TIMEOUT)
-        while time.monotonic() < deadline:
-            if self.proc.poll() is not None:
-                break
-            try:
-                if httpx.get(f"{self.base}/health", timeout=2).status_code == 200:
-                    return
-            except httpx.HTTPError:
-                time.sleep(0.3)
-        self.close()
-        raise RuntimeError(f"server did not come up:\n{self.tail()}")
-
-    def tail(self, lines: int = 40) -> str:
-        self.log.flush()
-        return "\n".join((self.workdir / "server.log").read_text().splitlines()[-lines:])
-
-    def reset(self) -> None:
-        for up in (self.upstream, self.other):
-            up.hits.clear()
-            up.mode = "ok"
-            up.reply = None
-            up.usage = None
-
-    def send(self, http: Http) -> httpx.Response:
-        return httpx.request(
-            http.method,
-            self.base + http.path,
-            headers=http.headers,
-            params=http.params,
-            json=http.json,
-            content=http.content,
-            timeout=60,
-        )
-
-    def close(self) -> None:
-        self.proc.terminate()
-        try:
-            self.proc.wait(10)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-        self.log.close()
-
-
-def start_harness(workdir: Path, modules: str = "") -> Harness:
-    extra = os.environ.get("ROUTELLM_ADAPTER_MODULES", "")
-    return Harness(workdir, ",".join(filter(None, (modules, extra))))
 
 
 # -- upstream-side helpers ----------------------------------------------------
@@ -452,120 +343,5 @@ class ConformanceSuite:
             pytest.skip("driver names no unsupported field")
         response = self.h.send(self.driver.authorize(http, KEY))
         assert response.status_code == 400
-        assert self.driver.parse_error(response)
-        assert not self.h.upstream.hits
-
-
-# -- embeddings ---------------------------------------------------------------
-
-#: The harness endpoint that embeds; the chat endpoints `a` and `b` do not.
-EMBEDDER = "e"
-
-
-@dataclass
-class Embedded:
-    """What a dialect's embedding answer says: one vector per input, in order."""
-
-    vectors: list[list[float]] = field(default_factory=list)
-    input_tokens: int | None = None
-
-
-class EmbedDriver:
-    """The client side of one dialect's embeddings route. Implement all five."""
-
-    def build(self, model: str, inputs: list[str]) -> Http:
-        """The request embedding `inputs` with `model`, without credentials."""
-        raise NotImplementedError
-
-    def authorize(self, http: Http, key: str | None) -> Http:
-        raise NotImplementedError
-
-    def parse(self, response: httpx.Response) -> Embedded:
-        raise NotImplementedError
-
-    def parse_error(self, response: httpx.Response) -> str:
-        raise NotImplementedError
-
-    def unsupported(self) -> Http:
-        """A request carrying a field the route refuses."""
-        raise NotImplementedError
-
-
-def fake_vector(index: int, text: str) -> list[float]:
-    """The vector `FakeUpstream` answers for input `text` at `index`."""
-    return [float(index), float(len(text)), 0.5]
-
-
-class EmbeddingSuite:
-    """Subclass, set `driver` (an `EmbedDriver`), optionally `skip`.
-
-    Every case runs the `/v1/embeddings` pipeline behind the dialect's
-    route, so a refusal there (a model that does not embed) is the
-    dialect's own error, and nothing reaches the upstream.
-    """
-
-    driver: EmbedDriver
-    skip: dict[str, str] = {}  # noqa: RUF012
-
-    @pytest.fixture(autouse=True)
-    def _setup(self, harness: Harness, request):
-        case = request.node.name.removeprefix("test_")
-        if case in self.skip:
-            pytest.skip(self.skip[case])
-        self.h = harness
-
-    def call(self, model: str, inputs: list[str], key: str | None = KEY) -> httpx.Response:
-        return self.h.send(self.driver.authorize(self.driver.build(model, inputs), key))
-
-    def embedded(self) -> list[dict]:
-        return [b for p, _, b in self.h.upstream.hits if p.rstrip("/").endswith("/embeddings")]
-
-    def test_embed_one(self):
-        response = self.call(EMBEDDER, ["hello"])
-        assert response.status_code == 200, response.text
-        assert self.driver.parse(response).vectors == [fake_vector(0, "hello")]
-        (body,) = self.embedded()
-        assert body["model"] == "model-e" and body["input"] in ("hello", ["hello"])
-
-    def test_embed_many_in_order(self):
-        response = self.call(EMBEDDER, ["a", "bbb", "cc"])
-        assert response.status_code == 200, response.text
-        vectors = self.driver.parse(response).vectors
-        assert vectors == [fake_vector(i, t) for i, t in enumerate(["a", "bbb", "cc"])]
-        assert [b["input"] for b in self.embedded()] == [["a", "bbb", "cc"]]
-
-    def test_embed_usage(self):
-        self.h.upstream.usage = {"prompt_tokens": 7, "total_tokens": 7}
-        response = self.call(EMBEDDER, ["a", "b"])
-        assert response.status_code == 200, response.text
-        assert self.driver.parse(response).input_tokens == 7
-
-    def test_embed_decision_path_header(self):
-        response = self.call(EMBEDDER, ["a"])
-        assert response.status_code == 200, response.text
-        path = json.loads(response.headers["x-routellm-path"])
-        assert path == [{"tier": None}]
-
-    def test_embed_chat_model_refused(self):
-        response = self.call("a", ["a"])
-        assert response.status_code == 400, response.text
-        assert "embeddings: true" in self.driver.parse_error(response)
-        assert not self.h.upstream.hits
-
-    def test_embed_upstream_error(self):
-        self.h.upstream.mode = "500"
-        response = self.call(EMBEDDER, ["a"])
-        assert response.status_code == 502, response.text
-        assert "request id" in self.driver.parse_error(response)
-
-    def test_embed_unauthorized(self):
-        response = self.call(EMBEDDER, ["a"], key=None)
-        assert response.status_code == 401, response.text
-        assert self.driver.parse_error(response)
-        assert not self.h.upstream.hits
-
-    def test_embed_refuses_unsupported_field(self):
-        response = self.h.send(self.driver.authorize(self.driver.unsupported(), KEY))
-        assert response.status_code == 400, response.text
         assert self.driver.parse_error(response)
         assert not self.h.upstream.hits
