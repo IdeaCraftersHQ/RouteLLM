@@ -212,17 +212,25 @@ import asyncio, sys, time
 from pathlib import Path
 from fastapi.testclient import TestClient
 import routellm.openai_server as server
+from routellm.state.base import StateUnavailable
 
 config, me, other = sys.argv[1], sys.argv[2], sys.argv[3]
 app = server.create_app(server.ServerSettings(config=config, routers=["random"]))
 with TestClient(app) as client:
     assert client.get("/health").status_code == 200
     store = app.state.state_store
-    asyncio.run(store.put("hello/" + me, me.encode()))
     deadline = time.monotonic() + 30
-    seen = None
-    while seen is None and time.monotonic() < deadline:
-        seen = asyncio.run(store.get("hello/" + other))
+    # A call that finds the file locked by the other process fails inside
+    # the store's timeout, as any state call may; a holder would try again.
+    written, seen = False, None
+    while (not written or seen is None) and time.monotonic() < deadline:
+        try:
+            if not written:
+                asyncio.run(store.put("hello/" + me, me.encode()))
+                written = True
+            seen = asyncio.run(store.get("hello/" + other))
+        except StateUnavailable:
+            pass
         time.sleep(0.02)
     print("SEEN", seen.decode() if seen else None)
 """
