@@ -95,6 +95,14 @@ class StateStoreContract:
         with pytest.raises(ValueError):
             await store.put("a", b"x", ttl_s=0)
 
+    @pytest.mark.asyncio
+    async def test_an_infinite_ttl_means_no_expiry(self, store):
+        inf = float("inf")
+        await store.put("a", b"x", ttl_s=inf)
+        assert await store.cas("b", None, b"y", ttl_s=inf)
+        assert await store.incr("c", 1, ttl_s=inf) == (1, True)
+        assert await store.get_many(["a", "b", "c"]) == {"a": b"x", "b": b"y", "c": b"1"}
+
     # -- compare and swap -------------------------------------------------
 
     @pytest.mark.asyncio

@@ -48,7 +48,7 @@ class TestSqliteContract(StateStoreContract):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ttl", [1e-12, 1e-6, 0.0004])
 async def test_a_tiny_positive_ttl_still_expires(db, ttl):
-    # kit reads a TTL that rounds to zero as "no expiry" in cas and incr.
+    # A TTL below kit's resolution must not read as "no expiry" in cas and incr.
     store = _open(db)
     assert await store.cas("c", None, b"x", ttl_s=ttl)
     assert await store.incr("n", 1, ttl_s=ttl) == (1, True)
@@ -69,15 +69,6 @@ async def test_a_ttl_that_is_not_positive_is_refused_everywhere(db, ttl):
     with pytest.raises(ValueError):
         await store.incr("a", 1, ttl_s=ttl)
     assert await store.list("") == []
-    await store.close()
-
-
-@pytest.mark.asyncio
-async def test_an_infinite_ttl_never_expires(db):
-    store = _open(db)
-    await store.put("a", b"x", ttl_s=float("inf"))
-    assert await store.cas("b", None, b"y", ttl_s=float("inf"))
-    assert await store.get_many(["a", "b"]) == {"a": b"x", "b": b"y"}
     await store.close()
 
 
@@ -203,7 +194,7 @@ def test_the_busy_timeout_sits_inside_the_guard_timeout():
 
 def test_a_new_file_another_worker_is_setting_up_still_opens(tmp_path):
     # Workers starting together race to set up a new file; one that finds
-    # it locked waits for kit's default, not the short busy timeout.
+    # it locked waits for setup, not just the short busy timeout.
     db = tmp_path / "state.db"
     db.touch(mode=0o600)
     holder = sqlite3.connect(db, isolation_level=None, check_same_thread=False)

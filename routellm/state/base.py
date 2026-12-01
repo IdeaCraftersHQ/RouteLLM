@@ -73,7 +73,7 @@ class StateStore(Protocol):
 
     Keys are strings; values are bytes. An entry whose TTL has passed is
     absent to every operation. A TTL is in seconds and must be positive;
-    None means no expiry. Store failures raise `StateUnavailable`;
+    None, or an infinite TTL, means no expiry. Store failures raise `StateUnavailable`;
     invalid arguments, and an `incr` that cannot apply (overflow, a
     value that is not a counter), raise `TypeError` or `ValueError` and
     change nothing.
