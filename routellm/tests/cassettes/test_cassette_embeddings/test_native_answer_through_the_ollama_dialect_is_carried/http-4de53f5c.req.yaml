@@ -1,0 +1,8 @@
+xrr: "1"
+adapter: http
+fingerprint: 4de53f5c
+recorded_at: "2026-12-01T06:01:08Z"
+payload:
+    method: POST
+    url: http://127.0.0.1:11434/api/embed
+    body: '{"key":{"/dimensions":null,"/input":["The sky is blue.","Embeddings map text to vectors."],"/model":"nomic-embed-text"}}'

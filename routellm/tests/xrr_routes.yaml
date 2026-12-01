@@ -1,7 +1,8 @@
 # xrr http routes for the cassette tests (routellm/tests/xrr_upstream.py).
 #
 # A request picks its recorded answer by the parts of its JSON body that
-# say what is asked: model, messages, stream flags, tools. Everything
+# say what is asked: model, messages (input for an embedding), stream
+# flags, tools. Everything
 # else (sampling knobs, client-library defaults that change between
 # releases) does not take part, and no request header is matched or
 # saved. The saved request file holds exactly this key.
@@ -37,3 +38,19 @@ http:
         key:
           - {pointer: /model}
           - {pointer: /name}
+    - name: embeddings
+      path: /v1/embeddings
+      methods: [POST]
+      body:
+        key:
+          - {pointer: /model}
+          - {pointer: /input}
+          - {pointer: /dimensions}
+    - name: ollama-embed
+      path: /api/embed
+      methods: [POST]
+      body:
+        key:
+          - {pointer: /model}
+          - {pointer: /input}
+          - {pointer: /dimensions}

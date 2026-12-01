@@ -115,8 +115,10 @@ They cover what depends on the upstream's real bytes: cost and token
 counts from a real usage object (and the usage chunk at stream end),
 prompt-cache counts, a real error body classified into a failure class,
 a real tool-call answer through chat completions and the Anthropic
-Messages dialect, the `ollama_chat/` native route, and the README
-quickstart request.
+Messages dialect, the `ollama_chat/` native route, the README
+quickstart request, and embedding answers (vector length and usage)
+through `/v1/embeddings` to an `openai/` endpoint and through the
+Ollama dialect's `/api/embed` to an `ollama/` endpoint.
 
 **Replay is the default** and the only mode CI uses. The upstream is
 never contacted; a request with no recorded answer fails the test with
@@ -145,8 +147,9 @@ against both ends of the litellm range.
 
 **Re-recording.** Cassettes were recorded once from a local Ollama
 server (no credentials) serving `qwen3:4b-instruct-2507-q4_K_M` (see
-`routellm/tests/cassette_world.py`). To re-record, with that model
-pulled and Ollama on its default port:
+`routellm/tests/cassette_world.py`), and `nomic-embed-text` for the
+embedding cassettes (`test_cassette_embeddings.py`). To re-record, with
+those models pulled and Ollama on its default port:
 
 ```sh
 XRR_MODE=record ROUTELLM_XRR_UPSTREAM=http://127.0.0.1:11434 \
