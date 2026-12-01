@@ -107,6 +107,7 @@ from routellm.governance import (
     parse_reach,
 )
 from routellm.kv_slots import EXTENSION_PARAMS, KIND_EXTENSIONS, MAX_KV_SLOTS
+from routellm.ollama_models import contain as contain_ollama_lookups
 from routellm.requirements import DEFAULT_AUDIO_TOKENS_PER_SECOND
 from routellm.targets import EndpointKey, Group, check_keys, weighted_order
 from routellm.transcription import LOCAL_TAG, TranscriberConfig
@@ -878,6 +879,8 @@ class EndpointRegistry:
         self._validate_tiers()
         self._validate_transcribers()
         self._validate_videos()
+        # litellm's Ollama model lookup ignores the endpoint's base: see `routellm.ollama_models`.
+        contain_ollama_lookups(e.model for e in self._endpoints.values())
 
     @classmethod
     def from_config(
@@ -1064,6 +1067,7 @@ class EndpointRegistry:
         self._tiers.update(tiers or {})
         self._validate_governance_tags()
         self.revalidate()
+        contain_ollama_lookups(e.model for e in (endpoints or {}).values())
 
     def revalidate(self) -> None:
         """Re-run tier validation after the tiers were rewritten in place.
@@ -1708,6 +1712,7 @@ class EndpointRegistry:
                 "no endpoint named %s; using it as a raw model with the controller defaults",
                 name_or_model,
             )
+        contain_ollama_lookups([name_or_model])
         return Endpoint.model_construct(
             name=name_or_model,
             model=name_or_model,

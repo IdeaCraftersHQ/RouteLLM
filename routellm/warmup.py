@@ -18,14 +18,14 @@ provider family they use (`warm_providers`), at most once per process:
   call to any non-OpenAI provider (two dozen modules), and the family's
   own config for each configured model;
 - `ollama`, `ollama_chat`: litellm's synchronous HTTP client, which
-  their calls use to look the model up;
+  litellm's Ollama model lookup uses (a configured model is never
+  looked up: `routellm.ollama_models`);
 - `bedrock`: one streamed Converse call with placeholder credentials
   against an in-memory transport, which loads boto3 and botocore's
   signing and event-stream code (about 150 modules).
 
 No step opens a socket, and a family litellm does not know is skipped.
-What stays on a family's first call is its own client and connection
-(and, for Ollama, litellm's model lookup over HTTP).
+What stays on a family's first call is its own client and connection.
 """
 
 import asyncio

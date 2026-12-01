@@ -1,9 +1,12 @@
-"""A fake Ollama `/api/chat` upstream on 127.0.0.1, for server tests.
+"""A fake Ollama upstream on 127.0.0.1, for server tests.
 
-litellm's `ollama_chat/` transport posts to `<api_base>/api/chat` and
-reads either one JSON object or newline-delimited JSON when streaming.
-Like `FakeUpstream`, it records every request as `(path, headers, body)`
-in `hits`. Nothing here leaves the loopback interface.
+litellm's `ollama_chat/` transport posts to `<api_base>/api/chat`, its
+`ollama/` transport to `/api/generate`, and both read either one JSON
+object or newline-delimited JSON when streaming. `ollama/` embeddings
+post to `/api/embed` and get one vector per input. Any other path is
+answered as `/api/chat`. Like `FakeUpstream`, it records every request
+as `(path, headers, body)` in `hits`. Nothing here leaves the loopback
+interface.
 """
 
 import json
@@ -27,24 +30,38 @@ class FakeOllama:
                 length = int(self.headers.get("content-length") or 0)
                 body = json.loads(self.rfile.read(length) or b"{}")
                 fake.hits.append((self.path, dict(self.headers), body))
+                path = self.path.rstrip("/")
+                text = f"hello from {fake.name}"
+                if path.endswith("/api/generate"):
+                    key, said, empty = "response", text, ""
+                else:
+                    key, said = "message", {"role": "assistant", "content": text}
+                    empty = {"role": "assistant", "content": ""}
                 reply = {
                     "model": body.get("model", "m"),
                     "created_at": "2024-01-01T00:00:00Z",
-                    "message": {"role": "assistant", "content": f"hello from {fake.name}"},
+                    key: said,
                     "done": True,
                     "done_reason": "stop",
                     "prompt_eval_count": 3,
                     "eval_count": 3,
                 }
-                if body.get("stream") is False:
+                if path.endswith("/api/embed"):
+                    inputs = body.get("input")
+                    count = len(inputs) if isinstance(inputs, list) else 1
+                    reply = {
+                        "model": reply["model"],
+                        "embeddings": [[0.0, 1.0, 0.5]] * count,
+                        "prompt_eval_count": 2 * count,
+                    }
+                    data = json.dumps(reply).encode()
+                elif body.get("stream") is False:
                     data = json.dumps(reply).encode()
                 else:
                     data = (
                         json.dumps({**reply, "done": False, "done_reason": None}).encode()
                         + b"\n"
-                        + json.dumps(
-                            {**reply, "message": {"role": "assistant", "content": ""}}
-                        ).encode()
+                        + json.dumps({**reply, key: empty}).encode()
                         + b"\n"
                     )
                 self.send_response(200)
