@@ -52,7 +52,7 @@ from typing import Any, Protocol
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from routellm.config import ConfigError
+from routellm.config import ConfigError, require_shape
 
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 _HEADER_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -295,8 +295,7 @@ def build_auth(file_config: dict[str, Any] | None, config_path: str | None, reso
     raw = (file_config or {}).get("auth")
     if raw is None:
         return None
-    if not isinstance(raw, dict):
-        raise ConfigError(f"`auth:` must be a mapping, got {type(raw).__name__}")
+    require_shape(raw, "auth:")
     unknown = set(raw) - {"keys_file"}
     if unknown:
         raise ConfigError(f"invalid `auth:` section: unknown key(s) {sorted(unknown)}")

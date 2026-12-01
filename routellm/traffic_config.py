@@ -32,7 +32,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from routellm.config import ConfigError
+from routellm.config import ConfigError, require_shape
 from routellm.quality import CanaryConfig
 from routellm.traffic import TrafficManager, TrafficRule
 
@@ -73,9 +73,7 @@ def _section(file_config: dict | None, name: str) -> dict[str, Any] | None:
     raw = (file_config or {}).get(name)
     if raw is None:
         return None
-    if not isinstance(raw, dict):
-        raise ConfigError(f"`{name}:` must be a mapping, got {type(raw).__name__}")
-    return raw
+    return require_shape(raw, f"{name}:")
 
 
 def _endpoint(registry, name: str, where: str) -> None:
@@ -115,11 +113,10 @@ def build_traffic_manager(file_config: dict | None, registry) -> TrafficManager 
     rules: list[TrafficRule] = []
     seen: set[str] = set()
     for index, entry in enumerate(section.rules):
+        require_shape(entry, f"traffic.rules[{index}]")
         where = f"`traffic.rules[{index}]`"
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+        if isinstance(entry.get("name"), str):
             where += f" ({entry['name']!r})"
-        if not isinstance(entry, dict):
-            raise ConfigError(f"{where} must be a mapping, got {type(entry).__name__}")
         try:
             rule = _Rule(**entry)
         except ValidationError as exc:

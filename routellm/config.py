@@ -93,6 +93,42 @@ class ConfigError(Exception):
     """Raised when a config file on the chain cannot be parsed."""
 
 
+class ConfigShapeError(ConfigError, ValueError):
+    """A config value of the wrong type: a list where a mapping belongs, say.
+
+    Also a `ValueError`, the error the registry builders document.
+    """
+
+
+def require_shape(value: Any, where: str, expected: str = "a mapping", kind: type = Mapping) -> Any:
+    """Return `value` if it is a `kind`, else raise naming the key.
+
+    Every config section or entry handed to a constructor as `**value`
+    goes through here first, so a wrong shape is a config error naming
+    the key rather than a `TypeError` from the constructor.
+
+    Parameters
+    ----------
+    value : Any
+        The value read from the config.
+    where : str
+        The key as a user writes it: `tiers.default`, or `tiers:` for a
+        whole section.
+    expected : str, optional
+        The shape wanted, in words (default "a mapping").
+    kind : type, optional
+        The type `value` must be an instance of (default `Mapping`).
+
+    Raises
+    ------
+    ConfigShapeError
+        `value` is not a `kind`. The value itself is not echoed.
+    """
+    if not isinstance(value, kind):
+        raise ConfigShapeError(f"`{where}` must be {expected}, got {type(value).__name__}")
+    return value
+
+
 @dataclass(frozen=True)
 class ResolvedPath:
     """One entry in the config resolution chain.

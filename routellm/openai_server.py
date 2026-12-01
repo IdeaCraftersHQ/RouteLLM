@@ -47,7 +47,7 @@ from routellm.capabilities import Capabilities, side_capabilities, union
 from routellm.chat_request import ChatCompletionRequest
 from routellm.comparison import COMPARE_HEADER
 from routellm.concurrency import EndpointsSaturated
-from routellm.config import ConfigError, layer_summary, load_config
+from routellm.config import ConfigError, layer_summary, load_config, require_shape
 from routellm.controller import HOP_HEADER, Controller, RoutingError
 from routellm.cost import Ledger, charge_response, stream_charger
 from routellm.decision import build_decision
@@ -359,7 +359,7 @@ def build_intents(
         If `detector: jev` is asked for and the typesafe extension is
         not installed. The message names the install command.
     """
-    spec = (file_config or {}).get("intents") or {}
+    spec = require_shape((file_config or {}).get("intents") or {}, "intents:")
     if not spec:
         return None
 
@@ -370,7 +370,9 @@ def build_intents(
             f"Configured detectors: {', '.join(INTENT_DETECTORS)}"
         )
 
-    intent_tiers = dict(spec.get("tiers") or {})
+    intent_tiers = dict(
+        require_shape(spec.get("tiers") or {}, "intents.tiers", "a mapping of intent to tier")
+    )
     if not intent_tiers:
         raise ValueError(
             "intents: needs a non-empty `tiers` mapping. Without one the "

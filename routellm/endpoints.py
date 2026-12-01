@@ -99,6 +99,7 @@ from pydantic import (
 )
 
 from routellm.capabilities import Capabilities
+from routellm.config import require_shape
 from routellm.governance import (
     check_namespaces,
     check_tag_namespaces_config,
@@ -766,9 +767,10 @@ def _invert_areas(raw: dict[str, Any], tiers: dict[str, "Tier"]) -> dict[str, st
         If an area names a tier that does not exist, or a tier appears
         in two areas.
     """
+    require_shape(raw, "areas:", "a mapping of area name to a list of tiers")
     inverted: dict[str, str] = {}
     for area, names in raw.items():
-        for tier in names or []:
+        for tier in require_shape(names or [], f"areas.{area}", "a list of tier names", list):
             if tier not in tiers:
                 raise ValueError(
                     f"Area {area!r} names tier {tier!r}, which is not "
@@ -928,26 +930,38 @@ class EndpointRegistry:
         """
         config = config or {}
 
-        raw_endpoints = config.get("endpoints") or {}
+        def entries(section: str, entry: str) -> dict[str, dict[str, Any]]:
+            """`section:` as name -> spec, each spec checked to be a mapping.
+
+            A null spec (`name:` with nothing after it) reads as `{}`.
+            """
+            raw = config.get(section) or {}
+            require_shape(raw, f"{section}:", f"a mapping of name to {entry}")
+            return {
+                name: require_shape(spec or {}, f"{section}.{name}", entry)
+                for name, spec in raw.items()
+            }
+
         endpoints = {
-            name: Endpoint(name=name, **(spec or {})) for name, spec in raw_endpoints.items()
+            name: Endpoint(name=name, **spec)
+            for name, spec in entries("endpoints", "a mapping such as `{model: ...}`").items()
+        }
+        tier_shape = "a mapping such as `{strong: ..., weak: ...}`"
+        tiers = {
+            name: Tier(name=name, **spec) for name, spec in entries("tiers", tier_shape).items()
+        }
+        groups = {
+            name: Group(name=name, **spec)
+            for name, spec in entries("groups", "a mapping such as `{members: ...}`").items()
         }
 
-        raw_tiers = config.get("tiers") or {}
-        tiers = {name: Tier(name=name, **(spec or {})) for name, spec in raw_tiers.items()}
-
-        raw_groups = config.get("groups") or {}
-        if not isinstance(raw_groups, dict):
-            raise ValueError("`groups:` must be a mapping of group name to `{members: ...}`")
-        groups = {name: Group(name=name, **(spec or {})) for name, spec in raw_groups.items()}
-
         raw_transcriber = config.get("transcriber")
-        if raw_transcriber is not None and not isinstance(raw_transcriber, dict):
-            raise ValueError("`transcriber:` must be a mapping")
+        if raw_transcriber is not None:
+            require_shape(raw_transcriber, "transcriber:")
 
         raw_video = config.get("video")
-        if raw_video is not None and not isinstance(raw_video, dict):
-            raise ValueError("`video:` must be a mapping")
+        if raw_video is not None:
+            require_shape(raw_video, "video:")
 
         intents = config.get("intents")
         targets = (intents.get("tiers") or {}).values() if isinstance(intents, dict) else []

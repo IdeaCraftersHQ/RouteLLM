@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from routellm.caching import CacheConfig
 from routellm.comparison import ComparisonConfig
-from routellm.config import ConfigError
+from routellm.config import ConfigError, require_shape
 from routellm.metrics import MetricsConfig
 from routellm.quality import CanaryConfig, FineTuneConfig, QualityManager
 from routellm.quota import QuotaConfig
@@ -68,9 +68,7 @@ def _section(file_config: dict | None, name: str) -> dict[str, Any]:
     raw = (file_config or {}).get(name)
     if raw is None:
         return {}
-    if not isinstance(raw, dict):
-        raise ConfigError(f"`{name}:` must be a mapping, got {type(raw).__name__}")
-    return raw
+    return require_shape(raw, f"{name}:")
 
 
 def _validate(model: type[BaseModel], name: str, raw: dict[str, Any]):
