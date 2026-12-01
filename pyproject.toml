@@ -76,7 +76,44 @@ serve = [
 # The `bert`, `mf`, `causal_llm` and `sw_ranking` routers run a model.
 # The `random` router, threshold routing over config tiers and the
 # server need none of it, so none of it is a core dependency.
-ml = ["torch", "transformers", "datasets", "huggingface_hub"]
+#
+# Tested ranges, as for the server stack. The lower bounds are the
+# oldest versions the suite was verified against, the upper bounds the
+# first releases not yet vetted; move the CI `ml` job's torch range with
+# the one here. Each floor is the first release clear of the advisories
+# on OSV, PyPI and the project's own advisory page.
+#
+# torch: BSD-3-Clause (bundled code under further permissive licences),
+# pytorch/pytorch. 2.13.0 (2026-07-08) is the first release past the
+# last OSV advisory (fixed in 2.13.0). 2.14.x is excluded: its
+# `torch.load(weights_only=True)` reads arbitrary files
+# (GHSA-v32g-mr63-3j83, fixed in 2.15.0), and `MFModel.load` loads
+# checkpoints that way. Capped below 2.16: torch minors break API and
+# ship platform-specific wheels. Verified: 2.13.0 and 2.15.0
+# (2026-10-28).
+#
+# transformers: Apache-2.0, huggingface/transformers. 5.10.1
+# (2026-06-03; 5.10.0 is yanked) is the first release clear of
+# GHSA-xrqw-3rrv-vx5w and GHSA-x9r9-c232-4q39. Capped below 5.24:
+# later releases are younger than the 14-day release-age policy; raise
+# it once one has aged in. Verified: 5.10.1 and 5.23.0 (2026-11-13).
+#
+# datasets: Apache-2.0, huggingface/datasets. 5.0.1 (2026-07-28) fixes
+# GHSA-379c-qx7v-6h59. Capped below 5.3, the first minor not yet
+# vetted. Verified: 5.0.1 and 5.2.0 (2026-11-09).
+#
+# huggingface_hub: Apache-2.0, huggingface/huggingface_hub. No
+# advisories; 1.5.0 (2026-02-26) is the floor transformers 5.10.1
+# requires. Capped below 1.34, the first minor not yet vetted: 1.33.0
+# is the last 1.x, and 2.x cannot install next to the litellm range
+# above (litellm requires huggingface_hub<2.0); vet 2.x when that range
+# moves. Verified: 1.5.0 and 1.33.0 (2026-09-24).
+ml = [
+	"torch>=2.13.0,!=2.14.*,<2.16",
+	"transformers>=5.10.1,<5.24",
+	"datasets>=5.0.1,<5.3",
+	"huggingface_hub>=1.5.0,<1.34",
+]
 eval = ["matplotlib", "sglang", 'tiktoken', "psutil"]
 dev = [
 	"pre-commit",
