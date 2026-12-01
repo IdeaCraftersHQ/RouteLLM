@@ -63,10 +63,17 @@ mf:
 # `semantic_enabled: true` also matches near-identical last turns by
 # embedding (see `embeddings:` below), and refuses to start with no
 # embedding endpoint.
+# `max_entries` and `max_bytes` (prompt + response + embedding bytes)
+# cap the store, least recently used evicted first; unset is no limit.
+# Expired rows go on read and in batches on write. Empty one principal
+# and class: `python -m routellm.cache_admin invalidate --principal NAME
+# --class NAME`. See docs/cache.md.
 cache:
   enabled: false
   db_path: .routellm_cache.db
   ttl_seconds: 86400
+  # max_entries: 100000
+  # max_bytes: 1073741824     # 1 GiB
 
 # Retries, timeout and circuit breaker for every upstream call. The
 # defaults are shown. `timeout_ms` bounds one attempt; a slow local
