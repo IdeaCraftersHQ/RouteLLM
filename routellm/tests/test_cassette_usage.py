@@ -160,14 +160,19 @@ def test_native_ollama_usage_carries_no_cache_fields_so_both_counts_are_null(
 
 
 def test_openai_compatible_usage_reports_cache_reads_and_no_writes(tmp_path, xrr_upstream):
-    event = _cache_event(tmp_path, xrr_upstream.url, openai_ep(xrr_upstream.url))
+    price = {"input": 2.0, "output": 4.0, "cache_read": 0.5, "cache_write": 2.5}
+    event = _cache_event(tmp_path, xrr_upstream.url, openai_ep(xrr_upstream.url, price=price))
     xrr_upstream.check()
     (answer,) = xrr_upstream.served()
     usage = answer.json()["usage"]
     # Ollama's OpenAI-compatible API reports reads under
     # prompt_tokens_details.cached_tokens and has no field for writes.
     cached = usage["prompt_tokens_details"]["cached_tokens"]
-    assert isinstance(cached, int)
+    assert isinstance(cached, int) and 0 < cached <= usage["prompt_tokens"]
     assert "cache_write_tokens" not in usage["prompt_tokens_details"]
     assert event["cache_read_tokens"] == cached
     assert event["cache_write_tokens"] is None
+    # The reads are inside prompt_tokens and priced at the read rate.
+    uncached = usage["prompt_tokens"] - cached
+    expected = uncached * 2.0 + cached * 0.5 + usage["completion_tokens"] * 4.0
+    assert event["cost_usd"] == pytest.approx(expected / 1e6)

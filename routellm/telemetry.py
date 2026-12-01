@@ -256,7 +256,7 @@ def routed(path: list[dict], used: str, res: Any, host: Any) -> None:
     }
     req.span.set_attributes(_clean(attrs))
     if cached:
-        _usage(req.span, _tokens(getattr(res, "usage", None)), host, used, cached=True)
+        _usage(req.span, getattr(res, "usage", None), host, used, cached=True)
 
 
 # --- child spans --------------------------------------------------------------
@@ -377,10 +377,10 @@ async def _attempt(call, host, endpoint, model, streaming, messages, reqs, label
         raise
     span.set_attribute("routellm.attempt.outcome", "served")
     if not streaming:
-        tokens = _tokens(getattr(res, "usage", None))
-        _usage(span, tokens, None, endpoint)
+        usage = getattr(res, "usage", None)
+        _usage(span, usage, None, endpoint)
         if req is not None:
-            _usage(req.span, tokens, host, endpoint)
+            _usage(req.span, usage, host, endpoint)
         if capture:
             span.set_attribute("gen_ai.output.messages", _output_messages(_reply(res)))
         span.end()
@@ -398,10 +398,9 @@ async def _attempt(call, host, endpoint, model, streaming, messages, reqs, label
         usage = None
         for chunk in chunks:
             usage = getattr(chunk, "usage", None) or usage
-        tokens = _tokens(usage)
-        _usage(span, tokens, None, endpoint)
+        _usage(span, usage, None, endpoint)
         if req is not None:
-            _usage(req.span, tokens, host, endpoint)
+            _usage(req.span, usage, host, endpoint)
         if capture:
             span.set_attribute("gen_ai.output.messages", _output_messages(_streamed(chunks)))
         span.end()
@@ -459,20 +458,14 @@ def _end_attempt(span, outcome: str) -> None:
     span.end()
 
 
-def _tokens(usage: Any) -> tuple[int | None, int | None]:
-    from routellm.cost import usage_tokens
+def _usage(span, usage: Any, host, endpoint: str, cached: bool = False) -> None:
+    """Token counts of `usage` on `span`, and with `host` the cost they come to."""
+    from routellm.cost import served_cost, usage_tokens
 
-    return usage_tokens(usage)
-
-
-def _usage(span, tokens, host, endpoint: str, cached: bool = False) -> None:
-    """Token counts on `span`, and with `host` the cost they come to."""
-    tokens_in, tokens_out = tokens
+    tokens_in, tokens_out = usage_tokens(usage)
     attrs = {"gen_ai.usage.input_tokens": tokens_in, "gen_ai.usage.output_tokens": tokens_out}
     if host is not None:
-        from routellm.cost import served_cost
-
-        attrs["routellm.cost_usd"] = served_cost(host, endpoint, tokens, cached=cached)
+        attrs["routellm.cost_usd"] = served_cost(host, endpoint, usage, cached=cached)
     span.set_attributes(_clean(attrs))
 
 

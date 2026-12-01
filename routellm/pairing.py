@@ -158,6 +158,10 @@ class ModelRecord:
         Input modalities the model accepts, e.g. `["text", "image"]`.
     max_output : int, optional
         Maximum output tokens in one response.
+    cost_cache_read : float, optional
+        USD per 1M cache-read prompt tokens. None when models.dev lists none.
+    cost_cache_write : float, optional
+        USD per 1M cache-write prompt tokens. None when models.dev lists none.
 
     Every field added after the first release carries a default, so a
     snapshot written before it existed still reads: `ModelRecord(**entry)`
@@ -176,6 +180,8 @@ class ModelRecord:
     open_weights: bool = False
     modalities_in: list[str] = field(default_factory=list)
     max_output: int | None = None
+    cost_cache_read: float | None = None
+    cost_cache_write: float | None = None
 
 
 @dataclass
@@ -308,6 +314,8 @@ def _fetch_catalog() -> list[ModelRecord]:
             if getattr(model, "modalities", None)
             else [],
             max_output=model.limit.output if model.limit else None,
+            cost_cache_read=getattr(model.cost, "cache_read", None) if model.cost else None,
+            cost_cache_write=getattr(model.cost, "cache_write", None) if model.cost else None,
         )
         for model in models
     ]

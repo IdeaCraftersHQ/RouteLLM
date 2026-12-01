@@ -107,7 +107,9 @@ A request is counted in the minute when it is admitted. Its tokens and
 cost are added to the period when the server records them on its cost
 ledger: once the answer is complete for a plain request, at the end of
 the stream for a streamed one. The numbers are the ones in the response
-and the audit event.
+and the audit event, so cached prompt tokens are charged at the
+endpoint's cache-read and cache-write rates, or at its input price where
+it states none ([prompt caching](prompt-caching.md#cost)).
 
 Cost is only known after the answer, so the budget check can only look
 at what is already recorded. Requests that were admitted before the

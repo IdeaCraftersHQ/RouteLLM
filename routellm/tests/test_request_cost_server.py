@@ -167,6 +167,61 @@ def test_stream_without_reported_usage_costs_null(tmp_path):
     assert _ledger(out)[("team-a", "b")]["unpriced"] == 1
 
 
+# --- cached prompt tokens -----------------------------------------------------
+
+# 1000 prompt tokens, of which 600 cache reads and 100 cache writes, and 10
+# completion tokens. `b` prices reads and writes; `a` (the baseline) does
+# not, so its cached tokens fall back to its input price.
+CACHE_USAGE = {
+    "prompt_tokens": 1000,
+    "completion_tokens": 10,
+    "total_tokens": 1010,
+    "prompt_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 100},
+}
+CACHE_PRICED = {
+    "a": {"price": {"input": 4.0, "output": 4.0}},
+    "b": {"price": {"input": 2.0, "output": 4.0, "cache_read": 0.5, "cache_write": 2.5}},
+}
+# b: 300 x 2 + 600 x 0.5 + 100 x 2.5 + 10 x 4; a: 1010 x 4
+CACHE_COST = {"a": 4040 / 1e6, "b": 1190 / 1e6}
+
+
+def test_cached_tokens_are_priced_at_their_rates_in_the_response_event_and_ledger(tmp_path):
+    out = _run(
+        tmp_path,
+        _LEDGER
+        + f"""
+B.usage = {CACHE_USAGE!r}
+r = client.post("/v1/chat/completions", json=BODY, headers=H("{KEY_A}", **{{"X-Data-Class": "open"}}))
+emit({{"body": r.json(), "events": events(), "ledger": ledger()}})
+""",
+        ep_extra=CACHE_PRICED,
+        config_extra=WEAK_TIERS,
+    )
+    (event,) = out["events"]
+    assert (event["cache_read_tokens"], event["cache_write_tokens"]) == (600, 100)
+    assert event["cost_usd"] == pytest.approx(CACHE_COST["b"])
+    assert event["baseline_cost_usd"] == pytest.approx(CACHE_COST["a"])
+    assert out["body"]["routellm"]["cost_usd"] == pytest.approx(CACHE_COST["b"])
+    assert _ledger(out)[("team-a", "b")]["cost_usd"] == pytest.approx(CACHE_COST["b"])
+
+
+def test_streamed_cached_tokens_are_priced_at_their_rates(tmp_path):
+    out = _run(
+        tmp_path,
+        _LEDGER
+        + f"B.usage = {CACHE_USAGE!r}\n"
+        + _STREAM.format(key=KEY_A, options=', "stream_options": {"include_usage": True}'),
+        ep_extra=CACHE_PRICED,
+        config_extra=WEAK_TIERS,
+    )
+    _, outcome = out["events"]
+    assert (outcome["cache_read_tokens"], outcome["cache_write_tokens"]) == (600, 100)
+    assert outcome["cost_usd"] == pytest.approx(CACHE_COST["b"])
+    assert outcome["baseline_cost_usd"] == pytest.approx(CACHE_COST["a"])
+    assert _ledger(out)[("team-a", "b")]["cost_usd"] == pytest.approx(CACHE_COST["b"])
+
+
 # --- traces ------------------------------------------------------------------
 
 _USER = [{"role": "user", "content": "hi"}]
@@ -243,6 +298,15 @@ def test_stream_trace_carries_the_cost_from_reported_usage(ups, tmp_path):
     _stream(controller, stream_options={"include_usage": True})
     (trace,) = traces
     assert trace["cost_usd"] == pytest.approx(COST["b"])
+
+
+def test_traces_price_cached_tokens_at_their_rates(ups, tmp_path, monkeypatch):
+    monkeypatch.setitem(PRICED, "b", CACHE_PRICED["b"])
+    controller, traces = _controller(ups, tmp_path)
+    ups["b"].usage = CACHE_USAGE
+    asyncio.run(controller.acompletion(model="default", messages=_USER))
+    _stream(controller, stream_options={"include_usage": True})
+    assert [t["cost_usd"] for t in traces] == [pytest.approx(CACHE_COST["b"])] * 2
 
 
 def test_stream_trace_without_reported_usage_costs_null(ups, tmp_path):

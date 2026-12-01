@@ -7,11 +7,12 @@ run and measure a single model call; `ComparisonManager` mixes it in.
 import asyncio
 import logging
 import time
+from collections.abc import Mapping
 from typing import Any
 
 from litellm import acompletion
 
-from routellm.cost import price_tokens
+from routellm.cost import cache_usage, price_tokens
 from routellm.leaf_params import drop_kwargs, log_dropped
 from routellm.streaming import assemble_stream
 from routellm.transform import TransformError, forward_call
@@ -192,7 +193,7 @@ class CallMixin:
             ),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            cost_usd=self._cost(name, prompt_tokens, completion_tokens),
+            cost_usd=self._cost(name, usage),
         )
         return result
 
@@ -240,13 +241,14 @@ class CallMixin:
             raise RuntimeError("empty stream")
         return res, ttft
 
-    def _cost(self, name: str, prompt_tokens, completion_tokens) -> float | None:
+    def _cost(self, name: str, usage: Mapping[str, Any]) -> float | None:
         return price_tokens(
             name,
-            prompt_tokens,
-            completion_tokens,
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
             getattr(self.host, "endpoints", None),
             getattr(self.host, "_catalog_records", None),
+            cache=cache_usage(usage),
         )
 
     # ------------------------------------------------------------- judge

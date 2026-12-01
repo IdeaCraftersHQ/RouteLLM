@@ -13,7 +13,14 @@ import pytest
 
 from routellm.tests.test_audit_server import KEY_A, KEY_B, _run
 from routellm.tests.test_auth_client_header_server import HDR, KEYS, PROXY
-from routellm.tests.test_request_cost_server import COST, PRICED, WEAK_TIERS
+from routellm.tests.test_request_cost_server import (
+    CACHE_COST,
+    CACHE_PRICED,
+    CACHE_USAGE,
+    COST,
+    PRICED,
+    WEAK_TIERS,
+)
 
 pytestmark = pytest.mark.slow
 
@@ -174,6 +181,27 @@ emit({{"streamed": streamed, "cached": cached, "usage": usage(), "events": event
     assert out["events"][-1]["cache"] == "hit"
     assert out["usage"]["requests"] == 3
     assert out["usage"]["cost_usd"] == pytest.approx(2 * COST["b"])
+
+
+def test_budget_is_charged_the_cached_rate_cost(tmp_path):
+    # 1190e-6 per request at the cached rates; 2040e-6 had they been input.
+    # A 3e-3 budget is crossed by the third request at cached rates, so the
+    # fourth is refused; at the input price the third would already be.
+    out = run(
+        tmp_path,
+        f"""
+B.usage = {CACHE_USAGE!r}
+sent = [chat("{KEY_A}")[0] for _ in range(4)]
+emit({{"sent": sent, "usage": usage()}})
+""",
+        {"budget_usd": 3e-3},
+        now=MONTH_END,
+        ep_extra=CACHE_PRICED,
+        config_extra={**WEAK_TIERS, **NO_CACHE},
+    )
+    assert out["sent"] == [200, 200, 200, 429]
+    assert out["usage"]["requests"] == 3
+    assert out["usage"]["cost_usd"] == pytest.approx(3 * CACHE_COST["b"])
 
 
 def test_unpriced_requests_are_counted_but_never_reach_the_budget(tmp_path):

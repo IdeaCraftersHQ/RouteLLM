@@ -146,19 +146,51 @@ servers: `stream_options.include_usage`).
 
 ## Cost
 
-`cost_usd` currently prices cached tokens as ordinary input tokens:
-`prompt_tokens`, cache reads and writes included, times the endpoint's input
-price. For a provider that discounts reads (and surcharges writes) the
-figure is an upper bound on reads and an under-count on writes.
+`cost_usd` and `baseline_cost_usd` price cached prompt tokens at their own
+rates (USD per 1M tokens):
 
-Pricing them separately would need, per endpoint and in the catalog:
+```
+(prompt - reads - writes) * input + reads * cache_read
+  + writes * cache_write + completion * output
+```
 
-- a cache-read price and a cache-write price per 1M tokens (`price:` would
-  grow `cache_read` and `cache_write`; the models.dev catalog has
-  `cost.cache_read` / `cost.cache_write` for many models);
-- for Anthropic-style writes, the TTL split (5-minute and 1-hour writes are
-  priced differently), which litellm reports as
-  `prompt_tokens_details.cache_creation_token_details`;
-- then `(prompt - reads - writes) * input + reads * cache_read +
-  writes * cache_write + completion * output`, and the same for the
-  baseline.
+Each side uses its own endpoint's rates: the endpoint that served for
+`cost_usd`, the baseline endpoint for `baseline_cost_usd`. The same holds
+for a stream (priced from the usage of its final chunk), the trace record,
+comparison calls, the cost ledger and quota budgets.
+
+Where the rates come from:
+
+- the endpoint's `price:` block, keys `cache_read`, `cache_write` and
+  `cache_write_1h`, beside `input` and `output` (same rules: non-negative
+  numbers);
+- else the models.dev catalog record of the endpoint
+  (`cost.cache_read` / `cost.cache_write`).
+
+The endpoint's `price` (or `free: true`) is the whole source when it is set:
+its unstated cache rates are not taken from the catalog.
+
+**An unknown cache price falls back to the input price.** A read or write
+whose rate neither source states is priced as an ordinary input token, as
+are all of them on an endpoint with `free: true` (that is, at 0).
+
+Anthropic (and Bedrock) report 5-minute and 1-hour cache writes separately;
+litellm carries the split as
+`prompt_tokens_details.cache_creation_token_details.ephemeral_1h_input_tokens`.
+The 1-hour writes are priced at `cache_write_1h`, falling back to
+`cache_write`, then to `input`. models.dev lists no 1-hour rate, so set it
+on the endpoint when it matters:
+
+```yaml
+endpoints:
+  claude:
+    model: anthropic/claude-sonnet-4-5
+    price: {input: 3.0, output: 15.0, cache_read: 0.3, cache_write: 3.75, cache_write_1h: 6.0}
+```
+
+Reads and writes are counted inside `prompt_tokens` by every provider family
+litellm maps (Anthropic, Bedrock and Gemini have them added in or counted in
+the prompt total; OpenAI-compatible servers report `cached_tokens` as part of
+`prompt_tokens`). A provider whose reads plus writes exceed `prompt_tokens`
+reported them beside it; the whole of `prompt_tokens` is then priced as
+uncached input and the reads and writes on top, never a negative count.

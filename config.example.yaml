@@ -618,11 +618,17 @@ tiers:
 # (shorthand for 0 and 0) overrides the catalog for that endpoint in the
 # `free:` term, `cost_*` orders and comparison cost, so an uncatalogued
 # local or new `:free` model can be priced; the override wins over a catalog
-# price. `price` with `free` is rejected. Commented out:
+# price. `price` with `free` is rejected. Optional `cache_read`,
+# `cache_write` and `cache_write_1h` (USD per 1M tokens, non-negative) price
+# cached prompt tokens in `cost_usd`; an unstated one falls back to `input`
+# (`cache_write_1h` to `cache_write` first). Without `price`, the catalog's
+# cache rates apply. See docs/prompt-caching.md. Commented out:
 #
 # endpoints:
 #   local_a: {model: ollama_chat/a, api_base: "http://127.0.0.1:11434", tags: [local], free: true}
 #   gw_new:  {model: openrouter/vendor/new:free, tags: [cloud], price: {input: 0, output: 0}}
+#   claude:  {model: anthropic/claude-sonnet-4-5, tags: [cloud],
+#             price: {input: 3.0, output: 15.0, cache_read: 0.3, cache_write: 3.75, cache_write_1h: 6.0}}
 #
 # `pool: N` keeps the best N
 # matches: the first is the side, the rest are tried after it, before the

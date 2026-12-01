@@ -5,6 +5,19 @@ shadow calls). An endpoint's own `price` / `free` wins over its catalog
 record; with neither, the cost is None, never a guess. Usage is the
 upstream's own report: a response or stream that reports none costs None.
 
+Cached prompt tokens are priced at their own rates. The cost is
+
+    (prompt - reads - writes) x input + reads x cache_read
+    + writes x cache_write + completion x output
+
+with 1-hour cache writes (Anthropic's split) at `cache_write_1h`. A
+cache rate the source leaves unstated falls back: `cache_write_1h` to
+`cache_write`, `cache_read` and `cache_write` to `input`. The rates
+come from one source, the endpoint's `price` or else its catalog record,
+never a mix. Reads and writes are counted inside `prompt_tokens`; a
+provider whose reads plus writes exceed `prompt_tokens` reported them
+beside it, and then the whole of `prompt_tokens` is uncached.
+
 A request that went through a router decision also gets a baseline: the
 same tokens priced at the strong side of its entry-level decision, what
 it would have cost had the router always picked strong. None when that
@@ -25,37 +38,66 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 __all__ = [
     "LEDGER",
+    "CacheUsage",
     "Ledger",
     "LedgerEntry",
+    "Rates",
     "baseline_side",
     "cache_tokens",
+    "cache_usage",
     "charge_response",
+    "last_usage",
     "price_tokens",
     "request_cost",
     "response_usage",
     "served_cost",
     "stream_charger",
     "stream_usage",
+    "unit_price",
     "usage_tokens",
 ]
 
 _PER = 1e6  # prices are USD per 1M tokens
 
 
-def unit_price(name: str, endpoints: Any, records: Mapping[str, Any] | None):
-    """Return `(input, output)` USD per 1M for `name`, None when unpriced.
+class Rates(NamedTuple):
+    """USD per 1M tokens. A cache rate left None falls back (see the module doc)."""
+
+    input: float
+    output: float
+    cache_read: float | None = None
+    cache_write: float | None = None
+    cache_write_1h: float | None = None
+
+
+class CacheUsage(NamedTuple):
+    """Cached prompt tokens of one request; `write_1h` is the part of `write` held 1 hour."""
+
+    read: int = 0
+    write: int = 0
+    write_1h: int = 0
+
+
+def unit_price(name: str, endpoints: Any, records: Mapping[str, Any] | None) -> Rates | None:
+    """Return the `Rates` for `name`, None when unpriced.
 
     One side left unstated by a catalog record counts as 0; both unstated
-    is no price at all.
+    is no price at all. The endpoint's `price` / `free`, when set, is the
+    only source: its unstated cache rates fall back to its own input
+    price, never to the catalog's.
     """
     if endpoints is not None and name in endpoints.names():
-        override = endpoints.get(name).price_override
+        endpoint = endpoints.get(name)
+        override = endpoint.price_override
         if override is not None:
-            return override
+            price = endpoint.price
+            if price is None:
+                return Rates(*override)
+            return Rates(*override, price.cache_read, price.cache_write, price.cache_write_1h)
     record = (records or {}).get(name)
     if record is None:
         return None
@@ -63,7 +105,32 @@ def unit_price(name: str, endpoints: Any, records: Mapping[str, Any] | None):
     cost_out = getattr(record, "cost_output", None)
     if cost_in is None and cost_out is None:
         return None
-    return (cost_in or 0.0, cost_out or 0.0)
+    return Rates(
+        cost_in or 0.0,
+        cost_out or 0.0,
+        getattr(record, "cost_cache_read", None),
+        getattr(record, "cost_cache_write", None),
+    )
+
+
+def _rate(stated: float | None, fallback: float) -> float:
+    return fallback if stated is None else stated
+
+
+def _priced(rates: Rates, prompt: int, completion: int, cache: CacheUsage) -> float:
+    """USD for the tokens at `rates` (the formula of the module doc)."""
+    uncached = prompt - cache.read - cache.write
+    if uncached < 0:  # reported beside prompt_tokens, not inside it
+        uncached = prompt
+    write_rate = _rate(rates.cache_write, rates.input)
+    one_hour = min(cache.write_1h, cache.write)
+    return (
+        uncached * rates.input
+        + cache.read * _rate(rates.cache_read, rates.input)
+        + (cache.write - one_hour) * write_rate
+        + one_hour * _rate(rates.cache_write_1h, write_rate)
+        + completion * rates.output
+    ) / _PER
 
 
 def price_tokens(
@@ -72,17 +139,21 @@ def price_tokens(
     tokens_out: int | None,
     endpoints: Any,
     records: Mapping[str, Any] | None,
+    *,
+    cache: CacheUsage | None = None,
 ) -> float | None:
     """Return the USD cost of the tokens at `name`'s price, or None.
 
-    None when `name` is unpriced or when no usage was reported at all.
+    `cache` holds the cached part of `tokens_in` (`cache_usage`); without
+    it the whole prompt is priced as input. None when `name` is unpriced
+    or when no usage was reported at all.
     """
     if name is None or (tokens_in is None and tokens_out is None):
         return None
-    price = unit_price(name, endpoints, records)
-    if price is None:
+    rates = unit_price(name, endpoints, records)
+    if rates is None:
         return None
-    return ((tokens_in or 0) * price[0] + (tokens_out or 0) * price[1]) / _PER
+    return _priced(rates, tokens_in or 0, tokens_out or 0, cache or CacheUsage())
 
 
 def baseline_side(path: Any, endpoints: Any, default_pair: Any) -> str | None:
@@ -114,29 +185,36 @@ def request_cost(
     path: Any,
     *,
     cached: bool = False,
+    cache: CacheUsage | None = None,
 ) -> dict[str, float | None]:
     """Return `{cost_usd, baseline_cost_usd}` for one request.
 
     `host` carries `endpoints`, `_catalog_records` and
-    `default_model_pair` (the controller). A cache hit reached no
-    upstream, so it costs 0 when its usage is known; its baseline is
-    still what the strong side would have cost.
+    `default_model_pair` (the controller). `cache` is the cached part of
+    `tokens_in`, priced at each side's own cache rates. A cache hit
+    reached no upstream, so it costs 0 when its usage is known; its
+    baseline is still what the strong side would have cost.
     """
     endpoints = getattr(host, "endpoints", None)
     records = getattr(host, "_catalog_records", None)
     if endpoint is None or (tokens_in is None and tokens_out is None):
         return {"cost_usd": None, "baseline_cost_usd": None}
-    spent = 0.0 if cached else price_tokens(endpoint, tokens_in, tokens_out, endpoints, records)
+    spent = (
+        0.0
+        if cached
+        else price_tokens(endpoint, tokens_in, tokens_out, endpoints, records, cache=cache)
+    )
     strong = baseline_side(path, endpoints, getattr(host, "default_model_pair", None))
-    baseline = price_tokens(strong, tokens_in, tokens_out, endpoints, records)
+    baseline = price_tokens(strong, tokens_in, tokens_out, endpoints, records, cache=cache)
     return {"cost_usd": spent, "baseline_cost_usd": baseline}
 
 
-def served_cost(
-    host: Any, name: str | None, tokens: tuple[int | None, int | None], *, cached: bool = False
-) -> float | None:
-    """Return what `name` charged for `(tokens_in, tokens_out)`; 0 for a cache hit."""
-    return request_cost(host, name, *tokens, None, cached=cached)["cost_usd"]
+def served_cost(host: Any, name: str | None, usage: Any, *, cached: bool = False) -> float | None:
+    """Return what `name` charged for a usage object or mapping; 0 for a cache hit."""
+    tokens_in, tokens_out = usage_tokens(usage)
+    return request_cost(
+        host, name, tokens_in, tokens_out, None, cached=cached, cache=cache_usage(usage)
+    )["cost_usd"]
 
 
 def usage_tokens(usage: Any) -> tuple[int | None, int | None]:
@@ -181,17 +259,38 @@ def cache_tokens(usage: Any) -> dict[str, int | None]:
     }
 
 
+def cache_usage(usage: Any) -> CacheUsage:
+    """Return the `CacheUsage` of a usage object or mapping; 0 for what it does not report.
+
+    Reads and writes as `cache_tokens` finds them; the 1-hour part of the
+    writes from litellm's
+    `prompt_tokens_details.cache_creation_token_details.ephemeral_1h_input_tokens`
+    (Anthropic, Bedrock), capped at the writes.
+    """
+    counts = cache_tokens(usage)
+    write = counts["cache_write_tokens"] or 0
+    details = _field(usage, "prompt_tokens_details") if usage is not None else None
+    split = _field(details, "cache_creation_token_details") if details is not None else None
+    one_hour = _count(_field(split, "ephemeral_1h_input_tokens")) if split is not None else None
+    return CacheUsage(counts["cache_read_tokens"] or 0, write, min(one_hour or 0, write))
+
+
 def response_usage(res: Any) -> tuple[int | None, int | None]:
     """Return the token counts a whole response reported; a response may carry none."""
     return usage_tokens(getattr(res, "usage", None))
 
 
-def stream_usage(chunks: Iterable[Any]) -> tuple[int | None, int | None]:
-    """Return the token counts of the last chunk that reported usage."""
+def last_usage(chunks: Iterable[Any]) -> Any:
+    """Return the usage of the last chunk that reported one, or None."""
     usage = None
     for chunk in chunks:
         usage = getattr(chunk, "usage", None) or usage
-    return usage_tokens(usage)
+    return usage
+
+
+def stream_usage(chunks: Iterable[Any]) -> tuple[int | None, int | None]:
+    """Return the token counts of the last chunk that reported usage."""
+    return usage_tokens(last_usage(chunks))
 
 
 @dataclass(frozen=True)
@@ -246,7 +345,7 @@ class Ledger:
 LEDGER = Ledger()
 
 
-def _charge(host, res, principal, tokens_in, tokens_out, ledger: Ledger):
+def _charge(host, res, principal, tokens_in, tokens_out, ledger: Ledger, cache: CacheUsage):
     hidden = getattr(res, "_hidden_params", None)
     hidden = hidden if isinstance(hidden, dict) else {}
     endpoint = hidden.get("routellm_endpoint")
@@ -257,6 +356,7 @@ def _charge(host, res, principal, tokens_in, tokens_out, ledger: Ledger):
         tokens_out,
         hidden.get("routellm_path"),
         cached=bool(hidden.get("routellm_cached")),
+        cache=cache,
     )
     ledger.record(principal, endpoint, tokens_in, tokens_out, fields["cost_usd"])
     return fields
@@ -266,8 +366,9 @@ def charge_response(
     host: Any, res: Any, principal: str | None, *, ledger: Ledger = LEDGER
 ) -> dict[str, float | None]:
     """Price a whole response, record it on `ledger`, return its cost fields."""
-    tokens_in, tokens_out = response_usage(res)
-    return _charge(host, res, principal, tokens_in, tokens_out, ledger)
+    usage = getattr(res, "usage", None)
+    tokens_in, tokens_out = usage_tokens(usage)
+    return _charge(host, res, principal, tokens_in, tokens_out, ledger, cache_usage(usage))
 
 
 def stream_charger(
@@ -281,14 +382,16 @@ def stream_charger(
     """Return a stream-end callback that prices the stream, then calls `then`.
 
     The callback takes `(outcome, reason, tokens_in, tokens_out)`, the
-    counts the stream reported, and passes any further keywords (the
-    cache token counts) on; `then` gets all of it plus `cost_usd` and
-    `baseline_cost_usd` as keywords.
+    counts the stream reported, and `usage=`, the usage object they came
+    from, whose cached tokens it prices. `then` gets the four, the
+    `cache_tokens` counts, any further keywords, and `cost_usd` and
+    `baseline_cost_usd`; not `usage` itself.
     """
 
-    def done(outcome, reason, tokens_in, tokens_out, **usage) -> None:
-        fields = _charge(host, res, principal, tokens_in, tokens_out, ledger)
+    def done(outcome, reason, tokens_in, tokens_out, usage=None, **extra) -> None:
+        cache = cache_usage(usage)
+        fields = _charge(host, res, principal, tokens_in, tokens_out, ledger, cache)
         if then is not None:
-            then(outcome, reason, tokens_in, tokens_out, **usage, **fields)
+            then(outcome, reason, tokens_in, tokens_out, **cache_tokens(usage), **extra, **fields)
 
     return done

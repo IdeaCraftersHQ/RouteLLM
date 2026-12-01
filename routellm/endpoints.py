@@ -232,12 +232,22 @@ _PerMillion = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
 
 
 class Price(BaseModel):
-    """An explicit USD price per 1M tokens, input and output both stated."""
+    """An explicit USD price per 1M tokens, input and output both stated.
+
+    `cache_read` and `cache_write` price the prompt tokens a provider
+    reports as cache reads and cache writes; `cache_write_1h` prices the
+    writes it reports as 1-hour ones (Anthropic's split). Each is
+    optional: left out, `cache_write_1h` falls back to `cache_write`, and
+    `cache_read` / `cache_write` to `input`. See `routellm.cost`.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     input: _PerMillion
     output: _PerMillion
+    cache_read: _PerMillion | None = None
+    cache_write: _PerMillion | None = None
+    cache_write_1h: _PerMillion | None = None
 
 
 class PromptCache(BaseModel):
@@ -320,7 +330,9 @@ class Endpoint(BaseModel):
         non-negative), overriding the models.dev catalog for this
         endpoint wherever a price is read: the `free:` selector term,
         `cost_*` orders and comparison cost. For models the catalog
-        lacks or misprices, local ones above all.
+        lacks or misprices, local ones above all. Optional
+        `cache_read`, `cache_write` and `cache_write_1h` price cached
+        prompt tokens in `cost_usd`; see `Price`.
     free : bool, optional
         `true` is shorthand for a price of 0 in and out. Only `true`
         is accepted, and not alongside `price`.
