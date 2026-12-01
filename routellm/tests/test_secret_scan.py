@@ -5,6 +5,7 @@ Positive values are generated here from a prefix and a random body
 """
 
 import random
+import sys
 import time
 
 import pytest
@@ -257,6 +258,153 @@ def test_bad_config_fails_naming_the_matcher(raw, needle):
 def test_every_builtin_passes_the_backtracking_guard():
     for m in BUILTINS:
         assert check_pattern(m.pattern, 0) is None, m.name
+
+
+# -- the guard and the standard library's regex parser ------------------------------
+#
+# `check_pattern` walks the tree `re._parser.parse` returns, a private module
+# that may change in any Python release. These tests pin what the walk relies
+# on, so a change shows up here, by name, and never as patterns that quietly
+# pass the guard.
+
+#: Every opcode the parser has on Python 3.11 to 3.14. `_walk` descends into
+#: CONTAINERS; the rest hold no sub-pattern (or never appear in parser output).
+CONTAINERS = {
+    "MAX_REPEAT",
+    "MIN_REPEAT",
+    "POSSESSIVE_REPEAT",
+    "BRANCH",
+    "SUBPATTERN",
+    "ASSERT",
+    "ASSERT_NOT",
+    "ATOMIC_GROUP",
+}
+LEAVES = {
+    "ANY", "ANY_ALL", "AT", "BIGCHARSET", "CATEGORY", "CHARSET", "FAILURE", "GROUPREF",
+    "GROUPREF_EXISTS", "GROUPREF_IGNORE", "GROUPREF_LOC_IGNORE", "GROUPREF_UNI_IGNORE", "IN",
+    "INFO", "IN_IGNORE", "IN_LOC_IGNORE", "IN_UNI_IGNORE", "JUMP", "LITERAL", "LITERAL_IGNORE",
+    "LITERAL_LOC_IGNORE", "LITERAL_UNI_IGNORE", "MARK", "MAX_UNTIL", "MIN_REPEAT_ONE",
+    "MIN_UNTIL", "NEGATE", "NOT_LITERAL", "NOT_LITERAL_IGNORE", "NOT_LITERAL_LOC_IGNORE",
+    "NOT_LITERAL_UNI_IGNORE", "POSSESSIVE_REPEAT_ONE", "RANGE", "RANGE_UNI_IGNORE", "REPEAT",
+    "REPEAT_ONE", "SUCCESS",
+}  # fmt: skip
+
+
+def _parser_modules():
+    try:
+        from re import _constants, _parser
+    except ImportError as exc:  # pragma: no cover - only on a Python that dropped them
+        pytest.fail(
+            f"re._parser / re._constants are gone on Python {sys.version.split()[0]} ({exc}); "
+            "routellm.secret_scan.check_pattern needs a new way to read a pattern's structure"
+        )
+    return _constants, _parser
+
+
+def test_the_parser_opcodes_are_the_ones_the_guard_was_written_against():
+    c, _ = _parser_modules()
+    # MIN_REPEAT and MAX_REPEAT are parser-only, kept out of OPCODES.
+    have = {str(op) for op in c.OPCODES} | {str(c.MIN_REPEAT), str(c.MAX_REPEAT)}
+    known = CONTAINERS | LEAVES
+    assert have == known, (
+        f"re._constants opcodes changed on Python {sys.version.split()[0]}: "
+        f"new {sorted(have - known)}, gone {sorted(known - have)}. Check whether a new "
+        "opcode holds a sub-pattern; if so, routellm.secret_scan._walk must descend into "
+        "it, or patterns nested in it pass the backtracking guard unchecked."
+    )
+
+
+def _only(pattern):
+    _, p = _parser_modules()
+    items = list(p.parse(pattern))
+    assert len(items) == 1, f"{pattern!r} parsed as {items}"
+    return items[0]
+
+
+@pytest.mark.parametrize(
+    "pattern, op, sub",
+    [
+        ("a{2,5}", "MAX_REPEAT", lambda a: (a[0], a[1], list(a[2]))),
+        ("a{2,5}?", "MIN_REPEAT", lambda a: (a[0], a[1], list(a[2]))),
+        ("a{2,5}+", "POSSESSIVE_REPEAT", lambda a: (a[0], a[1], list(a[2]))),
+        ("(?:ab|cd)", "BRANCH", lambda a: len(a[1])),
+        ("(a)", "SUBPATTERN", lambda a: list(a[-1])),
+        ("(?=a)", "ASSERT", lambda a: list(a[1])),
+        ("(?!a)", "ASSERT_NOT", lambda a: list(a[1])),
+        ("(?>a)", "ATOMIC_GROUP", list),
+    ],
+)
+def test_the_parser_output_has_the_shape_the_guard_reads(pattern, op, sub):
+    got_op, arg = _only(pattern)
+    where = f"re._parser.parse({pattern!r}) on Python {sys.version.split()[0]}"
+    assert str(got_op) == op, f"{where}: opcode {got_op}, guard expects {op}"
+    try:
+        shape = sub(arg)
+    except (TypeError, IndexError) as exc:
+        pytest.fail(f"{where}: argument {arg!r} no longer has the shape _walk reads ({exc})")
+    if op.endswith("REPEAT"):
+        assert shape[:2] == (2, 5) and shape[2], f"{where}: (min, max, body) expected, got {arg}"
+    elif op == "BRANCH":
+        assert shape == 2, f"{where}: (None, [branches]) expected, got {arg}"
+    else:
+        assert shape, f"{where}: the sub-pattern is not where _walk reads it: {arg}"
+
+
+def test_an_unbounded_repeat_carries_the_maxrepeat_sentinel():
+    c, _ = _parser_modules()
+    for pattern in ("a*", "a+", "a{3,}"):
+        high = _only(pattern)[1][1]
+        assert high == c.MAXREPEAT, (
+            f"re._parser.parse({pattern!r}) gives the bound {high} on Python "
+            f"{sys.version.split()[0]}, not re._constants.MAXREPEAT: the guard reads "
+            "an unbounded quantifier through that sentinel"
+        )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "a*",
+        "a{1,}",
+        "a*?",
+        "a*+",
+        "(?:a{1,3}){1,3}",
+        "(?:ab|a){1,9}",
+        r"(a)\1",
+        "(a)?(?(1)b|c)",
+        "a{1,9000}",
+        # The same faults nested in every construct the walk has to enter.
+        "(?=(?:a{1,3}){1,3})",
+        "(?!x(?:a{1,3}){1,3})",
+        "(?<=b)(?:c|(?:a{1,3}){1,3})",
+        "((?:a{1,3}){1,3})",
+        "(?>(?:a{1,3}){1,3})",
+        "(?:x(?:a{1,3}){1,3}){0,1}",
+        "(?i:(?:a{1,3}){1,3})",
+    ],
+)
+def test_the_guard_still_rejects_known_bad_patterns(pattern):
+    assert check_pattern(pattern) is not None, (
+        f"{pattern!r} passed the backtracking guard on Python {sys.version.split()[0]}: "
+        "the parser's output has changed under routellm.secret_scan._walk"
+    )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"(?<![A-Za-z0-9_])acme_tok_([A-Za-z0-9]{32})(?![A-Za-z0-9_])",
+        "(?:ab){1,4}c{0,8}",
+        "(?:a|b)x{1,8}",
+        "(?>a{1,8})b",
+        "(?:x{1,8}){0,1}",
+    ],
+)
+def test_the_guard_still_accepts_known_good_patterns(pattern):
+    assert check_pattern(pattern) is None, (
+        f"{pattern!r} rejected by the backtracking guard on Python {sys.version.split()[0]}: "
+        f"{check_pattern(pattern)}"
+    )
 
 
 def test_entropy():
