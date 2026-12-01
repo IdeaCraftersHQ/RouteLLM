@@ -432,6 +432,67 @@ def test_a_retry_of_the_same_endpoint_keeps_its_slot():
     assert controller.concurrency.in_use("a") == 0
 
 
+def test_a_retry_keeps_its_slot_while_another_request_waits_for_it():
+    # The router's own retry, not the provider SDK's (`max_retries: 0`).
+    # Were the slot given back between attempts, the waiting request
+    # would take it and be called before the retry.
+    controller, A, _ = _world(
+        a={
+            "max_concurrency": 1,
+            "concurrency_wait_ms": 8000,
+            "max_waiting": 1,
+            "extra": {"max_retries": 0},
+        }
+    )
+    controller.resilience.config.max_retries = 1
+    order = []
+
+    def mode(body):
+        text = body["messages"][-1]["content"]
+        order.append(text)
+        return "500" if order == ["first"] else "ok"
+
+    A.mode, A.delay = mode, 0.3
+
+    async def ask(text):
+        return await controller.acompletion(
+            model="default", messages=[{"role": "user", "content": text}]
+        )
+
+    async def run():
+        first = asyncio.create_task(ask("first"))
+        assert await _until(lambda: controller.concurrency.in_use("a") == 1)
+        second = asyncio.create_task(ask("second"))
+        assert await _until(lambda: controller.concurrency.waiting("a") == 1)
+        return await asyncio.wait_for(asyncio.gather(first, second), 15.0)
+
+    results = asyncio.run(run())
+    assert [_served(r) for r in results] == ["a", "a"]
+    assert order == ["first", "first", "second"]
+    assert controller.concurrency.in_use("a") == 0
+
+
+def test_try_acquire_never_waits_and_never_overtakes_the_line():
+    async def run():
+        limits = ConcurrencyLimits()
+        ep = _limited(concurrency_wait_ms=5000)
+        assert limits.try_acquire("free", Endpoint(name="free", model="m")) is not None
+        lease = limits.try_acquire("a", ep)
+        assert lease is not None and limits.in_use("a") == 1
+        assert limits.try_acquire("a", ep) is None  # full: no wait
+        waiter = asyncio.create_task(limits.acquire("a", ep))
+        assert await _until(lambda: limits.waiting("a") == 1)
+        lease.release()  # handed to the waiter, not to a later try
+        assert limits.try_acquire("a", ep) is None
+        (await waiter).release()
+        again = limits.try_acquire("a", ep)
+        assert again is not None
+        again.release()
+        return limits.in_use("a"), limits.waiting("a")
+
+    assert asyncio.run(run()) == (0, 0)
+
+
 # --- keys and groups ---------------------------------------------------------------------
 
 

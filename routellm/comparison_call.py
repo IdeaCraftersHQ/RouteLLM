@@ -12,6 +12,7 @@ from typing import Any
 
 from litellm import acompletion
 
+from routellm.concurrency import UNLIMITED
 from routellm.cost import cache_usage, price_tokens
 from routellm.leaf_params import drop_kwargs, log_dropped
 from routellm.streaming import assemble_stream
@@ -158,6 +159,13 @@ class CallMixin:
             result["_applied"] = applied
             result["_prompt"] = requirements_module._prompt_text(call_kwargs["messages"])
 
+        # A comparison is optional work: it takes a free slot under the
+        # endpoint's `max_concurrency` or is skipped, never waits.
+        lease = self._take_slot(name, endpoint)
+        if lease is None:
+            logger.info("comparison call to %s skipped: endpoint at its concurrency limit", name)
+            result["error"] = "saturated"
+            return result
         started = time.monotonic()
         try:
             res, ttft = await asyncio.wait_for(
@@ -173,6 +181,9 @@ class CallMixin:
             result["error"] = "upstream_error"
             metrics["latency_ms"] = int((time.monotonic() - started) * 1000)
             return result
+        finally:
+            # Ended, failed, timed out or cancelled: the slot goes back.
+            lease.release()
 
         elapsed = time.monotonic() - started
         body = res.model_dump() if hasattr(res, "model_dump") else dict(res)
@@ -196,6 +207,18 @@ class CallMixin:
             cost_usd=self._cost(name, usage),
         )
         return result
+
+    def _take_slot(self, name, endpoint):
+        """A slot on `name` without waiting; None when it is at its limit or has waiters.
+
+        The host's limits are the ones routed calls take, so a comparison
+        counts against the endpoint's `max_concurrency` like any call. A
+        host without limits (the offline replay) leaves calls unbounded.
+        """
+        limits = getattr(self.host, "concurrency", None)
+        if limits is None:
+            return UNLIMITED
+        return limits.try_acquire(name, endpoint)
 
     async def _request(self, name, endpoint, kwargs, measure_ttft):
         """One non-cached, non-retried upstream call; returns (response, ttft)."""

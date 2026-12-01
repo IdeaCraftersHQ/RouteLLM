@@ -34,6 +34,8 @@ Safety, enforced here and nowhere else:
 * A global and a per-experiment USD budget, and a global and a
   per-experiment concurrency cap. A plan that does not fit is dropped,
   never queued.
+* Each call takes a slot under its endpoint's `max_concurrency`
+  without waiting, or is skipped and recorded `saturated`.
 * Every outbound call carries the hop header.
 
 Budget accounting is in USD, in memory, per process: a restart clears

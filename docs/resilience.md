@@ -116,7 +116,7 @@ any other.
   which the server uses. The synchronous `Controller.completion` with
   `stream=True` hands back the provider's stream as it is, with no
   first-chunk read, so it has no cutoff (and no fallback once the
-  stream is returned).
+  stream is returned). It ignores the concurrency limit too (below).
 - **First call in a process**: litellm and the OpenAI SDK load most of
   their modules on first use, a few hundred milliseconds on a modest
   host (measured 0.2 to 0.6 s for a local upstream), enough to trip a
@@ -186,12 +186,25 @@ checks as any fallback. Nothing ever waits unbounded.
   `"code": "endpoints_saturated"`, as a walk of cooling endpoints gets
   503; the audit event's `reason` is `endpoints_saturated`. A walk where
   another candidate really failed is answered as that failure.
-- **Per process**: slots are counted in each server process. With
+- **Comparison calls**: a shadow comparison call, and a `/v1/compare`
+  candidate, takes a slot on the endpoint it calls, never waiting: when
+  the endpoint is at its limit, or a request is waiting for a slot, the
+  call is skipped and its result records `"error": "saturated"`. The
+  slot goes back when the call ends, fails, times out or is cancelled.
+  Comparisons count against the limit, so the upstream never sees more
+  than `max_concurrency` calls from this process; the cost is that a
+  user request arriving while a comparison holds the last slot waits
+  for it (within `concurrency_wait_ms`) or spills like any other. Keep
+  shadows off an endpoint whose users must never wait for one, or give
+  it room in `max_concurrency`.
+- **Per process**: slots are counted in each server process and are not
+  shared, not even through the `state:` store (see
+  [state.md](state.md) for what is and is not shared). With
   `--workers N` or several replicas, an endpoint may see up to N times
   `max_concurrency` calls; divide the upstream's capacity among them.
 - **Async path only**: the limit applies to `Controller.acompletion`,
   and so to the server. The synchronous `Controller.completion` ignores
-  it.
+  it, and has no time-to-first-token cutoff either (above).
 
 ## Retry jitter
 

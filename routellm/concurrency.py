@@ -18,6 +18,9 @@ same endpoint, and for a stream until it ends, fails or is closed (a
 client that goes away closes it). A freed slot is handed straight to
 the first waiter, so a new arrival cannot overtake the line.
 
+Optional work (a comparison call) uses `try_acquire`: a free slot now,
+when nobody is waiting, or nothing.
+
 State is per process; see docs/resilience.md.
 """
 
@@ -228,6 +231,27 @@ class ConcurrencyLimits:
         waited = time.monotonic() - started
         if waited >= 0.001:
             logger.debug("endpoint %s: slot taken after %.0f ms", name, waited * 1000)
+        return Lease(slots)
+
+    def try_acquire(self, name: str, endpoint: Any) -> Lease | None:
+        """Take a free slot on `endpoint` now, or None; never waits.
+
+        For optional work (a shadow comparison call): it takes a slot
+        only when one is free and nobody is waiting, so it never joins
+        or overtakes the line. A slot it holds counts like any other.
+        Must be called on the event loop the slots are used from.
+        """
+        limit = getattr(endpoint, "max_concurrency", None)
+        if limit is None:
+            return UNLIMITED
+        slots = self._slots.get(name)
+        if slots is None:
+            slots = self._slots[name] = _Slots(limit)
+        slots.limit = limit
+        slots.loop = asyncio.get_running_loop()
+        if slots.in_use >= slots.limit or slots.waiting():
+            return None
+        slots.in_use += 1
         return Lease(slots)
 
     def adopt(self, old: "ConcurrencyLimits", limit_of: Callable[[str], int | None]) -> None:

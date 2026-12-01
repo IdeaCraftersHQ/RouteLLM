@@ -44,6 +44,11 @@ operation is atomic across tasks and threads.
 With `--workers N` or several replicas, every limit held in memory is
 per process (see "One process, one app" in [deploy.md](deploy.md)).
 
+An endpoint's `max_concurrency` slots are not part of this design and
+stay in each process whatever the backend: sharing them needs leases
+that a crashed worker cannot leave held. See
+[resilience.md](resilience.md#concurrency-limit).
+
 ## The interface
 
 A backend stores bytes under string keys, each with an optional expiry.
