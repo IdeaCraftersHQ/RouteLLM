@@ -207,6 +207,12 @@ class RoutedStream:
             await _close_upstream(source, stream)
             raise RuntimeError("upstream stream ended before its first chunk") from None
         except BaseException:
+            # Not redundant. A litellm stream over httpx also drops its
+            # connection when this read is cancelled (a cutoff expiring),
+            # but that is the transport's behaviour, not a contract: a
+            # stream that is not an httpx response (another provider
+            # SDK, a custom handler) releases nothing on cancellation,
+            # and only this close frees the upstream.
             await _close_upstream(source, stream)
             raise
         primed = cls(read[0], source, on_end, stream=stream, restore=restore)

@@ -597,9 +597,58 @@ def test_a_late_first_chunk_falls_over_to_the_sibling_within_the_bound(tier_run)
 
 @pytest.mark.slow
 def test_the_abandoned_stream_is_closed(tier_run):
+    # An httpx-backed stream: the transport also drops the connection
+    # when the read is cancelled, so this holds even without the
+    # router's own close. The next test is the one that pins that close.
     assert tier_run["late_closed"]
     assert tier_run["both_closed"]
 
+
+#: Endpoint `a` answers with a stream that is not an httpx response (as a
+#: provider SDK of its own, or a custom handler, may): cancelling its read
+#: releases nothing, so only the router's explicit close does.
+_FOREIGN_STREAM_RUN = """
+import asyncio
+import routellm.controller as controller_module
+
+class Foreign:
+    closed = False
+
+    def __init__(self):
+        self.sent = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.sent:
+            self.sent = True
+            return {"choices": [{"delta": {"role": "assistant", "content": ""},
+                                 "finish_reason": None}]}
+        await asyncio.Event().wait()
+
+    async def aclose(self):
+        Foreign.closed = True
+
+real = controller_module.acompletion
+
+async def calling(**kwargs):
+    if kwargs["model"] == "openai/model-a":
+        return Foreign()
+    return await real(**kwargs)
+
+controller_module.acompletion = calling
+out["foreign"] = stream(client)
+out["foreign_closed"] = Foreign.closed
+"""
+
+
+@pytest.mark.slow
+def test_an_abandoned_stream_that_is_not_an_httpx_response_is_closed(tmp_path):
+    config = {"endpoints": _endpoints(), "tiers": {"default": {**_TIER, "ttft_timeout_ms": 300}}}
+    out = _serve(tmp_path, config, _FOREIGN_STREAM_RUN)
+    assert out["foreign"]["status"] == 200 and out["foreign"]["text"] == "hello from B"
+    assert out["foreign_closed"]
 
 
 @pytest.mark.slow
