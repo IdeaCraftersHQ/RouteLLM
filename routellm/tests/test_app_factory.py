@@ -371,7 +371,7 @@ def test_cli_exits_non_zero_when_startup_fails(tmp_path, workers):
 
 
 @pytest.mark.slow
-def test_cli_workers_exit_zero_when_stopped_after_a_clean_start(tmp_path):
+def test_cli_workers_exit_zero_when_stopped_after_a_clean_start(tmp_path, gateway_config):
     """SIGTERM after a successful start is a clean stop, not a failure."""
     port = _free_port()
     proc = subprocess.Popen(
@@ -379,6 +379,8 @@ def test_cli_workers_exit_zero_when_stopped_after_a_clean_start(tmp_path):
             sys.executable,
             "-m",
             "routellm.openai_server",
+            "--config",
+            gateway_config,
             "--routers",
             "random",
             "--port",
