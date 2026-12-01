@@ -10,7 +10,7 @@ text (end exclusive), a category name, a score in [0, 1].
 Two tiers, one call:
 
 - Base install: the pattern recognizers only (SIN, RAMQ, postal code,
-  amounts, date of birth, email, configured client ids).
+  amounts, date of birth, email, configured client ids, credentials).
   `analyze_patterns` is that tier on its own.
 - `pip install 'routellm[redact]'` plus the spaCy models: adds person,
   location, phone, IBAN and card through Presidio. `analyze` uses this
@@ -73,17 +73,19 @@ def build_analyzer(config: Mapping[str, Any] | None = None):
     """A `PresidioAnalyzer` from a `redact:` config section (or none).
 
     Keys: `client_id_patterns` (list of regex), `models`
-    (`{fr: <spaCy model>, en: <spaCy model>}`).
+    (`{fr: <spaCy model>, en: <spaCy model>}`), `secrets` (`disable`,
+    `matchers`; see `routellm.secret_scan`).
     """
     from routellm.redact.presidio_adapter import DEFAULT_MODELS, PresidioAnalyzer
 
     config = dict(config or {})
-    unknown = set(config) - {"client_id_patterns", "models"}
+    unknown = set(config) - {"client_id_patterns", "models", "secrets"}
     if unknown:
         raise ValueError(f"redact: unknown key(s) {sorted(unknown)}")
     return PresidioAnalyzer(
         client_id_patterns=tuple(config.get("client_id_patterns") or ()),
         models={**DEFAULT_MODELS, **(config.get("models") or {})},
+        secrets=config.get("secrets"),
     )
 
 

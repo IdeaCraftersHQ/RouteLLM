@@ -42,6 +42,7 @@ from routellm.config import layer_summary, load_config
 from routellm.controller import HOP_HEADER, Controller, RoutingError
 from routellm.cost import Ledger, charge_response, stream_charger
 from routellm.decision import build_decision
+from routellm.decision.build import check_secret_redaction
 from routellm.egress_gate import build_egress_gates
 from routellm.endpoints import Endpoint, EndpointRegistry, Tier
 from routellm.hints import TYPESAFE_INSTALL_HINT
@@ -625,6 +626,7 @@ async def lifespan(app):
     decision = build_decision(file_config, endpoints)
     if POLICY is not None and decision is not None:
         check_decision_classes(POLICY, decision.config.data_classes, decision.config.declarable)
+        check_secret_redaction(decision, POLICY, file_config.get("redact"))
     router_config = build_router_config(file_config)
 
     # Neither flag and no tier to route into leaves the legacy flat form

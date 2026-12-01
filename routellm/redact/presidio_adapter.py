@@ -15,7 +15,9 @@ Runs offline by construction:
   explicitly and takes the pure-Python email pattern instead.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from routellm.redact.recognizers import (
     LANGUAGES,
@@ -29,6 +31,7 @@ from routellm.redact.recognizers import (
     find_phones,
     find_postal_codes,
     find_ramq,
+    find_secrets,
     find_sin,
     resolve_overlaps,
 )
@@ -64,9 +67,14 @@ class PresidioAnalyzer:
 
     client_id_patterns: tuple[str, ...] = ()
     models: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MODELS))
+    #: `redact.secrets` (`disable`, `matchers`); every built-in when None.
+    secrets: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        from routellm.secret_scan import build_scanner
+
         self._client_ids = compile_client_id_patterns(self.client_id_patterns)
+        self._secrets = build_scanner(self.secrets, "redact.secrets")
         self._engine = self._build_engine()
 
     def _build_engine(self):
@@ -98,7 +106,7 @@ class PresidioAnalyzer:
                 "routellm never downloads a model at runtime."
             )
 
-        client_ids = self._client_ids
+        client_ids, secrets = self._client_ids, self._secrets
 
         class _Wrapped(EntityRecognizer):
             """A pure-Python finder, presented to Presidio as a recognizer."""
@@ -132,6 +140,7 @@ class PresidioAnalyzer:
             "PHONE": lambda t, _l: find_phones(t),
             "ADDRESS": lambda t, _l: find_addresses(t),
             "CLIENT_ID": lambda t, _l: find_client_ids(t, client_ids),
+            "SECRET": lambda t, _l: find_secrets(t, secrets),
         }
         self._wrapped_category = {k: k.lower() for k in wrapped}
 

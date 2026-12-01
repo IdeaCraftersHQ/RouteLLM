@@ -9,8 +9,10 @@ config (see `routellm.redact.gate`). Exit status 0 when everything
 passes, 1 when a threshold or check fails, 2 when it could not run.
 
 Corpus: `tests/fixtures/redact/*.jsonl` (synthetic fr and en text), one
-`{id, lang, text, spans: [{start, end, category, text}]}` per line;
-`canaries.jsonl` is the leak and re-identification set, not scored.
+`{id, lang, text, spans: [{start, end, category, text}]}` per line, or
+`{id, lang, template}` whose `{{secret:<kind>}}` slots are filled with
+generated credentials (`harness_secrets`); `canaries.jsonl` is the leak
+and re-identification set, not scored.
 A category with no entry in `THRESHOLDS` is reported, never gated: a
 recognizer gained later is measured as soon as it has fixtures and gated
 once it has a row.
@@ -35,6 +37,7 @@ from routellm.redact.harness_checks import (
     reidentifying,
     scan_artifacts,
 )
+from routellm.redact.harness_secrets import expand
 from routellm.redact.harness_world import CONTROL, build_messages, run_world
 
 __all__ = ["THRESHOLDS", "Doc", "load_corpus", "run", "score"]
@@ -59,6 +62,7 @@ _RULES: dict[str, tuple[float, float]] = {
     # Number-led phrases ("2024 Capital Drive") read as addresses:
     # over-detection, the safe side, so precision is not gated.
     "address": (1.0, 0.0),
+    "secret": (1.0, 0.9),
 }
 THRESHOLDS: dict[str, dict[str, tuple[float, float]]] = {
     "patterns": dict(_RULES),
@@ -92,7 +96,7 @@ def _doc(raw: dict, where: str) -> Doc:
 
 def _load(path: Path) -> list[Doc]:
     return [
-        _doc(json.loads(line), path.name)
+        _doc(expand(json.loads(line)), path.name)
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
@@ -119,21 +123,31 @@ def _iou(a: dict, b: dict) -> float:
 
 
 def score(docs: Iterable[Doc], analyze: Callable[[str, str], list[dict]]) -> dict[str, dict]:
-    """Per category: `{gold, predicted, tp, fn, fp, recall, precision}`.
+    """Per category: `{gold, predicted, tp, fn, fp, recall, precision, negatives, fp_rate}`.
 
     A predicted span is right when it has the gold span's category and
     overlaps it by at least half (intersection over union); each gold span
     is claimed once. Every other prediction is a false positive of its own
     category, wherever it fell, so a negative document costs precision.
-    A rate over nothing is `None`.
+    `negatives` counts the documents with no gold span of the category and
+    `fp_rate` the share of them where it was reported anyway. A rate over
+    nothing is `None`.
     """
+    docs = list(docs)
     tally: dict[str, dict[str, int]] = {}
+    flagged: dict[str, int] = {}
+    labelled: dict[str, int] = {}
 
     def row(cat):
         return tally.setdefault(cat, {"gold": 0, "predicted": 0, "tp": 0})
 
     for doc in docs:
         preds = analyze(doc.text, doc.lang)
+        gold_cats = {g["category"] for g in doc.spans}
+        for cat in gold_cats:
+            labelled[cat] = labelled.get(cat, 0) + 1
+        for cat in {p["category"] for p in preds} - gold_cats:
+            flagged[cat] = flagged.get(cat, 0) + 1
         claimed: set[int] = set()
         for g in doc.spans:
             row(g["category"])["gold"] += 1
@@ -155,6 +169,9 @@ def score(docs: Iterable[Doc], analyze: Callable[[str, str], list[dict]]) -> dic
             "recall": r["tp"] / r["gold"] if r["gold"] else None,
             "precision": r["tp"] / r["predicted"] if r["predicted"] else None,
         }
+        negatives = len(docs) - labelled.get(cat, 0)
+        out[cat]["negatives"] = negatives
+        out[cat]["fp_rate"] = flagged.get(cat, 0) / negatives if negatives else None
     return out
 
 
@@ -307,14 +324,14 @@ def _table(report: dict) -> str:
     def pct(x):
         return "  -  " if x is None else f"{x:5.2f}"
 
-    lines = ["category        gold   recall  precision  need(r/p)   "]
+    lines = ["category        gold   recall  precision  fp-rate  need(r/p)   "]
     for cat, r in report["categories"].items():
         t = r["threshold"]
         need = f"{t['recall']:.2f}/{t['precision']:.2f}" if t else "ungated"
         mark = "ok  " if r["passed"] else "FAIL"
         lines.append(
             f"{cat:<15} {r['gold']:>4}   {pct(r['recall'])}   {pct(r['precision'])}    "
-            f"{need:<10} {mark}"
+            f"{pct(r.get('fp_rate'))}  {need:<10} {mark}"
         )
     for name, c in report["checks"].items():
         lines.append(f"{name:<15} {'ok' if c['passed'] else 'FAIL'}")

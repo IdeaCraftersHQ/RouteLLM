@@ -12,3 +12,5 @@
 {"id": "canaries-12", "lang": "en", "text": "The applicant was born on July 9, 1969.", "spans": [{"start": 26, "end": 38, "category": "date_of_birth", "text": "July 9, 1969"}]}
 {"id": "canaries-13", "lang": "fr", "text": "Cliente née le 12 mars 1985, code postal H2X 3K8.", "spans": [{"start": 15, "end": 27, "category": "date_of_birth", "text": "12 mars 1985"}, {"start": 41, "end": 48, "category": "postal_code", "text": "H2X 3K8"}]}
 {"id": "canaries-14", "lang": "en", "text": "Applicant born on March 12, 1985, postal code J4K 1A1.", "spans": [{"start": 18, "end": 32, "category": "date_of_birth", "text": "March 12, 1985"}, {"start": 46, "end": 53, "category": "postal_code", "text": "J4K 1A1"}]}
+{"id": "canaries-15", "lang": "en", "template": "Deploy with token {{secret:github_token}} and Authorization: Bearer {{secret:bearer_token}} today."}
+{"id": "canaries-16", "lang": "fr", "template": "La base est postgres://app:{{secret:connection_string_password}}@db:5432/app, clé {{secret:aws_access_key_id}}."}

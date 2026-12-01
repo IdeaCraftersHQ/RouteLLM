@@ -39,7 +39,9 @@ class RecognizerSpec(_Strict):
     """One deterministic recognizer.
 
     `type` is `regex` (`patterns`), `markers` (`markers`, literal
-    substrings), or the name of a recognizer registered under the
+    substrings), `secrets` (credentials: built-in matchers less
+    `disable`, plus your `matchers`; see `routellm.secret_scan`), or the
+    name of a recognizer registered under the
     `routellm.decision_recognizers` entry-point group, which reads
     `options`.
     """
@@ -50,9 +52,19 @@ class RecognizerSpec(_Strict):
     patterns: list[str] = Field(default_factory=list)
     markers: list[str] = Field(default_factory=list)
     case_sensitive: bool = False
+    disable: list[str] = Field(default_factory=list)
+    matchers: list[dict[str, Any]] = Field(default_factory=list)
     options: dict[str, Any] = Field(default_factory=dict)
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    @model_validator(mode="after")
+    def _secrets_keys(self) -> "RecognizerSpec":
+        if self.type != "secrets" and (self.disable or self.matchers):
+            raise ValueError(
+                f"recognizer {self.name!r}: `disable` and `matchers` belong to type secrets"
+            )
+        return self
 
 
 class DecisionConfig(_Strict):

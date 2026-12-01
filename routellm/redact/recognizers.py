@@ -10,7 +10,10 @@ A span is `{start, end, category, score}`, offsets in characters into
 the text given. Categories:
 
     sin, ramq, postal_code, amount, date_of_birth, client_id, email,
-    phone, address
+    phone, address, secret
+
+`secret` comes from `routellm.secret_scan` (API keys, tokens,
+private-key blocks, passwords in URLs and assignments).
 
 Guards named in the docs are real checks, not shape matches: a SIN must
 pass the Luhn checksum, a RAMQ number must carry a calendar-plausible
@@ -22,6 +25,9 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
+
+from routellm.secret_scan import CATEGORY as SECRET
+from routellm.secret_scan import SecretScanner, build_scanner
 
 __all__ = [
     "LANGUAGES",
@@ -37,6 +43,7 @@ __all__ = [
     "find_phones",
     "find_postal_codes",
     "find_ramq",
+    "find_secrets",
     "find_sin",
     "languages_for",
     "luhn_valid",
@@ -358,6 +365,21 @@ def find_client_ids(text: str, patterns: Iterable[re.Pattern[str]]) -> list[Span
     return out
 
 
+# -- secrets -----------------------------------------------------------
+
+_DEFAULT_SECRETS = build_scanner(None)
+
+
+def find_secrets(text: str, scanner: SecretScanner | None = None) -> list[Span]:
+    """Credentials (`routellm.secret_scan`); every built-in matcher by default.
+
+    Scored above every other pattern so a token holding digits is one
+    secret, not a phone number or a SIN.
+    """
+    hits = (scanner or _DEFAULT_SECRETS).scan(text)
+    return [Span(h.start, h.end, SECRET, 0.95) for h in hits]
+
+
 # -- phone -------------------------------------------------------------
 
 _PHONE_CUE = re.compile(
@@ -552,14 +574,19 @@ _FINDERS: list[Callable[[str, str], list[Span]]] = [
 
 
 def analyze_patterns(
-    text: str, language: str, client_id_patterns: Iterable[re.Pattern[str]] = ()
+    text: str,
+    language: str,
+    client_id_patterns: Iterable[re.Pattern[str]] = (),
+    secrets: SecretScanner | None = None,
 ) -> list[Span]:
     """Every pattern recognizer over `text`, overlaps resolved.
 
     The no-extra entry point: no named-entity recognition, so no person
-    or location, but also nothing to install.
+    or location, but also nothing to install. `secrets` is the credential
+    scanner (`redact.secrets`); every built-in matcher when None.
     """
     _check_language(language)
     spans = [s for finder in _FINDERS for s in finder(text, language)]
     spans.extend(find_client_ids(text, client_id_patterns))
+    spans.extend(find_secrets(text, secrets))
     return resolve_overlaps(spans)

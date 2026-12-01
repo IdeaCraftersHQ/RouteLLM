@@ -1,8 +1,8 @@
 """Deterministic recognizers: a class from the text, no model call.
 
 A recognizer is any object with `name`, `data_class`, a `blocking`
-flag and `recognize(text, language=None) -> Match | None`. Regex and
-marker recognizers come from config. A heavier analyzer (an NER or PII
+flag and `recognize(text, language=None) -> Match | None`. Regex,
+marker and secrets recognizers come from config. A heavier analyzer (an NER or PII
 engine exposing `analyze(text, language) -> spans`) plugs in through
 `SpanRecognizer` without this module knowing it. A recognizer that does
 real work sets `blocking = True`, and the classifier runs it off the
@@ -15,12 +15,14 @@ from typing import Any, Protocol
 
 from routellm.decision.config import RecognizerSpec
 from routellm.decision.plugins import RECOGNIZER_GROUP, load_entry_point
+from routellm.secret_scan import SecretScanner, build_scanner
 
 __all__ = [
     "MarkerRecognizer",
     "Match",
     "Recognizer",
     "RegexRecognizer",
+    "SecretsRecognizer",
     "SpanRecognizer",
     "build_recognizer",
 ]
@@ -89,6 +91,28 @@ class MarkerRecognizer:
         return None
 
 
+class SecretsRecognizer:
+    """Hits on a credential: an API key, a token, a private-key block.
+
+    The detail names the matcher and the offsets of the first secret,
+    never the value: a Decision is recorded on the path, in traces and
+    in the audit trail.
+    """
+
+    blocking = False
+
+    def __init__(self, name: str, data_class: str, scanner: SecretScanner):
+        self.name, self.data_class, self.scanner = name, data_class, scanner
+
+    def recognize(self, text: str, language: str | None = None) -> Match | None:
+        hit = self.scanner.first(text)
+        if hit is None:
+            return None
+        return Match(
+            self.name, self.data_class, {"pattern": hit.name, "start": hit.start, "end": hit.end}
+        )
+
+
 class SpanRecognizer:
     """Adapt an analyzer exposing `analyze(text, language) -> spans`.
 
@@ -143,10 +167,15 @@ def build_recognizer(spec: RecognizerSpec) -> Recognizer:
         return RegexRecognizer(spec.name, spec.data_class, spec.patterns, spec.case_sensitive)
     if spec.type == "markers":
         return MarkerRecognizer(spec.name, spec.data_class, spec.markers, spec.case_sensitive)
+    if spec.type == "secrets":
+        scanner = build_scanner(
+            {"disable": spec.disable, "matchers": spec.matchers}, f"recognizer {spec.name!r}"
+        )
+        return SecretsRecognizer(spec.name, spec.data_class, scanner)
     factory = load_entry_point(RECOGNIZER_GROUP, spec.type)
     if factory is None:
         raise ValueError(
             f"recognizer {spec.name!r}: unknown type {spec.type!r} "
-            f"(built in: regex, markers; others register under {RECOGNIZER_GROUP})"
+            f"(built in: regex, markers, secrets; others register under {RECOGNIZER_GROUP})"
         )
     return factory(spec)

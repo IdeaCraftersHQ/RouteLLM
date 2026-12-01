@@ -1,0 +1,228 @@
+"""The credential finder: built-in formats, custom matchers, config checks, scan cost.
+
+Positive values are generated here from a prefix and a random body
+(`harness_secrets.KINDS`); no credential-shaped string is stored.
+"""
+
+import random
+import time
+
+import pytest
+
+from routellm.redact.harness_secrets import KINDS
+from routellm.secret_scan import (
+    BUILTIN_NAMES,
+    BUILTINS,
+    Matcher,
+    build_scanner,
+    check_pattern,
+    shannon_entropy,
+)
+
+#: Generator kind -> (text around it, matcher that must report it).
+CASES = {
+    "private_key": ("key:\n{}\nend", "private_key"),
+    "openssh_private_key": ("{}", "private_key"),
+    "aws_access_key_id": ("id {} here", "aws_access_key_id"),
+    "aws_secret_access_key": ("AWS_SECRET_ACCESS_KEY {}", "aws_secret_access_key"),
+    "github_token": ("token {}.", "github_token"),
+    "github_fine_grained_token": ("{}", "github_fine_grained_token"),
+    "gitlab_token": ("{}", "gitlab_token"),
+    "slack_token": ("({})", "slack_token"),
+    "slack_webhook": ("post to {} now", "slack_webhook"),
+    "stripe_key": ("'{}'", "stripe_key"),
+    "anthropic_key": ('"{}"', "anthropic_key"),
+    "openai_key": ("{}", "openai_key"),
+    "openai_legacy_key": ("OPENAI_API_KEY={}", "openai_legacy_key"),
+    "google_api_key": ("key={}&q=1", "google_api_key"),
+    "sendgrid_key": ("{}", "sendgrid_key"),
+    "npm_token": ("{}", "npm_token"),
+    "pypi_token": ("{}", "pypi_token"),
+    "jwt": ("session {}", "jwt"),
+    "bearer_token": ("Authorization: Bearer {}", "bearer_token"),
+    "connection_string_password": ("redis://default:{}@cache:6379", "connection_string_password"),
+    "generic_assignment": ("client_secret = '{}'", "generic_assignment"),
+}
+
+
+def value(kind, seed=0):
+    return KINDS[kind](random.Random(f"{kind}-{seed}"))
+
+
+@pytest.mark.parametrize("kind", sorted(CASES))
+def test_each_builtin_finds_its_format_and_reports_the_secret_s_offsets(kind):
+    around, name = CASES[kind]
+    secret = value(kind)
+    text = around.format(secret)
+    hits = build_scanner(None).scan(text)
+    assert [(h.name, text[h.start : h.end]) for h in hits] == [(name, secret)]
+
+
+def test_every_builtin_has_a_case():
+    assert {name for _, name in CASES.values()} == set(BUILTIN_NAMES)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "request 3f2b8c4e-9a1d-4e5f-b6c7-8d9e0f1a2b3c",
+        "commit 9fceb02d0ae598e95dc970b74767f19372d61af8",
+        "sha256 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+        "data:image/png;base64," + "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ" * 20,
+        'api_key = os.environ["API_KEY"]',
+        'headers = {"Authorization": f"Bearer {token}"}',
+        "Authorization: Bearer <your-access-token-goes-here>",
+        "postgres://app:${DB_PASSWORD}@db:5432/app",
+        "postgres://app:<password>@db:5432/app",
+        "mysql://root@localhost:3306/shop",
+        "password: ********************",
+        "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----",
+        "AbstractSingletonProxyFactoryBeanConfigurationManager2024",
+        "max_tokens = 4096",
+        "token = self.tokenizer.encode(text)",
+    ],
+)
+def test_realistic_negatives_are_not_secrets(text):
+    assert build_scanner(None).scan(text) == []
+
+
+def test_a_pem_block_is_one_span_from_begin_to_end_and_a_truncated_one_covers_its_body():
+    block = value("private_key")
+    hits = build_scanner(None).scan(f"a {block} b")
+    assert len(hits) == 1 and hits[0].end - hits[0].start == len(block)
+    truncated = block.split("-----END")[0]
+    hit = build_scanner(None).scan(truncated)[0]
+    assert truncated[hit.end :].strip() == ""
+
+
+def test_the_aws_secret_needs_its_context_word():
+    secret = value("aws_secret_access_key")
+    assert build_scanner(None).scan(f"aws_secret_access_key: {secret}")
+    assert build_scanner({"disable": ["generic_assignment"]}).scan(f"checksum {secret}") == []
+
+
+# -- config -------------------------------------------------------------------------
+
+
+def test_a_disabled_builtin_no_longer_matches():
+    text = f"token {value('github_token')}"
+    assert build_scanner(None).scan(text)
+    assert build_scanner({"disable": ["github_token"]}).scan(text) == []
+
+
+ACME = {
+    "name": "acme_token",
+    "pattern": r"(?<![A-Za-z0-9_])acme_tok_([A-Za-z0-9]{32})(?![A-Za-z0-9_])",
+    "group": 1,
+    "min_entropy": 3.0,
+    "context": ["acme"],
+}
+
+
+def acme(seed=1):
+    rng = random.Random(seed)
+    return "".join(rng.choice("abcdefghijkmnpqrstuvwxyzABCDEFGH23456789") for _ in range(32))
+
+
+def test_a_custom_matcher_runs_beside_the_builtins_with_its_qualifiers():
+    body = acme()
+    scanner = build_scanner({"matchers": [ACME]})
+    text = f"the acme_tok_{body} key and token {value('github_token')}"
+    hits = scanner.scan(text)
+    assert [h.name for h in hits] == ["acme_token", "github_token"]
+    assert text[hits[0].start : hits[0].end] == body  # the group, not the prefix
+
+
+def test_custom_qualifiers_filter_low_entropy_and_missing_context():
+    scanner = build_scanner({"disable": list(BUILTIN_NAMES), "matchers": [ACME]})
+    assert scanner.scan("acme_tok_" + "a" * 32) == []  # entropy 0
+    no_context = {**ACME, "context": ["billing"]}
+    assert build_scanner({"matchers": [no_context]}).scan(f"x acme_tok_{acme()}") == []
+    assert build_scanner({"matchers": [no_context]}).scan(f"billing acme_tok_{acme()}")
+
+
+def test_case_sensitive_is_the_custom_default():
+    upper = {**ACME, "pattern": ACME["pattern"].replace("acme_tok_", "ACME_TOK_")}
+    text = f"acme_tok_{acme()}"
+    assert build_scanner({"matchers": [upper]}).scan(text) == []
+    assert build_scanner({"matchers": [{**upper, "case_sensitive": False}]}).scan(text)
+
+
+@pytest.mark.parametrize(
+    "raw, needle",
+    [
+        ({"surprise": 1}, "unknown key(s) surprise"),
+        ({"disable": ["nope"]}, "'nope' is not a built-in"),
+        ({"matchers": [{**ACME, "colour": "red"}]}, "'acme_token': unknown key(s) colour"),
+        ({"matchers": [{**ACME, "pattern": "acme_(["}]}, "'acme_token': bad regular expression"),
+        (
+            {"matchers": [{**ACME, "pattern": "acme_[a-z]+"}]},
+            "'acme_token': pattern rejected: unbounded",
+        ),
+        ({"matchers": [{**ACME, "pattern": "acme_[a-z]*"}]}, "unbounded quantifier"),
+        ({"matchers": [{**ACME, "pattern": "acme_[a-z]{2,}"}]}, "unbounded quantifier"),
+        ({"matchers": [{**ACME, "pattern": "(?:a{1,9}){1,9}", "group": 0}]}, "nested quantifier"),
+        ({"matchers": [{**ACME, "pattern": "(?:ab|a){1,30}x", "group": 0}]}, "alternation inside"),
+        ({"matchers": [{**ACME, "pattern": r"(a{1,4})\1", "group": 0}]}, "backreference"),
+        ({"matchers": [{**ACME, "pattern": "a{1,9000}", "group": 0}]}, "above 8192"),
+        ({"matchers": [{**ACME, "pattern": "a{0,4}", "group": 0}]}, "matches the empty string"),
+        ({"matchers": [{**ACME, "group": 3}]}, "group 3 but the pattern has 1"),
+        ({"matchers": [{**ACME, "name": "github_token"}]}, "'github_token' repeats a built-in"),
+        ({"matchers": [ACME, ACME]}, "'acme_token' repeats a matcher"),
+        ({"matchers": [{**ACME, "name": "Bad Name"}]}, "must match"),
+        ({"matchers": [{**ACME, "min_entropy": "high"}]}, "min_entropy"),
+        ({"matchers": [{**ACME, "context": "acme"}]}, "context"),
+        ({"matchers": [{**ACME, "case_sensitive": "yes"}]}, "case_sensitive"),
+        ({"matchers": [{"name": "x"}]}, "`pattern` must be"),
+    ],
+)
+def test_bad_config_fails_naming_the_matcher(raw, needle):
+    with pytest.raises(ValueError) as info:
+        build_scanner(raw, "decision.recognizers")
+    assert needle in str(info.value)
+
+
+def test_every_builtin_passes_the_backtracking_guard():
+    for m in BUILTINS:
+        assert check_pattern(m.pattern, 0) is None, m.name
+
+
+def test_entropy():
+    assert shannon_entropy("") == 0 and shannon_entropy("aaaa") == 0
+    assert shannon_entropy("abcd") == 2.0
+
+
+# -- reporting and cost -----------------------------------------------------------
+
+
+def test_a_hit_carries_the_name_and_offsets_only():
+    hit = build_scanner(None).scan(f"x {value('github_token')}")[0]
+    assert set(vars(hit)) == {"name", "start", "end"}
+
+
+ADVERSARIAL = {
+    "letters": "a" * 200_000,
+    "jwt_heads": "eyJ" * 70_000,
+    "jwt_parts": ("eyJ" + "a" * 20 + ".") * 8_000,
+    "pem_headers": "-----BEGIN RSA PRIVATE KEY-----\n" * 6_000,
+    "assignments": "secret=" * 30_000,
+    "long_values": ("password = " + "a1" * 300 + "!") * 300,
+    "schemes": "postgres://" * 18_000,
+    "users": ("x://" + "u" * 120 + ":") * 1_500,
+    "bearers": "Bearer " * 30_000,
+    "prefixes": ("ghp_" + "Z" * 30 + " AKIA" + "Q" * 15 + " ") * 3_600,
+}
+
+
+@pytest.mark.parametrize("name", sorted(ADVERSARIAL))
+def test_a_long_adversarial_prompt_is_scanned_in_bounded_time(name):
+    text = ADVERSARIAL[name]
+    scanner = build_scanner({"matchers": [ACME]})
+    started = time.perf_counter()
+    scanner.scan(text)
+    # About 0.04 s on a laptop; the bound leaves room for a loaded CI host.
+    assert time.perf_counter() - started < 2.0, name
+
+
+def test_a_matcher_is_a_value():
+    assert Matcher("a", "ab{1,3}").signature() == Matcher("b", "ab{1,3}").signature()

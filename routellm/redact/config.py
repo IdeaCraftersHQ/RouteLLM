@@ -5,6 +5,7 @@ redact:
   engine: presidio            # presidio (default; needs the `redact` extra) | patterns
   languages: [fr, en]         # analysed on every text, spans merged
   client_id_patterns: ['ACME-\\d{5}']
+  secrets: {disable: [], matchers: []}   # credentials; every built-in by default
   models: {fr: fr_core_news_md, en: en_core_web_md}
   non_text: refuse            # refuse (default) | pass: parts that are not text
   store:
@@ -32,6 +33,7 @@ from routellm.redact.gate import Gate
 from routellm.redact.placeholders import Redactor
 from routellm.redact.tokens import DEFAULT_TTL_S, TokenStore
 from routellm.redact.transform import RedactTransform, union_languages
+from routellm.secret_scan import build_scanner
 
 __all__ = ["build_redact_transform"]
 
@@ -39,6 +41,7 @@ _KEYS = {
     "engine",
     "languages",
     "client_id_patterns",
+    "secrets",
     "models",
     "non_text",
     "store",
@@ -62,6 +65,10 @@ def _analyzer(raw: Mapping[str, Any], languages: tuple[str, ...]):
     if not isinstance(patterns, list):
         raise ConfigError("redact.client_id_patterns must be a list of regular expressions")
     engine = raw.get("engine", "presidio")
+    try:
+        secrets = build_scanner(raw.get("secrets"), "redact.secrets")
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
     if engine == "patterns":
         from routellm.redact import analyze_patterns, compile_client_id_patterns
 
@@ -71,7 +78,7 @@ def _analyzer(raw: Mapping[str, Any], languages: tuple[str, ...]):
             raise ConfigError(str(exc)) from exc
         return union_languages(
             lambda text, language: [
-                s.to_dict() for s in analyze_patterns(text, language, compiled)
+                s.to_dict() for s in analyze_patterns(text, language, compiled, secrets)
             ],
             languages,
         )
@@ -82,7 +89,11 @@ def _analyzer(raw: Mapping[str, Any], languages: tuple[str, ...]):
     try:
         redact.compile_client_id_patterns(patterns)  # fail loud on a bad regex
         engine_obj = redact.build_analyzer(
-            {"client_id_patterns": patterns, "models": raw.get("models") or {}}
+            {
+                "client_id_patterns": patterns,
+                "models": raw.get("models") or {},
+                "secrets": raw.get("secrets"),
+            }
         )
         for language in languages:  # load the models now
             engine_obj.analyze("warm up", language, 0.4)

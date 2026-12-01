@@ -7,7 +7,7 @@ A policy that lets a redact class reach the cloud loads only when
 config now in effect and whose results all pass (`verify_report`).
 
 The digest covers what changes what the recognizers find: the engine, the
-languages, the client-id patterns, the spaCy models and their installed
+languages, the client-id patterns, the secret matchers, the spaCy models and their installed
 versions (presidio engine), the presidio and spaCy versions, the routellm
 version and a hash of the recognizer sources. Anything else in `redact:`
 (store, `non_text`, `harness_report`) is not an input to recall and is not
@@ -35,7 +35,8 @@ __all__ = [
 REPORT_SCHEMA = 1
 #: Checks a passing report must carry, each with `passed: true`.
 REQUIRED_CHECKS = ("leak", "reidentification", "linkability")
-_SOURCES = ("recognizers.py", "presidio_adapter.py")
+_PACKAGE = Path(__file__).resolve().parents[1]
+_SOURCES = ("redact/recognizers.py", "redact/presidio_adapter.py", "secret_scan.py")
 
 
 def _version(dist: str) -> str:
@@ -49,8 +50,21 @@ def _sources_hash() -> str:
     h = hashlib.sha256()
     for name in _SOURCES:
         h.update(name.encode())
-        h.update((Path(__file__).with_name(name)).read_bytes())
+        h.update((_PACKAGE / name).read_bytes())
     return h.hexdigest()
+
+
+def _secrets_material(raw: Any) -> Any:
+    raw = {} if raw is None else raw
+    if not isinstance(raw, Mapping):
+        return raw
+    matchers = [m for m in raw.get("matchers") or [] if isinstance(m, Mapping)]
+    return {
+        "disable": sorted(raw.get("disable") or []),
+        "matchers": sorted(
+            (dict(m) for m in matchers), key=lambda m: json.dumps(m, sort_keys=True)
+        ),
+    }
 
 
 def digest_material(raw: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -62,6 +76,7 @@ def digest_material(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         "engine": engine,
         "languages": languages,
         "client_id_patterns": sorted(raw.get("client_id_patterns") or []),
+        "secrets": _secrets_material(raw.get("secrets")),
         "models": {},
         "routellm": _version("routellm"),
         "recognizers": _sources_hash(),

@@ -65,6 +65,24 @@ def test_the_corpus_has_negatives_and_luhn_invalid_sins(corpus):
     assert any("dated 03/15/2024" in d.text or "12 mars 2024" in d.text for d in negatives)
 
 
+def test_secret_fixtures_are_generated_cover_every_builtin_and_have_negatives(corpus):
+    from routellm.secret_scan import build_scanner
+
+    raw = (FIXTURES / "secret.jsonl").read_text()
+    assert "{{secret:" in raw and all(k not in raw for k in ("ghp_", "AKIA", "eyJ"))
+    scanner = build_scanner(None)
+    positives = [d for d in corpus if any(s["category"] == "secret" for s in d.spans)]
+    assert {h.name for d in positives for h in scanner.scan(d.text)} == set(scanner.names)
+    negatives = [d for d in corpus if d.id.startswith("negatives-secret")]
+    assert len(negatives) >= 20 and not any(d.spans for d in negatives)
+
+
+def test_the_secret_row_reports_recall_and_false_positive_rate(corpus):
+    row = patterns_scores(corpus)["secret"]
+    assert row["recall"] == 1.0 and row["passed"]
+    assert row["fp_rate"] is not None and row["fp_rate"] < 0.02
+
+
 def test_a_misplaced_span_is_refused(tmp_path):
     bad = {
         "id": "x",
@@ -96,8 +114,10 @@ def test_score_counts_hits_misses_and_false_positives():
     got = score(docs, analyze)
     assert got["sin"] == {
         "gold": 1, "predicted": 2, "tp": 1, "fn": 0, "fp": 1, "recall": 1.0, "precision": 0.5,
+        "negatives": 1, "fp_rate": 1.0,
     }  # fmt: skip
     assert got["email"]["fp"] == 1 and got["email"]["recall"] is None
+    assert (got["email"]["negatives"], got["email"]["fp_rate"]) == (2, 0.5)
 
 
 def test_overlap_below_half_or_in_another_category_is_a_miss():

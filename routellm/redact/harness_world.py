@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -232,7 +233,12 @@ def _world_config(work: Path, redact: dict) -> dict:
 
 
 def run_world(
-    redact: dict, plan: dict[str, dict[str, Any]], work: Path, *, timeout: float = _TIMEOUT
+    redact: dict,
+    plan: dict[str, dict[str, Any]],
+    work: Path,
+    *,
+    timeout: float = _TIMEOUT,
+    adjust: Callable[[dict, Path], None] | None = None,
 ) -> dict[str, Any]:
     """Run `plan` (`{name: {class, messages, stream?}}`) through the server under `work`.
 
@@ -241,9 +247,14 @@ def run_world(
     token_store: path}, stdout, stderr}`. `redact` is the section under
     test; its store path is moved under `work` and its `harness_report`
     replaced by a throwaway stamp (the gate is for the server a policy loads).
+    `adjust(config, work)` may edit the server config (and the files under
+    `work`, such as `policy.json`) before the run.
     """
     work.mkdir(parents=True, exist_ok=True)
-    (work / "world.json").write_text(json.dumps(_world_config(work, redact)))
+    config = _world_config(work, redact)
+    if adjust is not None:
+        adjust(config, work)
+    (work / "world.json").write_text(json.dumps(config))
     (work / "plan.json").write_text(json.dumps(plan))
     proc = subprocess.run(
         [sys.executable, "-c", _SCRIPT.format(work=str(work), key=KEY)],

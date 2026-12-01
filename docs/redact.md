@@ -31,6 +31,7 @@ higher score wins, then the longer span.
 | `amount` | pattern | French (`1 234,56 $`, `12,50 €`) or English (`$1,234.56`, `USD 1,234.56`, `1,234.56 $`) format; a currency is always required |
 | `date_of_birth` | pattern | a real date after a birth cue ("né le", "date de naissance", "born", "DOB") |
 | `client_id` | config | your regexes |
+| `secret` | pattern + config | API keys, tokens, private-key blocks, passwords in URLs; see [Secrets](#secrets) |
 
 A date with no birth cue is not reported, and neither is a bare number
 without a currency: the patterns would otherwise flag most of a message.
@@ -80,6 +81,123 @@ build_analyzer({"client_id_patterns": [...]}).analyze(text, "fr")  # Span object
 
 `analyze` builds the engine on first use and reuses it per configuration;
 building loads the models, which takes seconds.
+
+## Secrets
+
+`routellm.secret_scan` finds credentials in a prompt. It is pure Python
+(standard library only) and needs no extra. Two consumers read the same
+matchers:
+
+- the decision step, through a recognizer of `type: secrets`: a match
+  raises the request's class, and the policy of that class blocks it,
+  redacts it or keeps it on allowed endpoints, as for any recognizer;
+- the redact analyzer, as category `secret`: under a `redact` class the
+  value goes out as `[[SECRET_n]]` and is restored in the reply.
+
+```yaml
+decision:
+  recognizers:
+    - name: credentials
+      type: secrets
+      class: private
+      disable: [generic_assignment]     # built-ins to turn off, by name
+      matchers: &secret_matchers        # your own formats
+        - name: acme_token              # a made-up internal format
+          pattern: '(?<![A-Za-z0-9_])acme_tok_([A-Za-z0-9]{32})(?![A-Za-z0-9_])'
+          group: 1                      # the capture that is the secret (default 0)
+          min_entropy: 3.0              # bits per character of it (default 0)
+          context: [acme]               # one must occur in the 80 characters before
+          case_sensitive: true          # default true
+redact:
+  secrets:
+    disable: [generic_assignment]
+    matchers: *secret_matchers
+```
+
+### Built-in matchers
+
+| Name | Finds |
+|------|-------|
+| `private_key` | PEM block, `-----BEGIN ... PRIVATE KEY-----` to its END line (RSA, EC, DSA, OpenSSH, encrypted, PGP); a truncated block to the end of its body |
+| `aws_access_key_id` | `AKIA`, `ASIA`, `ABIA`, `ACCA` + 16 |
+| `aws_secret_access_key` | 40 base64 characters, entropy at least 4.0, after `aws_secret` or `secret_access_key` |
+| `github_token`, `github_fine_grained_token` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`; `github_pat_` |
+| `gitlab_token` | `glpat-`, `gldt-`, `glptt-`, `glrt-`, `gloas-` |
+| `slack_token`, `slack_webhook` | `xoxb-` and the other `xox?-`; `hooks.slack.com/services/...` |
+| `stripe_key` | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_` |
+| `anthropic_key`, `openai_key`, `openai_legacy_key` | `sk-ant-...`; `sk-proj-`, `sk-svcacct-`, `sk-admin-`; the older `sk-` keys with their fixed marker |
+| `google_api_key`, `sendgrid_key`, `npm_token`, `pypi_token` | `AIza`; `SG.`; `npm_`; `pypi-` |
+| `jwt` | three base64url parts, header and payload starting `eyJ` |
+| `bearer_token` | the value after `Bearer`, 20 characters or more, entropy at least 3.0 |
+| `connection_string_password` | the password in `scheme://user:password@host` |
+| `generic_assignment` | a value of 20 to 512 characters holding a digit, entropy at least 3.5, assigned (`=`, `:`, `:=`, `=>`) to a name holding `secret`, `password`, `pwd`, `token`, `api_key`, `access_key`, `auth_key`, `private_key` or `credential` |
+
+A captured value that is a placeholder is never a secret: `<password>`,
+`${DB_PASSWORD}`, `{{ token }}`, `****`, `changeme`, `example`. Each
+prefixed token must stand alone (no letter, digit, `_` or `-` on either
+side), which is also what keeps a scan linear.
+
+Left out, because no pattern tells them from ordinary text at a low
+false-positive rate: bare hex or base64 strings with no prefix or name
+(they look like hashes, git SHAs, UUIDs and image data), passwords in
+prose ("my password is ..."), Azure and other keys that are plain
+32-character hex, and SSH or PGP public keys, which are not secret.
+
+### Custom matchers
+
+A custom matcher takes the same path as a built-in: the same class, the
+same block or redact treatment, the same reporting. Startup fails, naming
+the matcher, on an unknown key, a name that is not lower-case
+`[a-z][a-z0-9_]*`, a name that repeats a built-in or another matcher
+(turn a built-in off with `disable` instead), a regular expression that
+does not compile, a `group` the pattern lacks, a pattern that matches
+the empty string, or one that fails the backtracking guard.
+
+**Backtracking guard.** Every pattern, built-in or yours, has bounded
+quantifiers only: no `*`, `+` or `{n,}`, no bound above 8192, no
+quantified group that holds another quantifier or an alternation, and no
+backreference. That rules out the nested and ambiguous repetition behind
+catastrophic backtracking; the test suite scans 200 KB adversarial
+prompts (repeated prefixes, headers, half-formed tokens) in well under a
+second each. Several adjacent overlapping quantifiers still cost
+polynomial time; a boundary lookbehind such as `(?<![A-Za-z0-9_])` in
+front of your token keeps the scan linear.
+
+**What is reported.** A hit is the matcher's name and the secret's
+offsets. The Decision carries `{"recognizer", "pattern", "start",
+"end"}`; the value goes into no log line, trace, audit event, metric
+label or error message.
+
+**Redaction parity.** When a `secrets` recognizer raises a `redact`
+class that may leave the host, `redact.secrets` must run every matcher
+the recognizer runs, with the same definition, or startup fails naming
+the missing ones: the credential that raised the class would otherwise
+go out as written. A YAML anchor keeps the two in step, as above.
+`redact.secrets` defaults to every built-in.
+
+### Measured
+
+```sh
+python -m routellm.redact.harness --config routellm/tests/fixtures/redact/harness.yaml --out report.json
+```
+
+On the shipped corpus (`secret.jsonl`: 31 prompts, fr and en, at least
+one per built-in, 32 secrets; `secret_negatives.jsonl`: 24 realistic
+negatives such as UUIDs, git SHAs, hashes, base64 image data, long
+identifiers, code naming `api_key` with no value, placeholders), with
+every built-in on:
+
+| Category | Secrets | Recall | Precision | False-positive rate |
+|----------|---------|--------|-----------|---------------------|
+| `secret` | 32 | 1.00 | 0.97 | 0.006 (1 of 159 documents without a secret) |
+
+The one false positive is a path assigned to a name holding `token`
+(`tokenizer_path = "models/tokenizer-v3/tokenizer.model"`), from
+`generic_assignment`; disable it where such code is common. The
+positives are built when the corpus loads, from a prefix and a body
+drawn from a generator seeded by the line id (`{{secret:<kind>}}` in a
+`template` line, see `routellm/redact/harness_secrets.py`): no committed
+file holds a credential-shaped string.
 
 ## Reversible placeholders
 
@@ -303,10 +421,14 @@ report. Exit 0 when everything passes, 1 on a failed threshold or check,
 
 **Recall.** The analyzers the section builds run over the labelled corpus
 (`routellm/tests/fixtures/redact/*.jsonl`: synthetic fr and en text; each
-line `{id, lang, text, spans: [{start, end, category, text}]}`, one file
-per category plus `negatives.jsonl`: dates that are not birth dates,
-invoice numbers, versions, Luhn-invalid SINs). A predicted span is right
-when it has the labelled category and overlaps it by at least half. The
+line `{id, lang, text, spans: [{start, end, category, text}]}`, or
+`{id, lang, template}` whose `{{secret:<kind>}}` slots are filled with
+generated credentials; one file per category plus `negatives.jsonl`:
+dates that are not birth dates, invoice numbers, versions, Luhn-invalid
+SINs, and `secret_negatives.jsonl`). A predicted span is right
+when it has the labelled category and overlaps it by at least half. Each
+row also reports `fp_rate`, the share of documents with no span of the
+category where it was reported anyway. The
 `THRESHOLDS` table in `routellm/redact/harness.py` gives each category a
 minimum recall and precision per engine; under either, the report fails.
 A category with fixtures and no row is reported, not gated, so a new
@@ -334,7 +456,7 @@ name. Two identical requests from one principal carry disjoint
 placeholders (the default per-request scope), so they cannot be linked.
 
 **Digest and gate.** The report carries `digest`, `sha256` over the
-engine, languages, client-id patterns, spaCy models and their installed
+engine, languages, client-id patterns, secret matchers, spaCy models and their installed
 versions plus presidio and spaCy versions (presidio engine), the routellm
 version and a hash of the recognizer sources. Store, `non_text` and
 `harness_report` are not in it. At startup, if a policy lets a redact
