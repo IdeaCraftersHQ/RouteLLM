@@ -325,14 +325,13 @@ async def _call_endpoint(
         async def _call(
             extra_headers=None, model=model, base=api_base, cred=api_key, extra=extra, native=native
         ):
-            call = {**extra, **params, **native}
+            call = {**extra, **params, **native, "model": model}
             call.pop("extra_headers", None)
             host._no_inner_retries(call)
             # Only the resilience layer retries, as on chat: an SDK retry
             # would reach the key again and hold the request for the wait.
             call["max_retries"] = NO_RETRIES
             return await aembedding(
-                model=model,
                 input=inputs,
                 api_base=base,
                 api_key=cred,

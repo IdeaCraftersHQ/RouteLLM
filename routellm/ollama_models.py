@@ -25,9 +25,13 @@ is keyed `<provider>/<name>`, both from `litellm.get_llm_provider`
 given the model and that provider, as litellm itself routes the call. An `api_base` never routes a
 model to Ollama, so it plays no part.
 
-`EndpointRegistry` calls it for every configured endpoint when it is
-built (startup, each worker, each reload) and for a raw model name when
-it resolves one, so library and server calls are covered alike.
+Where it runs: `EndpointRegistry` for every configured endpoint when it
+is built (startup, each worker, each reload) and for a raw model name
+it resolves; `contain_call` on every chat, decision and embedding call
+the controller makes (a set lookup once the model is contained), which
+also covers a load balancer's raw target model; and the callers that
+hand litellm a model of their own (the intent middleware, the router
+embedding call, a `judge:` scorer).
 
 Rows are written into `litellm.model_cost` directly:
 `litellm.register_model` itself looks the model up once before it
@@ -37,9 +41,10 @@ writes.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import Any
 
-__all__ = ["FAMILIES", "PREFIXES", "contain"]
+__all__ = ["FAMILIES", "PREFIXES", "contain", "contain_call"]
 
 #: litellm providers that look a model up on the default Ollama host.
 FAMILIES = ("ollama", "ollama_chat")
@@ -143,3 +148,21 @@ def contain(models: Iterable[Model]) -> list[str]:
             listed.add(key.lower())
             added.append(key)
     return added
+
+
+def contain_call(call: Mapping[str, Any]) -> None:
+    """Contain the model of one litellm call's kwargs (`model`, `custom_llm_provider`).
+
+    For the request path: once a model is contained, a set lookup and
+    an identity check; nothing is written unless the model is new or
+    litellm's map was replaced.
+    """
+    pair = _pair((call.get("model"), call.get("custom_llm_provider")))
+    if pair is None:
+        return
+    if pair in _done:
+        import litellm
+
+        if _map[0] is litellm.model_cost:
+            return
+    contain([pair])

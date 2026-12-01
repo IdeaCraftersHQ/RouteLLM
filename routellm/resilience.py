@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from routellm.failures import NOT_RETRIED, attempt_deadline, classify
+from routellm.ollama_models import contain_call
 
 logger = logging.getLogger(__name__)
 
@@ -35,9 +36,14 @@ def no_inner_retries(call_kwargs: dict[str, Any]) -> None:
     forced to zero here, over anything an endpoint's `extra` or the
     request set. litellm's chat path hands `num_retries` to the SDK as
     its `max_retries`; both are set so neither can be left non-zero.
+
+    Every litellm call the gateway makes passes here, so this is also
+    where an Ollama model is kept from litellm's out-of-band model
+    lookup: see `routellm.ollama_models`.
     """
     call_kwargs["num_retries"] = 0
     call_kwargs["max_retries"] = 0
+    contain_call(call_kwargs)
 
 
 class CircuitState(Enum):

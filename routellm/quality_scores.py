@@ -309,6 +309,9 @@ def build_scorer(spec: str, allow_llm: bool = False, trace_count: int = 0):
                 "make no calls."
             )
         reward_fn = _import_fit("fit.training.reward_fn")
+        from routellm.ollama_models import contain
+
+        contain([rest])  # the judge's model, called through litellm
         return _JudgeScorer(reward_fn.LLMJudgeReward(model=rest))
 
     raise ValueError(

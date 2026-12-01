@@ -19,6 +19,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 from routellm.middleware.intent_calls import PROVIDER_ERRORS, unavailable
 from routellm.middleware.intent_model_selector import IntentModelMapping
+from routellm.ollama_models import contain_call
 from routellm.types import IntentUnavailable
 
 logger = logging.getLogger(__name__)
@@ -150,6 +151,7 @@ class DomainIntentDetector:
                 # Import here to avoid circular imports
                 from litellm import embedding
 
+                contain_call({"model": self.embedding_model})
                 raw = _first_embedding(embedding(model=self.embedding_model, input=text))
         except PROVIDER_ERRORS as e:
             raise _unavailable(type(e).__name__) from None

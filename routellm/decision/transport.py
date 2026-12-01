@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from routellm.ollama_models import contain_call
+
 
 def litellm_transport(registry: Any):
     """Return a transport calling registry endpoints through litellm directly.
@@ -28,6 +30,7 @@ def litellm_transport(registry: Any):
             kwargs["api_base"] = api_base
         if api_key is not None:
             kwargs["api_key"] = api_key
+        contain_call(kwargs)
         res = await acompletion(**kwargs)
         return res.choices[0].message.content
 

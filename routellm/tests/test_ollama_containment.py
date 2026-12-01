@@ -87,3 +87,80 @@ def test_an_endpoint_sent_to_ollama_by_its_extra_connects_only_to_its_base(
     assert sentinel.accepted == 0, sentinel.paths
     called = "/api/chat" if provider == "ollama_chat" else "/api/generate"
     assert {p for p, _, _ in fake.hits} == {called}
+
+
+# ---------------------------------------------------------------------------
+# Models that never went through the registry
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def default_host(monkeypatch, cost_map):
+    """An Ollama server on litellm's default base: raw library names are sent there."""
+    host = FakeOllama("D")
+    monkeypatch.setenv("OLLAMA_API_BASE", host.base)
+    return host
+
+
+def _lookups(host):
+    return [p for p, _, _ in host.hits if p == "/api/show"]
+
+
+def test_the_domain_intent_detectors_own_embedding_model_is_not_looked_up(default_host, tmp_path):
+    from routellm.middleware.domain_intent_detector import DomainIntentDetector
+    from routellm.middleware.intent_model_selector import IntentModelMapping
+
+    detector = DomainIntentDetector(
+        [IntentModelMapping(intent="math")],
+        embedding_model="ollama/raw-embed",
+        cache_path=str(tmp_path / "cache.json"),
+    )
+
+    assert detector._get_embedding("hi").tolist() == [0.0, 1.0, 0.5]
+    assert _lookups(default_host) == []
+    assert {p for p, _, _ in default_host.hits} == {"/api/embed"}
+
+
+def test_the_intent_selectors_raw_detection_model_is_not_looked_up(default_host):
+    from routellm.middleware.intent_model_selector import IntentModelMapping, IntentModelSelector
+
+    selector = IntentModelSelector(
+        [IntentModelMapping(intent="math")], intent_detection_model="ollama_chat/raw-intent"
+    )
+
+    assert selector.detect_intent("hi") == "general"
+    assert _lookups(default_host) == []
+
+
+def test_a_load_balancers_raw_target_connects_only_to_its_base(sentinel, cost_map):
+    from routellm.traffic import LoadBalancer, LoadBalancerConfig, TrafficManager
+
+    fake = FakeOllama("E")
+    balancer = LoadBalancer(
+        LoadBalancerConfig(endpoints=[{"model": "ollama_chat/raw-lb", "api_base": fake.base}])
+    )
+    controller = _controller(
+        strong_model="lb",
+        weak_model="lb",
+        traffic_manager=TrafficManager(load_balancers={"lb": balancer}),
+    )
+
+    res = controller.completion(model="router-random-0.0", messages=MESSAGES)
+
+    assert res.choices[0].message.content == "hello from E"
+    assert sentinel.accepted == 0, sentinel.paths
+    assert {p for p, _, _ in fake.hits} == {"/api/chat"}
+
+
+def test_a_contained_model_costs_a_call_no_write(cost_map, monkeypatch):
+    call = {"model": "x-seam", "custom_llm_provider": "ollama_chat", "messages": []}
+    ollama_models.contain_call(call)
+    assert "ollama_chat/x-seam" in cost_map
+
+    def refuse(models):
+        raise AssertionError("contain was called again for a contained model")
+
+    monkeypatch.setattr(ollama_models, "contain", refuse)
+    for _ in range(3):
+        ollama_models.contain_call(call)
+    ollama_models.contain_call({"model": "openai/gpt-x"})

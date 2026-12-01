@@ -11,6 +11,7 @@ from typing import Any
 
 from openai import OpenAIError
 
+from routellm.ollama_models import contain_call
 from routellm.types import IntentUnavailable
 
 #: Failures a provider call can raise at runtime. LiteLLM maps every
@@ -70,6 +71,7 @@ def complete(logger: logging.Logger, what: str, params: dict[str, Any], content:
     # one is imported by the server before litellm is needed.
     from litellm import completion
 
+    contain_call(params)
     try:
         response = completion(**params, messages=[{"role": "user", "content": content}])
     except PROVIDER_ERRORS as e:

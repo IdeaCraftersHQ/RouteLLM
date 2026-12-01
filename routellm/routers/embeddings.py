@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from routellm.endpoints import EndpointRegistry
+from routellm.ollama_models import contain_call
 
 logger = logging.getLogger(__name__)
 
@@ -230,5 +231,6 @@ def embed(text: str) -> list[float]:
     from litellm import embedding
 
     model, base, key, extra = _call_params()
+    contain_call({**extra, "model": model})
     res = embedding(model=model, input=[text], api_base=base, api_key=key, **extra)
     return list(res.data[0]["embedding"])
