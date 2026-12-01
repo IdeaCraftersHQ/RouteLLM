@@ -789,6 +789,11 @@ def _invert_areas(raw: dict[str, Any], tiers: dict[str, "Tier"]) -> dict[str, st
     return inverted
 
 
+def _routed(endpoint: "Endpoint") -> tuple[str | None, Any]:
+    """`(model, custom_llm_provider)` litellm is called with for this endpoint."""
+    return endpoint.model, (endpoint.extra or {}).get("custom_llm_provider")
+
+
 class EndpointRegistry:
     """Lookup of endpoints by name, with raw-model passthrough.
 
@@ -880,7 +885,7 @@ class EndpointRegistry:
         self._validate_transcribers()
         self._validate_videos()
         # litellm's Ollama model lookup ignores the endpoint's base: see `routellm.ollama_models`.
-        contain_ollama_lookups(e.model for e in self._endpoints.values())
+        contain_ollama_lookups(map(_routed, self._endpoints.values()))
 
     @classmethod
     def from_config(
@@ -1067,7 +1072,7 @@ class EndpointRegistry:
         self._tiers.update(tiers or {})
         self._validate_governance_tags()
         self.revalidate()
-        contain_ollama_lookups(e.model for e in (endpoints or {}).values())
+        contain_ollama_lookups(map(_routed, (endpoints or {}).values()))
 
     def revalidate(self) -> None:
         """Re-run tier validation after the tiers were rewritten in place.

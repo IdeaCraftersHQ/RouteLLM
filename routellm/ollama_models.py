@@ -1,15 +1,15 @@
 """Keep litellm's Ollama model lookup off the network.
 
-On every Ollama call (`ollama/`, `ollama_chat/`) litellm asks for the
-model's info, and its Ollama provider answers that by POSTing
-`{"name": <model>}` to `/api/show` on its default base: the
-`OLLAMA_API_BASE` environment variable, else `http://localhost:11434`.
-Not on the endpoint's `api_base`, which the request-path callers do not
-pass on: twice before the call, twice more after a non-streamed one (its
-cost), plus once on the endpoint itself. So each request sent the model
-name to a host the config never named, outside the egress gates and the
-audit trail, from litellm's blocking client and its request timeout; a
-failed lookup is not remembered. No per-call argument changes that.
+On every Ollama call litellm asks for the model's info, and its Ollama
+provider answers that by POSTing `{"name": <model>}` to `/api/show` on
+its default base: the `OLLAMA_API_BASE` environment variable, else
+`http://localhost:11434`. Not on the endpoint's `api_base`, which the
+request-path callers do not pass on: twice before the call, twice more
+after a non-streamed one (its cost), plus once on the endpoint itself.
+So each request sent the model name to a host the config never named,
+outside the egress gates and the audit trail, from litellm's blocking
+client and its request timeout; a failed lookup is not remembered. No
+per-call argument changes that.
 
 litellm skips that lookup for a model its cost map already lists.
 `contain` adds a row for each Ollama model that has none, with what
@@ -18,11 +18,20 @@ cost, no limits. Nothing in routellm reads these rows (pricing is
 `routellm.cost`); they exist so the lookup never happens. A model the
 map already lists is left as it is.
 
+A model is an Ollama model when litellm routes it to its `ollama` or
+`ollama_chat` provider: by its prefix (`ollama/`, `ollama_chat/`) or by
+a `custom_llm_provider` passed with it (an endpoint's `extra`). The row
+is keyed `<provider>/<name>`, both from `litellm.get_llm_provider`
+given the model and that provider, as litellm itself routes the call. An `api_base` never routes a
+model to Ollama, so it plays no part.
+
 `EndpointRegistry` calls it for every configured endpoint when it is
 built (startup, each worker, each reload) and for a raw model name when
-it resolves one, so library and server calls are covered alike. Rows
-are written into `litellm.model_cost` directly: `litellm.register_model`
-itself looks the model up once before it writes.
+it resolves one, so library and server calls are covered alike.
+
+Rows are written into `litellm.model_cost` directly:
+`litellm.register_model` itself looks the model up once before it
+writes.
 """
 
 from __future__ import annotations
@@ -30,15 +39,21 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterable
 
-__all__ = ["PREFIXES", "contain"]
+__all__ = ["FAMILIES", "PREFIXES", "contain"]
+
+#: litellm providers that look a model up on the default Ollama host.
+FAMILIES = ("ollama", "ollama_chat")
 
 #: litellm model prefixes routed to its Ollama provider.
 PREFIXES = ("ollama/", "ollama_chat/")
 
+#: A model with the provider it is sent with, as `contain` takes them.
+Model = str | tuple[str | None, str | None] | None
+
 _lock = threading.Lock()
 
-#: Models already handled in this process, for the cost map in `_map`.
-_done: set[str] = set()
+#: `(model, provider)` pairs handled for the map in `_map`.
+_done: set[tuple[str, str | None]] = set()
 _map: list[object] = [None]
 
 
@@ -54,14 +69,54 @@ def _row(provider: str) -> dict:
     }
 
 
-def contain(models: Iterable[str | None]) -> list[str]:
+def _pair(item: Model) -> tuple[str, str | None] | None:
+    """`(model, provider)` when litellm may route it to Ollama, else None; no import."""
+    model, provider = item if isinstance(item, tuple) else (item, None)
+    if not isinstance(model, str) or not model:
+        return None
+    if not isinstance(provider, str):
+        provider = None
+    if provider in FAMILIES or (provider is None and model.startswith(PREFIXES)):
+        return model, provider
+    return None
+
+
+def _key(model: str, provider: str | None) -> tuple[str, str] | None:
+    """The `(cost-map key, provider)` that stops litellm's lookup; None if not Ollama.
+
+    litellm's Ollama provider skips the lookup when its map lists the
+    model's name, bare or under either Ollama prefix (case-insensitive),
+    whatever spelling the call used; `<provider>/<name>` is one of them.
+    """
+    import litellm
+
+    try:
+        name, family = litellm.get_llm_provider(model=model, custom_llm_provider=provider)[:2]
+    except Exception:
+        return None
+    for prefix in PREFIXES:
+        name = name.removeprefix(prefix)
+    if family not in FAMILIES or not name:
+        return None
+    return f"{family}/{name}", family
+
+
+def _listed(key: str, listed: set[str]) -> bool:
+    """Whether the map lists the model by any spelling litellm's Ollama lookup checks."""
+    name = key.split("/", 1)[1]
+    spellings = {key, name, f"ollama/{name}", f"ollama_chat/{name}"}
+    return any(s.lower() in listed for s in spellings)
+
+
+def contain(models: Iterable[Model]) -> list[str]:
     """Give every Ollama model in `models` a litellm cost-map row; return the keys added.
 
+    An item is a model name, or a `(model, custom_llm_provider)` pair.
     Cheap and idempotent: other models are ignored without importing
     litellm, and a model already listed (by any of the spellings
     litellm's Ollama lookup checks, case-insensitively) is skipped.
     """
-    wanted = [m for m in models if isinstance(m, str) and m.startswith(PREFIXES)]
+    wanted = [p for p in map(_pair, models) if p is not None]
     if not wanted:
         return []
     import litellm
@@ -72,19 +127,19 @@ def contain(models: Iterable[str | None]) -> list[str]:
         if _map[0] is not cost:  # a replaced map starts over
             _map[0] = cost
             _done.clear()
-        wanted = [m for m in wanted if m not in _done]
+        wanted = [p for p in dict.fromkeys(wanted) if p not in _done]
         if not wanted:
             return []
         _done.update(wanted)
         listed = {k.lower() for k in cost}
-        for model in wanted:
-            provider, name = model.split("/", 1)
-            if not name:
+        for pair in wanted:
+            found = _key(*pair)
+            if found is None:
                 continue
-            spellings = {model, name, f"ollama/{name}", f"ollama_chat/{name}"}
-            if any(s.lower() in listed for s in spellings):
+            key, provider = found
+            if _listed(key, listed):
                 continue
-            cost[model] = _row(provider)
-            listed.add(model.lower())
-            added.append(model)
+            cost[key] = _row(provider)
+            listed.add(key.lower())
+            added.append(key)
     return added
