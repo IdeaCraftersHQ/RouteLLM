@@ -68,6 +68,15 @@ class _NoRetries(int):
     (`max_retries or DEFAULT_MAX_RETRIES`), so a plain 0 still lets the
     provider SDK retry a 429 in place, sleeping for its `Retry-After`.
     A truthy zero survives the `or` and reaches the SDK as 0.
+
+    Verified on litellm 1.106.4 through 1.106.12 (every release the
+    pin allows), in `OpenAIChatCompletion.embedding`
+    (`litellm/llms/openai/openai.py`), the path of `openai/` and
+    OpenAI-compatible endpoints. Before removing this, check that
+    line in the new release and run
+    `routellm/tests/test_embeddings_litellm_retries.py`: it fails as
+    soon as a plain 0 reaches the SDK (workaround no longer needed)
+    or this value stops doing so (workaround broken).
     """
 
     def __bool__(self) -> bool:
