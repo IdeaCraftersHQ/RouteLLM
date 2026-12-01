@@ -81,12 +81,25 @@ have no OpenAI field: Cohere `input_type` and `max_tokens`, Gemini
 `taskType` and `title`. The Cohere and Gemini routes never drop them.
 They are sent to the endpoint when its model is of that provider
 (litellm provider `cohere`, `gemini`; litellm carries them under the
-provider's own names), and otherwise the request is refused with `400`,
+provider's own names, see the table below for hosted models), and
+otherwise the request is refused with `400`,
 naming the field, the endpoint and its model, before anything is sent
 (audited `routing_error`). A field that only matters for an input over
 the model's limit (Cohere `truncate`) is sent to that provider and
 dropped for any other: routellm never truncates, the upstream handles an
 over-long input its own way.
+
+A provider's model hosted by another platform is recognised only where
+litellm sends the field to it unchanged:
+
+| Endpoint model | Treated as | Why |
+|---|---|---|
+| `bedrock/cohere.embed-...` (any region prefix) | Cohere, without `max_tokens` | litellm sends Cohere's own body: `input_type`, `truncate`, `output_dimension` arrive as sent; `max_tokens` is dropped, so it is refused |
+| `azure_ai/...`, `azure/...` (Cohere models) | not Cohere: fields refused | litellm sends the OpenAI embeddings body with the fields added as is; Azure's model inference API documents its own `input_type` values (`text`, `query`, `document`), so Cohere's would not mean the same |
+| `vertex_ai/...` (Google text embedding models) | not Gemini: fields refused | litellm needs `google-auth`, which the base install does not carry, so what it sends was not verified |
+
+A Cohere model on Bedrock reports no billed units in its answer, so
+its usage is recorded as not reported (below).
 
 ```yaml
 endpoints:

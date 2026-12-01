@@ -28,6 +28,16 @@ def _native(model, up):
             "extra": {"max_retries": 0}, "price": {"input": 1.0, "output": 0.0}}
 cfg["endpoints"]["emb_cohere"] = _native("cohere/embed-v4.0", "CO")
 cfg["endpoints"]["emb_gemini"] = _native("gemini/gemini-embedding-001", "GE")
+# A Cohere model on Bedrock: SigV4 with dummy credentials, to the fake.
+os.environ.update(AWS_ACCESS_KEY_ID="AKIDFAKE", AWS_SECRET_ACCESS_KEY="fake",
+                  AWS_REGION_NAME="us-east-1")
+UP["BC"] = _Fake("BC")
+UP["BC"].native = lambda b: {
+    "id": "b-1", "texts": b.get("texts"), "response_type": "embeddings_by_type",
+    "embeddings": {"float": [[7.0, float(len(t))] for t in b.get("texts") or []]},
+}
+cfg["endpoints"]["emb_bedrock_cohere"] = {
+    **_native("bedrock/cohere.embed-v4:0", "BC"), "api_key_env": None}
 open(os.environ["ROUTELLM_SYSTEM_CONFIG"], "w").write(json.dumps(cfg))
 """
 
@@ -281,3 +291,40 @@ emit({{"sent": sent, "events": events(), "ledger": ledger}})
     ]
     assert out["ledger"]["emb_gemini"] == [3, 0, 0.0, 3]
     assert out["ledger"]["emb_cohere"] == [2, 7777, pytest.approx(7777 / 1e6), 1]
+
+
+def test_cohere_fields_reach_a_cohere_model_on_bedrock(tmp_path):
+    out, _ = _go(
+        tmp_path,
+        """
+sent = cohere({"model": "emb_bedrock_cohere", "texts": ["a", "bbb"],
+               "input_type": "search_query", "truncate": "END", "output_dimension": 256})
+refused = {
+    "max_tokens": cohere({"model": "emb_bedrock_cohere", "texts": ["a"],
+                          "input_type": "search_query", "max_tokens": 64}),
+    "no_input_type": cohere({"model": "emb_bedrock_cohere", "texts": ["a"]}),
+}
+emit({"sent": sent, "refused": refused, "BC": [(h[0], h[2]) for h in UP["BC"].hits],
+      "events": events()})
+""",
+    )
+    status, body = out["sent"]
+    assert status == 200, body
+    assert body["embeddings"] == {"float": [[7.0, 1.0], [7.0, 3.0]]}
+    assert "billed_units" not in body["meta"]
+    ((path, upstream),) = out["BC"]
+    assert path.endswith("/model/cohere.embed-v4%3A0/invoke")
+    assert upstream == {
+        "input_type": "search_query",
+        "texts": ["a", "bbb"],
+        "truncate": "END",
+        "output_dimension": 256,
+    }
+    refused = out["refused"]
+    assert refused["max_tokens"][0] == 400
+    assert "max_tokens" in refused["max_tokens"][1]["message"]
+    assert refused["no_input_type"][0] == 400
+    assert refused["no_input_type"][1]["message"].startswith("input_type is required")
+    assert [(e["endpoint"], e["tokens_in"]) for e in out["events"][:1]] == [
+        ("emb_bedrock_cohere", None)
+    ]

@@ -509,7 +509,7 @@ fields) runs the `/v1/embeddings` pipeline ([embeddings.md](embeddings.md)).
 | `inputs` | mapped when each holds one `text` block; image or several blocks refused |
 | `output_dimension` | mapped: `dimensions` |
 | `embedding_types` | `float` only (absent means float); `int8`, `uint8`, `binary`, `ubinary` refused (no quantisation), `base64` refused (Cohere's reference says only that the float bytes are appended and encoded, not their width or byte order, and the official SDK has no decoder that would fix them) |
-| `input_type`, `max_tokens` | sent to a Cohere model; refused for any other (they change the vector) |
+| `input_type`, `max_tokens` | sent to a Cohere model (`input_type` also to a Cohere model on Bedrock, where litellm drops `max_tokens`); refused for any other (they change the vector) |
 | `input_type` absent or null | refused for a Cohere model (Cohere requires it; litellm would send `search_document`); accepted for any other |
 | `truncate` | sent to a Cohere model; dropped for any other (routellm never truncates) |
 | `priority` | ignored (queue order only); v2 only |
@@ -566,8 +566,10 @@ refused; answer `{"inputTokens": n}`, an estimate.
   served for Ollama (`/api/embed`), Cohere (`/v2/embed`, `/v1/embed`) and Gemini
   (`embedContent`, `batchEmbedContents`); Ollama's older `/api/embeddings` is not.
 - **Embedding fields only one provider has** (Cohere `input_type`, Gemini
-  `taskType`) work only when the endpoint's model is of that provider; Vertex AI
-  and Bedrock-hosted Cohere models are not recognised as such and are refused.
+  `taskType`) work only when the endpoint's model is of that provider or a Cohere
+  model on Bedrock (no `max_tokens` there); Vertex AI and Azure-hosted Cohere
+  models are not recognised as such and are refused
+  ([embeddings.md](embeddings.md#provider-parameters-on-the-dialect-routes)).
   Image and mixed embedding inputs, and quantised or base64 Cohere encodings, are
   refused.
 - **Hosted and server-side tools** (web search, file search, computer use, MCP

@@ -14,10 +14,13 @@ Requests (`/v2/embed`)
   mapped    model, texts, inputs (each one text content block, embedded
             as that text), output_dimension (`dimensions`),
             embedding_types (`float` only; absent means float)
-  Cohere    input_type, max_tokens: sent to a Cohere upstream (litellm
-            provider `cohere`) as is. Both change the vector, and no other
-            provider has them, so for any other upstream the request is
-            refused with a 400 naming the field, before anything is sent.
+  Cohere    input_type, max_tokens: sent as is to a Cohere upstream
+            (litellm provider `cohere`, or a Cohere model on Bedrock,
+            `bedrock/cohere.embed-...`). Both change the vector, and no
+            other provider has them, so for any other upstream the request
+            is refused with a 400 naming the field, before anything is
+            sent; max_tokens is refused for Bedrock too, where litellm
+            does not send it.
             An absent or null input_type is refused for a Cohere upstream:
             Cohere requires it for v3 and newer models, and litellm would
             otherwise send `search_document` on the client's behalf.
@@ -60,6 +63,7 @@ from routellm.adapters import (
     refuse_unknown,
     register,
 )
+from routellm.embedding_native import BEDROCK_COHERE
 
 __all__ = ["CohereEmbedAdapter"]
 
@@ -70,7 +74,9 @@ _V1_FIELDS = {"model", "texts", "images", "input_type", "embedding_types", "trun
 _V2_FIELDS = _V1_FIELDS | {"inputs", "output_dimension", "max_tokens"}
 _V2_IGNORED = {"priority"}
 _TRUNCATE = {"NONE", "START", "END"}
-_PROVIDERS = frozenset({"cohere"})
+_PROVIDERS = frozenset({"cohere", BEDROCK_COHERE})
+# litellm does not send max_tokens to a Cohere model on Bedrock.
+_ONLY = {"max_tokens": frozenset({"cohere"})}
 
 
 def _whole(value: Any, field: str) -> int:
@@ -178,6 +184,7 @@ class CohereEmbedAdapter(Adapter):
             required=required,
             optional=optional,
             needs=("input_type",),
+            only=_ONLY,
         )
         return request.carrying(native)
 
