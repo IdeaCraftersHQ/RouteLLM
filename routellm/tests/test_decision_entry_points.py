@@ -1,19 +1,24 @@
-"""Entry-point plugins found through a really installed distribution.
+"""Entry-point plugins found through an installed distribution.
 
 The fixture distribution under `fixtures/plugin_dist` is installed into
-a temp directory (built offline with setuptools, unpacked like a wheel
-install), and a subprocess with that directory on
-`sys.path` runs every scenario, so `importlib.metadata` resolves the
-`routellm.decision_providers`, `routellm.decision_recognizers` and
-`routellm.transforms` groups the way a user's environment does.
+a temp directory by writing what an installer leaves on disk: the
+package and a `.dist-info` with `METADATA`, `entry_points.txt`, `WHEEL`
+and `RECORD`, the entry points read from the fixture's `pyproject.toml`.
+No build backend is involved, so the tests run in any environment. A
+subprocess with that directory on `sys.path` runs every scenario, so
+`importlib.metadata` resolves the `routellm.decision_providers`,
+`routellm.decision_recognizers` and `routellm.transforms` groups the way
+a user's environment does.
 """
 
+import base64
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
-import zipfile
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -25,28 +30,46 @@ DIST = HERE / "fixtures" / "plugin_dist"
 REPO = HERE.parent.parent
 
 
-BUILD = "from setuptools import build_meta; import sys; print(build_meta.build_wheel(sys.argv[1]))"
+def _record_line(site: Path, path: Path) -> str:
+    data = path.read_bytes()
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+    return f"{path.relative_to(site).as_posix()},sha256={digest},{len(data)}"
+
+
+def install(source: Path, site: Path) -> Path:
+    """Lay `source` out in `site` as a wheel install would; return the dist-info."""
+    project = tomllib.loads((source / "pyproject.toml").read_text())["project"]
+    name, version = project["name"], project["version"]
+    package = name.replace("-", "_")
+    shutil.copytree(source / package, site / package)
+    info = site / f"{package}-{version}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+        f"Summary: {project.get('description', '')}\n"
+    )
+    (info / "WHEEL").write_text(
+        "Wheel-Version: 1.0\nGenerator: routellm-tests\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+    )
+    groups = project.get("entry-points", {})
+    (info / "entry_points.txt").write_text(
+        "".join(
+            f"[{group}]\n" + "".join(f"{key} = {value}\n" for key, value in points.items()) + "\n"
+            for group, points in groups.items()
+        )
+    )
+    files = sorted(p for p in (site / package).rglob("*") if p.is_file())
+    files += sorted(p for p in info.iterdir() if p.is_file())
+    lines = [_record_line(site, p) for p in files]
+    lines.append(f"{info.name}/RECORD,,")
+    (info / "RECORD").write_text("\n".join(lines) + "\n")
+    return info
 
 
 @pytest.fixture(scope="module")
 def ran(tmp_path_factory):
-    work = tmp_path_factory.mktemp("build")
-    src, wheels, site = work / "src", work / "wheels", work / "site"
-    shutil.copytree(DIST, src)
-    wheels.mkdir()
-    site.mkdir()
-    build = subprocess.run(
-        [sys.executable, "-c", BUILD, str(wheels)],
-        capture_output=True,
-        text=True,
-        cwd=src,
-        timeout=120,
-    )
-    if build.returncode != 0:
-        pytest.skip(f"cannot build the test plugin offline: {build.stderr[-300:]}")
-    # Unpacking the wheel is what an install does: package + dist-info.
-    with zipfile.ZipFile(wheels / build.stdout.strip().splitlines()[-1]) as wheel:
-        wheel.extractall(site)
+    site = tmp_path_factory.mktemp("site")
+    install(DIST, site)
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(site), str(REPO)])}
     run = subprocess.run(
         [sys.executable, str(HERE / "plugin_driver.py")],
@@ -58,6 +81,22 @@ def ran(tmp_path_factory):
     )
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout.splitlines()[-1])
+
+
+def test_the_installed_layout_is_a_distribution(tmp_path):
+    """`importlib.metadata` reads the written dist-info like an installed one."""
+    import importlib.metadata as md
+
+    install(DIST, tmp_path)
+    (dist,) = md.distributions(path=[str(tmp_path)])
+    assert (dist.metadata["Name"], dist.version) == ("rllm-test-plugin", "0.0.1")
+    groups = {ep.group for ep in dist.entry_points}
+    assert groups == {
+        "routellm.decision_providers",
+        "routellm.decision_recognizers",
+        "routellm.transforms",
+    }
+    assert "rllm_test_plugin/provider.py" in {str(f) for f in dist.files}
 
 
 # -- providers --------------------------------------------------------------
