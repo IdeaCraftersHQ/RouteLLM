@@ -108,7 +108,11 @@ def test_cohere_fields_reach_a_cohere_upstream(tmp_path):
 sent = cohere({"model": "emb_cohere", "texts": ["a", "bbb"], "input_type": "search_query",
                "truncate": "START", "max_tokens": 64, "output_dimension": 256,
                "embedding_types": ["float"], "priority": 1})
-bare = cohere({"model": "emb_cohere", "texts": ["a"]})
+bare = {
+    "v2": cohere({"model": "emb_cohere", "texts": ["a"]}),
+    "v2_null": cohere({"model": "emb_cohere", "texts": ["a"], "input_type": None}),
+    "v1": cohere({"model": "emb_cohere", "texts": ["a"]}, path="/v1/embed"),
+}
 emit({"sent": sent, "bare": bare, "CO": [h[2] for h in UP["CO"].hits], "events": events()})
 """,
     )
@@ -116,7 +120,7 @@ emit({"sent": sent, "bare": bare, "CO": [h[2] for h in UP["CO"].hits], "events":
     assert status == 200, body
     assert body["embeddings"] == {"float": [[9.0, 1.0], [9.0, 3.0]]}
     assert body["meta"]["billed_units"] == {"input_tokens": 11}
-    first, bare = out["CO"]
+    (first,) = out["CO"]
     assert first == {
         "model": "embed-v4.0",
         "texts": ["a", "bbb"],
@@ -125,11 +129,18 @@ emit({"sent": sent, "bare": bare, "CO": [h[2] for h in UP["CO"].hits], "events":
         "max_tokens": 64,
         "output_dimension": 256,
     }
-    # No input_type from the client: litellm sends its own default to a Cohere model.
-    assert out["bare"][0] == 200 and bare["input_type"] == "search_document"
+    # No input_type for a Cohere model: refused, since litellm would send
+    # its own default; nothing reaches the upstream.
+    for name, (status, refusal) in out["bare"].items():
+        assert status == 400, name
+        assert refusal["message"].startswith("input_type is required"), name
+        assert "'emb_cohere'" in refusal["message"]
     served = out["events"][0]
     assert (served["endpoint"], served["tokens_in"]) == ("emb_cohere", 11)
     assert served["cost_usd"] == pytest.approx(11 * 1.0 / 1e6)
+    assert [(e["outcome"], e["reason"]) for e in out["events"][1:]] == [
+        ("refused", "routing_error")
+    ] * 3
 
 
 def test_the_gemini_routes_run_this_pipeline(tmp_path):

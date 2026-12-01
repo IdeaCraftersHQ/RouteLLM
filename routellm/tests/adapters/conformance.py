@@ -40,6 +40,7 @@ from routellm.tests.adapters.conformance_embeddings import (
     fake_vector,
 )
 from routellm.tests.adapters.conformance_harness import (
+    COHERE_EMBEDDER,
     KEY,
     REPO_ROOT,
     Harness,
@@ -48,6 +49,7 @@ from routellm.tests.adapters.conformance_harness import (
 )
 
 __all__ = [
+    "COHERE_EMBEDDER",
     "ECHO",
     "EMBEDDER",
     "HI",

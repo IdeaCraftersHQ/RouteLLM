@@ -84,12 +84,16 @@ class MyDialect(Adapter):
   own API that changes the vector and has no `/v1/embeddings` field
   (Cohere `input_type`, Gemini `taskType`) rides on the request as
   `EmbeddingRequest(...).carrying(NativeParams(label, providers,
-  required=..., optional=..., fields=...))`, keyed by litellm's argument
-  name. The pipeline sends them to an upstream whose litellm provider is
-  in `providers`; for any other upstream a `required` parameter refuses
-  the request (400 naming the client's field, audited as
-  `routing_error`, nothing sent) and an `optional` one is dropped. Never
-  drop a vector-changing field in `decode_embedding`.
+  required=..., optional=..., fields=..., needs=...))`, keyed by
+  litellm's argument name (`routellm.embedding_native`). The pipeline
+  sends them to an upstream whose litellm provider is in `providers`;
+  for any other upstream a `required` parameter refuses the request (400
+  naming the client's field, audited as `routing_error`, nothing sent)
+  and an `optional` one is dropped. `needs` lists the parameters a
+  provider's upstream cannot go without (Cohere `input_type`): missing
+  from `required`, the request is refused for that provider rather than
+  letting litellm fill one in. Never drop a vector-changing field in
+  `decode_embedding`.
 - `Call` (`call`): `body` (parsed JSON), `headers`, `query_params`,
   `path_params`, `principal`, `controller`, `request` (the decoded chat
   request, after `decode`), `route`, and `state`, a dict that is yours to

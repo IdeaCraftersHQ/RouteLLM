@@ -29,12 +29,10 @@ import base64
 import json
 import logging
 import struct
-from collections.abc import Mapping
-from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Literal
 
-from litellm import UnsupportedParamsError, aembedding, get_llm_provider
+from litellm import UnsupportedParamsError, aembedding
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from routellm import telemetry
@@ -44,6 +42,7 @@ from routellm.auth import current_principal
 from routellm.capabilities import side_capabilities
 from routellm.class_tiers import check_entry_tier, reachable_leaves
 from routellm.controller import RoutingError, outbound_headers
+from routellm.embedding_native import NativeParams, native_kwargs, upstream_usage
 from routellm.failures import failure_fields, payment_refusal
 from routellm.policy import PolicyDenied
 from routellm.target_walk import attempt_labels, attempts
@@ -87,30 +86,6 @@ class _NoRetries(int):
 
 
 NO_RETRIES = _NoRetries(0)
-
-
-@dataclass(frozen=True)
-class NativeParams:
-    """A provider's own embedding parameters, which `/v1/embeddings` has no field for.
-
-    A dialect route sets them with `EmbeddingRequest.carrying`; a client of
-    `/v1/embeddings` cannot. They are litellm keyword arguments and reach
-    an upstream whose litellm provider is one of `providers` only. For
-    any other upstream, a `required` one (it changes the vector) refuses
-    the request with a 400 naming the client's field (`fields` maps the
-    litellm name to it), before anything is sent; an `optional` one (it
-    only matters for an input over the model's limit, which every
-    upstream handles its own way) is dropped.
-    """
-
-    label: str
-    providers: frozenset[str]
-    required: Mapping[str, Any] = field(default_factory=dict)
-    optional: Mapping[str, Any] = field(default_factory=dict)
-    fields: Mapping[str, str] = field(default_factory=dict)
-
-    def __bool__(self) -> bool:
-        return bool(self.required or self.optional)
 
 
 class EmbeddingRequest(BaseModel):
@@ -345,71 +320,6 @@ async def embed(
     audit_note(walk=walk)
     host._raise_exhausted([name], last_err, [])
     raise RuntimeError(f"no call was made to embedding endpoint {name!r}")
-
-
-def provider_of(model: str) -> str | None:
-    """The litellm provider of `model` (`cohere`, `gemini`, `openai`, ...), or None."""
-    try:
-        return get_llm_provider(model)[1]
-    except Exception:
-        return None
-
-
-def upstream_usage(res: Any, model: str) -> Any:
-    """`res.usage` when it is the count the upstream reported; None when litellm made it up.
-
-    litellm fills an embedding's usage with its own count of the input
-    where the upstream's answer gave none it reads. Recorded as is, that
-    count would be priced, charged and audited as if the provider had
-    reported it. Verified on litellm 1.106.4 through 1.106.12:
-
-    * `gemini`: the `batchEmbedContents` answer's `usageMetadata` is
-      never read; usage is always litellm's count.
-    * `cohere`: `meta.billed_units` is read when present, and then
-      `prompt_tokens_details` is set; without it the count is litellm's
-      and the details are left unset.
-
-    `routellm/tests/test_embeddings_litellm_usage.py` fails when either
-    changes. A usage dropped here is recorded as not reported: null
-    tokens and cost in the audit event, an unpriced request on the ledger
-    and the quota, no usage in a dialect answer that can leave it out.
-    """
-    usage = getattr(res, "usage", None)
-    provider = provider_of(model)
-    if provider == "gemini":
-        return None
-    if provider == "cohere" and getattr(usage, "prompt_tokens_details", None) is None:
-        return None
-    return usage
-
-
-def native_kwargs(native: NativeParams | None, endpoint: str, model: str) -> dict[str, Any]:
-    """The litellm arguments `native` adds for `model`, or a refusal.
-
-    Raises
-    ------
-    RoutingError
-        `native` has a `required` parameter and `model` is not of its
-        provider: the parameter would be dropped and the vector would
-        not be the one asked for.
-    """
-    if not native:
-        return {}
-    if provider_of(model) in native.providers:
-        return {**native.optional, **native.required}
-    if not native.required:
-        return {}
-    names = sorted(native.fields.get(k, k) for k in native.required)
-    if len(names) == 1:
-        what, pronoun = f"{names[0]} is a {native.label} embedding parameter that changes", "it"
-    else:
-        what = f"{', '.join(names)} are {native.label} embedding parameters that change"
-        pronoun = "them"
-    raise RoutingError(
-        f"{what} the vector, and endpoint {endpoint!r} (model {model!r}) is not a "
-        f"{native.label} model, so it cannot honour {pronoun}; nothing was sent upstream. "
-        f"Drop {pronoun}, or name a {native.label} embedding endpoint."
-    )
 
 
 def _unsupported(params: dict[str, Any], endpoint: str, model: str) -> str:

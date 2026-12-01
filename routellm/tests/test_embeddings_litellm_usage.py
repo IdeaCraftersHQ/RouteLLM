@@ -1,6 +1,6 @@
 """litellm's embedding usage: which counts are the upstream's and which are its own.
 
-`routellm.embedding_call.upstream_usage` drops a usage litellm made up
+`routellm.embedding_native.upstream_usage` drops a usage litellm made up
 from the input, so cost, quota and audit never record it as reported.
 These cases call litellm directly against a `FakeUpstream` on 127.0.0.1
 that reports 7777 input tokens (or nothing) in the provider's own shape:
@@ -18,7 +18,7 @@ import asyncio
 
 import litellm
 
-from routellm.embedding_call import upstream_usage
+from routellm.embedding_native import upstream_usage
 from routellm.tests.fake_upstream import FakeUpstream
 
 TEN = "one two three four five six seven eight nine ten"
@@ -59,7 +59,7 @@ def test_litellm_still_ignores_the_gemini_usage_metadata():
     res = _gemini({"promptTokenCount": 7777, "totalTokenCount": 7777})
     assert res.usage.prompt_tokens != 7777, (
         "litellm now reports the Gemini upstream's usageMetadata: drop `gemini` "
-        "from upstream_usage in routellm/embedding_call.py, and this test"
+        "from upstream_usage in routellm/embedding_native.py, and this test"
     )
     assert upstream_usage(res, "gemini/gemini-embedding-001") is None
 

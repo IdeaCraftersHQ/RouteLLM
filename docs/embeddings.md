@@ -96,8 +96,14 @@ endpoints:
     capabilities: {embeddings: true}
 ```
 
-litellm sends `input_type: search_document` to a Cohere model when the
-client gave none.
+A Cohere model needs `input_type` (Cohere's API reference requires it
+for v3 and newer models). On the Cohere routes, a request to a Cohere
+endpoint without it, or with it null, is refused with `400` naming
+`input_type`: litellm would otherwise send `search_document` on the
+client's behalf, which picks the vector's purpose for it. A plain
+`/v1/embeddings` request has no such field; to a Cohere endpoint
+litellm always sends `input_type: search_document`, so those vectors
+are document-side vectors.
 
 ## Usage the upstream did not report
 

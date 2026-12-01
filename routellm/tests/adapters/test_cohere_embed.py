@@ -12,6 +12,7 @@ import pytest
 
 from routellm.tests import optional
 from routellm.tests.adapters.conformance import (
+    COHERE_EMBEDDER,
     EMBEDDER,
     KEY,
     Embedded,
@@ -201,35 +202,73 @@ def test_v1_refuses_the_v2_only_fields(harness, field):
 
 
 # -- the official client ------------------------------------------------------
+#
+# Against `ce`, a Cohere model on the harness's second fake: a real client
+# sends `input_type` (the SDK makes it a required argument, and Cohere
+# requires it for v3 and newer models), and that needs a Cohere upstream.
 
 
 @pytest.fixture
 def cohere(harness):
+    def answer(body):
+        texts = body.get("texts") or []
+        return {
+            "id": "c-1",
+            "texts": texts,
+            "response_type": "embeddings_by_type",
+            "embeddings": {"float": [[9.0, float(len(t))] for t in texts]},
+            "meta": {"billed_units": {"input_tokens": 5}},
+        }
+
+    harness.other.native = answer
     return optional.importorskip("cohere", "adapters")
 
 
+def cohere_sent(harness) -> list[dict]:
+    return [body for _, _, body in harness.other.hits]
+
+
 def test_client_v2_embed(cohere, harness):
-    harness.upstream.usage = {"prompt_tokens": 5, "total_tokens": 5}
     client = cohere.ClientV2(api_key=KEY, base_url=harness.base)
     reply = client.embed(
-        model=EMBEDDER, input_type=None, texts=["a", "bb"], embedding_types=["float"]
+        model=COHERE_EMBEDDER,
+        input_type="search_query",
+        texts=["a", "bb"],
+        embedding_types=["float"],
     )
-    assert reply.embeddings.float_ == [fake_vector(0, "a"), fake_vector(1, "bb")]
+    assert reply.embeddings.float_ == [[9.0, 1.0], [9.0, 2.0]]
     assert reply.texts == ["a", "bb"]
     assert reply.meta.billed_units.input_tokens == 5
+    (sent,) = cohere_sent(harness)
+    assert sent["input_type"] == "search_query" and sent["texts"] == ["a", "bb"]
 
 
 def test_client_v2_embed_dimension(cohere, harness):
     client = cohere.ClientV2(api_key=KEY, base_url=harness.base)
-    reply = client.embed(model=EMBEDDER, input_type=None, texts=["hello"], output_dimension=3)
-    assert reply.embeddings.float_ == [fake_vector(0, "hello")]
-    assert harness.upstream.hits[-1][2]["dimensions"] == 3
+    reply = client.embed(
+        model=COHERE_EMBEDDER, input_type="clustering", texts=["hello"], output_dimension=256
+    )
+    assert reply.embeddings.float_ == [[9.0, 5.0]]
+    (sent,) = cohere_sent(harness)
+    assert (sent["input_type"], sent["output_dimension"]) == ("clustering", 256)
 
 
 def test_client_v1_embed(cohere, harness):
     client = cohere.Client(api_key=KEY, base_url=harness.base)
-    reply = client.embed(model=EMBEDDER, input_type=None, texts=["a"])
-    assert reply.embeddings == [fake_vector(0, "a")]
+    reply = client.embed(model=COHERE_EMBEDDER, input_type="search_document", texts=["a"])
+    assert reply.embeddings == [[9.0, 1.0]]
+    assert cohere_sent(harness)[0]["input_type"] == "search_document"
+
+
+def test_client_without_input_type_is_refused_for_a_cohere_model(cohere, harness):
+    for client in (
+        cohere.ClientV2(api_key=KEY, base_url=harness.base),
+        cohere.Client(api_key=KEY, base_url=harness.base),
+    ):
+        with pytest.raises(cohere.errors.BadRequestError) as refused_:
+            client.embed(model=COHERE_EMBEDDER, input_type=None, texts=["x"])
+        assert refused_.value.body["message"].startswith("input_type is required")
+    assert not cohere_sent(harness)
 
 
 def test_client_errors(cohere, harness):
@@ -238,9 +277,11 @@ def test_client_errors(cohere, harness):
         client.embed(model=EMBEDDER, input_type="search_query", texts=["x"])
     assert "input_type" in refused_.value.body["message"]
     with pytest.raises(cohere.errors.BadRequestError):
-        client.embed(model=EMBEDDER, input_type=None, texts=["x"], embedding_types=["int8"])
+        client.embed(
+            model=COHERE_EMBEDDER, input_type="search_query", texts=["x"], embedding_types=["int8"]
+        )
     with pytest.raises(cohere.errors.UnauthorizedError):
         cohere.ClientV2(api_key="sk-nope", base_url=harness.base).embed(
-            model=EMBEDDER, input_type=None, texts=["x"]
+            model=COHERE_EMBEDDER, input_type="search_query", texts=["x"]
         )
-    assert not harness.upstream.hits
+    assert not harness.upstream.hits and not cohere_sent(harness)

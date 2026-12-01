@@ -27,6 +27,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 #: The key the harness server knows. Every authorized case sends it.
 KEY = "sk-harness-0000"
 
+#: An embedding endpoint whose model is a Cohere model (litellm provider
+#: `cohere`), on the harness's second fake upstream.
+COHERE_EMBEDDER = "ce"
+
 
 @dataclass
 class Http:
@@ -69,6 +73,14 @@ class Harness:
             "capabilities": {"embeddings": True},
             "extra": {"allowed_openai_params": ["dimensions"]},
         }
+        # A Cohere model on the second fake, for what only Cohere takes;
+        # a test sets `other.native` to the Cohere answer it wants.
+        cohere = {
+            "model": "cohere/embed-v4.0",
+            "api_base": self.other.base,
+            "api_key_env": "FAKE_KEY",
+            "capabilities": {"embeddings": True},
+        }
         config.write_text(
             json.dumps(
                 {
@@ -76,6 +88,7 @@ class Harness:
                         "a": ep("a", self.upstream),
                         "b": ep("b", self.other),
                         "e": embedder,
+                        COHERE_EMBEDDER: cohere,
                     },
                     "tiers": {
                         "default": {
@@ -142,6 +155,7 @@ class Harness:
             up.mode = "ok"
             up.reply = None
             up.usage = None
+            up.native = None
 
     def send(self, http: Http) -> httpx.Response:
         return httpx.request(

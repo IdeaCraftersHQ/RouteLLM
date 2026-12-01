@@ -18,8 +18,9 @@ Requests (`/v2/embed`)
             provider `cohere`) as is. Both change the vector, and no other
             provider has them, so for any other upstream the request is
             refused with a 400 naming the field, before anything is sent.
-            With no input_type, litellm sends `search_document` to a
-            Cohere upstream (its default).
+            An absent or null input_type is refused for a Cohere upstream:
+            Cohere requires it for v3 and newer models, and litellm would
+            otherwise send `search_document` on the client's behalf.
             truncate: sent to a Cohere upstream; dropped for any other,
             since it only matters for an input over the model's limit,
             which routellm never truncates itself (as Ollama's `truncate`)
@@ -170,7 +171,11 @@ class CohereEmbedAdapter(Adapter):
         call.state.update(v2=v2, texts=texts, by_type=v2 or typed)
         request = EmbeddingRequest(model=model, input=texts, dimensions=dimensions)
         native = NativeParams(
-            label="Cohere", providers=_PROVIDERS, required=required, optional=optional
+            label="Cohere",
+            providers=_PROVIDERS,
+            required=required,
+            optional=optional,
+            needs=("input_type",),
         )
         return request.carrying(native)
 

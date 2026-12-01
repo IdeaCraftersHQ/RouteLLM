@@ -267,10 +267,12 @@ for event in co.chat_stream(model="default", messages=[{"role": "user", "content
 tier or router. The key is sent as `Authorization: Bearer`; with auth off any value
 works. Only `ClientV2` is served for chat: the v1 `Client` (`/v1/chat`) is not.
 
-Embeddings (both clients): `co.embed(model="embedder", input_type=None,
-texts=["a", "b"])`. The SDK makes `input_type` a required argument; `None` sends
-it as null, which means none. A real `input_type` needs an endpoint whose model is
-a Cohere model ([Cohere Embed](#cohere-embed)).
+Embeddings (both clients): `co.embed(model="embedder", input_type="search_query",
+texts=["a", "b"])`, where `embedder` is an endpoint whose model is a Cohere model
+([Cohere Embed](#cohere-embed)). The SDK makes `input_type` a required argument
+and Cohere requires it for v3 and newer models; `None` (sent as null) is refused
+for a Cohere model, and is the only value accepted for an embedding endpoint of
+any other provider.
 
 ### boto3 (Bedrock Converse / InvokeModel) — unverified
 
@@ -321,6 +323,7 @@ all three OpenAI routes.
 | Gemini model listing fails with `api_version: v1` | `GET /v1/models` is the OpenAI list | use `v1beta` |
 | Token count differs from provider's | counts are estimates | do not use for billing or hard limits |
 | 400 naming `input_type`, `max_tokens`, `taskType` or `title` and "changes the vector" | the embedding endpoint is not of that provider, so the field cannot be honoured | name an embedding endpoint of that provider, or drop the field |
+| Cohere 400 "input_type is required" | no `input_type` for a Cohere embedding model | send the one the vectors are for (`search_document`, `search_query`, ...) |
 | Gemini 400 "requests differ in ..." | a batch mixing task types, titles, dimensions or models | split the batch |
 | 508 | request carried `X-RouteLLM-Hop`: a leaf fronts this server | remove the loop |
 
@@ -507,6 +510,7 @@ fields) runs the `/v1/embeddings` pipeline ([embeddings.md](embeddings.md)).
 | `output_dimension` | mapped: `dimensions` |
 | `embedding_types` | `float` only (absent means float); `int8`, `uint8`, `binary`, `ubinary` refused (no quantisation), `base64` refused (byte layout not fixed by Cohere's reference) |
 | `input_type`, `max_tokens` | sent to a Cohere model; refused for any other (they change the vector) |
+| `input_type` absent or null | refused for a Cohere model (Cohere requires it; litellm would send `search_document`); accepted for any other |
 | `truncate` | sent to a Cohere model; dropped for any other (routellm never truncates) |
 | `priority` | ignored (queue order only); v2 only |
 | `images` | refused: text only |
