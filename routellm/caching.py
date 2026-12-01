@@ -5,6 +5,7 @@ semantic similarity matching using embeddings.
 """
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -447,8 +448,11 @@ class Cache:
         dict or None
             Cached response dict, or None if cache miss.
         """
+        # The worker runs in this request's context: a semantic lookup
+        # embeds through the config the request started on.
+        context = contextvars.copy_context()
         return await asyncio.get_event_loop().run_in_executor(
-            None, self.get, prompt, model, params, namespace, semantic
+            None, context.run, self.get, prompt, model, params, namespace, semantic
         )
 
     def put(
@@ -555,8 +559,9 @@ class Cache:
         semantic : bool
             See `put`.
         """
+        context = contextvars.copy_context()
         return await asyncio.get_event_loop().run_in_executor(
-            None, self.put, prompt, model, params, response, namespace, semantic
+            None, context.run, self.put, prompt, model, params, response, namespace, semantic
         )
 
     def _get_embedding(self, text: str) -> np.ndarray:

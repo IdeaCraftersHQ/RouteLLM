@@ -422,7 +422,18 @@ class Metrics:
             ["endpoint", "failure_class"],
             registry=reg,
         )
-        reg.register(StateCollector(controller, self.labels, ledger))
+        self.collector = StateCollector(controller, self.labels, ledger)
+        reg.register(self.collector)
+
+    def rebind(self, controller: Any) -> None:
+        """Label and read state from `controller` from now on; every series is kept.
+
+        Used when the config is reloaded: the series accumulated so far
+        stay, and new samples are labelled against the new registry.
+        """
+        self.labels = Labels(controller)
+        self.collector.controller = controller
+        self.collector.labels = self.labels
 
     def record(self, obs: Observation, seconds: float) -> None:
         """Record one finished request."""

@@ -379,6 +379,29 @@ class Resilience:
         #: `uniform(low, high)` for backoff jitter, replaceable so tests are exact.
         self.uniform: Callable[[float, float], float] = random.uniform
 
+    def adopt(self, old: "Resilience", keep: Callable[[str], bool]) -> None:
+        """Take over `old`'s breakers and cooldowns for the names `keep` accepts.
+
+        Used when the config is reloaded. A kept breaker is the same
+        object, so requests still running on `old` keep feeding it; its
+        thresholds become this config's, its state stays. A name `keep`
+        refuses (an endpoint or key that is gone) loses its state.
+        """
+        cfg = self.config
+        for name, breaker in list(old.cb_map.items()):
+            if not keep(name):
+                continue
+            breaker.fail_max = cfg.cb_fail_max
+            breaker.fail_rate = cfg.cb_fail_rate
+            breaker.fail_wait_ms = cfg.cb_fail_wait_ms
+            breaker.fail_codes = cfg.retry_on_codes or [500, 502, 503, 504]
+            breaker.rate_interval_ms = cfg.cb_rate_interval_ms
+            breaker.rate_minimum = cfg.cb_rate_minimum
+            self.cb_map[name] = breaker
+        self.cooldowns.update(
+            {name: until for name, until in list(old.cooldowns.items()) if keep(name)}
+        )
+
     def _backoff(self, attempt: int) -> float:
         """Seconds to wait before retry number `attempt`, jittered."""
         wait = (self.config.initial_backoff_ms / 1000) * (

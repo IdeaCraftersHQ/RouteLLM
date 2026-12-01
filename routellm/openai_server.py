@@ -5,7 +5,9 @@ Embeddings (https://platform.openai.com/docs/api-reference/embeddings).
 """
 
 import argparse
+import asyncio
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -15,6 +17,7 @@ import sys
 import tempfile
 import time
 from collections.abc import AsyncGenerator, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,7 +47,7 @@ from routellm.capabilities import Capabilities, side_capabilities, union
 from routellm.chat_request import ChatCompletionRequest
 from routellm.comparison import COMPARE_HEADER
 from routellm.concurrency import EndpointsSaturated
-from routellm.config import layer_summary, load_config
+from routellm.config import ConfigError, layer_summary, load_config
 from routellm.controller import HOP_HEADER, Controller, RoutingError
 from routellm.cost import Ledger, charge_response, stream_charger
 from routellm.decision import build_decision
@@ -64,6 +67,14 @@ from routellm.payment import WALLET_KEY_ENV
 from routellm.policy import PolicyDenied, build_policy, check_decision_classes
 from routellm.policy_routing import build_policy_routing, current_attributes
 from routellm.quota import build_quota, compare_usage
+from routellm.reload import (
+    RESTART_SECTIONS,
+    Reloader,
+    carry_state,
+    changed_sections,
+    install,
+    payment_scope,
+)
 from routellm.request_class import (
     RequestClassRefusal,
     check_policy_principals,
@@ -74,6 +85,7 @@ from routellm.request_fallbacks import FallbackDenied, FallbackInvalid
 from routellm.request_fallbacks import requested as requested_fallbacks
 from routellm.requirements import _prompt_text
 from routellm.resilience import EndpointsCooling
+from routellm.routers import embeddings
 from routellm.routers.routers import ROUTER_CLS
 from routellm.server_config import (
     SERVER_SECTIONS,
@@ -91,6 +103,7 @@ from routellm.server_config import (
 )
 from routellm.session_affinity import opted_out
 from routellm.state import build_state_store
+from routellm.state.base import check_holders
 from routellm.stream_guard import StreamFrame, StreamGuard
 from routellm.traffic_config import build_canary_config, build_traffic_manager
 from routellm.transcription import TranscriptionError
@@ -610,6 +623,414 @@ AUDIT: Auditor | None = None
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
+@dataclass(frozen=True)
+class Runtime:
+    """Everything the server built from one config, as a request sees it.
+
+    A request takes its runtime once, when it arrives (`runtime`), and
+    finishes on it however long it runs: a reload swaps in a new one for
+    the requests after it.
+
+    Attributes
+    ----------
+    controller, policy, auth, audit, quota
+        What the request path reads: the router, the loaded `policy:`,
+        the key resolver, the auditor and the quota (each None when off).
+    embeddings
+        Where this config sends prompt embeddings.
+    config
+        The merged config the runtime was built from.
+    fixed
+        The sections read only when the app starts (`RESTART_SECTIONS`),
+        as the running app has them.
+    restart_needed
+        Those of them the config changed since: reported, not applied.
+    payment
+        The scope the payment session was installed with.
+    state_store
+        The process's shared-state store, opened at start and kept by
+        every reload.
+    """
+
+    controller: Any = None
+    policy: Any = None
+    auth: PrincipalResolver | None = None
+    audit: Auditor | None = None
+    quota: Any = None
+    embeddings: Any = None
+    config: dict = field(default_factory=dict)
+    fixed: dict = field(default_factory=dict)
+    restart_needed: tuple[str, ...] = ()
+    payment: tuple = ()
+    state_store: Any = None
+
+
+_REQUEST_RUNTIME: ContextVar[Runtime | None] = ContextVar("routellm_runtime", default=None)
+
+
+def _live(state=None) -> Runtime:
+    """The runtime being served now.
+
+    Read from the module globals, which `_install` sets in one step (and a
+    test may set directly), and from the app's state.
+    """
+    current = getattr(state, "runtime", None) if state is not None else None
+    return Runtime(
+        controller=CONTROLLER,
+        policy=POLICY,
+        auth=AUTH,
+        audit=AUDIT,
+        quota=getattr(state, "quota", None) if state is not None else None,
+        embeddings=current.embeddings if current is not None else None,
+    )
+
+
+def runtime(http_request: Request | None = None) -> Runtime:
+    """The runtime this request started on; the live one outside a request."""
+    taken = _REQUEST_RUNTIME.get()
+    if taken is not None:
+        return taken
+    return _live(http_request.app.state if http_request is not None else None)
+
+
+class RuntimeSnapshot:
+    """ASGI middleware: takes the live runtime once per request and holds it there.
+
+    The globals it reads are swapped by a reload in one step on the event
+    loop, and this reads them in one step on the loop, so a request never
+    sees half of each config. Its embeddings go where its config says.
+    """
+
+    def __init__(self, app, state):
+        self.app = app
+        self.state = state
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        taken = _live(self.state)
+        token = _REQUEST_RUNTIME.set(taken)
+        try:
+            with embeddings.scoped(taken.embeddings):
+                await self.app(scope, receive, send)
+        finally:
+            _REQUEST_RUNTIME.reset(token)
+
+
+def build_runtime(
+    settings: ServerSettings, previous: Runtime | None = None, opened: list | None = None
+) -> Runtime:
+    """Build everything the config describes; what a fresh start and a reload both run.
+
+    Every check a start makes is made here, in the same order, so a
+    config that would fail to start fails to reload with the same error.
+    With `previous` (a reload), what lives for the whole process is
+    taken from it rather than opened again: the cache, the payment
+    session and budget, and the restart-only sections, whose changes are
+    listed in `restart_needed` instead. Prompt embeddings are configured
+    into the `routellm.routers.embeddings` target in scope.
+
+    Raises
+    ------
+    Exception
+        Whatever a failed start raises; nothing global has changed then,
+        except at a fresh start, which then fails as it always did.
+    """
+    # The config is discovered, not named: system, user, project, then
+    # ROUTELLM_CONFIG and `--config`, each merged onto the last. The
+    # layers that were actually read are logged so a surprising value
+    # has a file to blame.
+    loaded = load_config(
+        explicit=settings.config,
+        skip_user=True if settings.no_user_config else None,
+    )
+    logging.info("config layers %s", layer_summary(loaded))
+
+    # `endpoints:` and `tiers:` belong to the registry and `intents:`
+    # to the intent middleware; the rest of the merged mapping stays
+    # router config, so all three are popped out before the handoff.
+    # The winning layer's path resolves a relative `quality_from:`
+    # against the file that set it, never against the CWD.
+    #
+    # The sidecar merge happens inside EndpointRegistry.from_config, so
+    # every consumer that builds a registry -- this server and both
+    # pairing CLIs -- sees the same measured numbers. Applying it here
+    # instead would leave the CLIs explaining a different ordering than
+    # the one the server actually routes on.
+    file_config = loaded.data
+    # `--strict-registry` is the flag form of `strict_registry: true`;
+    # either turns it on, and the flag cannot turn a config's on off.
+    if settings.strict_registry:
+        file_config["strict_registry"] = True
+    config_origin = str(loaded.layers[-1].path) if loaded.layers else None
+    # A policy implies governance and strict_registry, so it loads before
+    # the registry is built; a relative path resolves against the file
+    # that set it. Any load error stops startup.
+    policy = build_policy(file_config, loaded.resolve_path)
+    # A loaded policy requires an audit trail: no audit, no startup.
+    audit = build_audit(file_config, policy, loaded.resolve_path)
+    # None unless a policy principal has `limits`: then no store is opened.
+    quota = build_quota(build_quota_config(file_config), policy, config_origin, loaded.resolve_path)
+    try:
+        built = _build_rest(
+            settings, previous, loaded, file_config, config_origin, policy, audit, quota, opened
+        )
+    except BaseException:
+        if quota is not None:
+            quota.close()
+        raise
+    if previous is not None and previous.quota is not None and quota is not None:
+        # The same counters file stays open once: requests still running
+        # on the previous runtime charge the same connection.
+        if quota.store.path == previous.quota.store.path:
+            quota.store.close()
+            quota.store = previous.quota.store
+    return built
+
+
+def _build_rest(
+    settings, previous, loaded, file_config, config_origin, policy, audit, quota, opened=None
+):
+    """`build_runtime` from the telemetry section on."""
+    fixed = {
+        "cache": build_cache_config(file_config, config_origin, loaded.resolve_path),
+        "metrics": build_metrics_config(file_config),
+        "telemetry": build_telemetry_config(file_config),
+        "state": build_state_config(file_config),
+    }
+    if previous is None:
+        telemetry.configure(fixed["telemetry"])
+    endpoints = build_registry(file_config, config_origin, loaded.resolve_path)
+    intents = build_intents(file_config, endpoints)
+    decision = build_decision(file_config, endpoints)
+    if policy is not None and decision is not None:
+        check_decision_classes(policy, decision.config.data_classes, decision.config.declarable)
+        check_secret_redaction(decision, policy, file_config.get("redact"))
+    router_config = build_router_config(file_config)
+
+    # Paying a 402 needs the challenge headers, the body and a replay of
+    # the request, none of which survive litellm's exception mapper. So
+    # the gateway is installed underneath litellm, on its shared async
+    # session, and only when a provider and a wallet key are both
+    # present -- otherwise litellm keeps its own client untouched.
+    #
+    # That session is process-global, so the flag alone would make every
+    # upstream payable. It is installed after the registry is built
+    # precisely so the scope can come from the config: only the base
+    # URLs of endpoints carrying `pay: true`, and nothing when none do.
+    from routellm.payment.transport import maybe_install_payment_session
+
+    #
+    # Authorisation is only half of it. `pay: true` says who may
+    # charge, never how much, so the same registry also supplies the
+    # per-payment caps -- the `--max-payment` ceiling and each
+    # endpoint's own lower one -- and they go to both seams a 402 can
+    # be paid at: the session's transport here, and the controller's
+    # own retry below.
+    limits = payment_limits_for(
+        endpoints, max_payment=settings.max_payment, default_base=settings.base_url
+    )
+    payable = payable_bases_for(endpoints, settings.base_url)
+    scope = payment_scope(payable, limits)
+
+    if previous is None:
+        # One ledger, built here and handed to both seams. Two would be
+        # two budgets, and the process would spend twice what was allowed.
+        budget = payment_budget_for(settings.payment_budget)
+        gateway = maybe_install_payment_session(
+            provider=settings.payment_provider,
+            wallet_key=os.environ.get(settings.wallet_key_env or WALLET_KEY_ENV, ""),
+            payable_bases=payable,
+            limits=limits,
+            budget=budget,
+        )
+    else:
+        # The session is process-wide and requests in flight pay through
+        # it, so who may charge and how much is fixed while it lives.
+        budget = previous.controller.payment_budget
+        gateway = previous.controller.payment_gateway
+        if gateway is not None and scope != previous.payment:
+            raise ConfigError(
+                "payments are on and the config changes which endpoints may charge "
+                "(`pay:`) or how much (`max_payment:`); that needs a restart"
+            )
+
+    auth = build_auth(file_config, config_origin, loaded.resolve_path)
+    if policy is not None:
+        check_policy_principals(policy, auth)
+    if auth is None and settings.host not in LOOPBACK_HOSTS:
+        logging.warning(
+            "listening on %s with no `auth:` configured: anyone who can reach this port can use it",
+            settings.host,
+        )
+
+    comparison_config = build_comparison_config(file_config)
+    session_affinity = build_session_affinity_config(file_config)
+    holders = state_holders(budget, comparison_config, decision, session_affinity)
+    if previous is None:
+        # Built before anything reads it; the check refuses a backend that
+        # cannot hold the money or privacy state this config turns on.
+        store = build_state_store(
+            fixed["state"], config_origin, loaded.resolve_path, holders=holders
+        )
+        if opened is not None:
+            opened.append(store)
+    else:
+        # One store per process, the one requests in flight use: a reload
+        # checks what it turns on against that store's backend.
+        store = previous.state_store
+        check_holders(holders, store.backend, store.atomic)
+
+    # Both model flags derive a `default` tier when the config has none,
+    # so its absence here means neither was given: no model is assumed.
+    # Checked last, so a more specific config error above is told first.
+    if not endpoints.has_tier("default"):
+        raise ValueError(f"{NO_DEFAULT_TIER} Config layers {layer_summary(loaded)}.")
+
+    cache_config, cache = fixed["cache"], None
+    if previous is not None:
+        # The cache is opened once per process: the new controller is
+        # built, and checked, against the one it will actually use.
+        cache = previous.controller.cache
+        cache_config = cache.config
+
+    controller = Controller(
+        routers=settings.routers,
+        config=router_config,
+        strong_model=settings.strong_model,
+        weak_model=settings.weak_model,
+        endpoints=endpoints,
+        api_base=settings.base_url,
+        api_key=settings.api_key,
+        progress_bar=True,
+        payment_gateway=gateway,
+        payment_limits=limits,
+        payment_budget=budget,
+        default_router=settings.routers[0] if settings.routers else None,
+        default_threshold=settings.default_threshold,
+        middleware=[intents] if intents else None,
+        decision=decision,
+        cache_config=cache_config,
+        cache=cache,
+        resilience_config=build_resilience_config(file_config),
+        comparison_config=comparison_config,
+        traffic_manager=build_traffic_manager(file_config, endpoints),
+        quality_manager=build_quality_manager(
+            file_config,
+            config_origin,
+            loaded.resolve_path,
+            canary_config=build_canary_config(file_config, endpoints),
+        ),
+        strict_registry=endpoints.strict_registry,
+        policy=policy,
+        egress_gates=build_egress_gates(file_config),
+        policy_routing=build_policy_routing(file_config, policy),
+        embedding_endpoint=build_embedding_endpoint(file_config),
+        allow_remote_embeddings=settings.allow_remote_embeddings,
+        transforms=build_transforms(file_config, config_origin, loaded.resolve_path),
+        session_affinity=session_affinity,
+        state_store=store,
+    )
+    if audit is not None:
+        audit.resolve = functools.partial(_endpoint_facts, controller)
+
+    restart_needed: tuple[str, ...] = ()
+    if previous is not None:
+        restart_needed = tuple(k for k in RESTART_SECTIONS if fixed[k] != previous.fixed.get(k))
+        fixed = previous.fixed
+    return Runtime(
+        controller=controller,
+        policy=policy,
+        auth=auth,
+        audit=audit,
+        quota=quota,
+        embeddings=embeddings.current(),
+        config=file_config,
+        fixed=fixed,
+        restart_needed=restart_needed,
+        payment=scope,
+        state_store=store,
+    )
+
+
+def _install(app, built: Runtime) -> None:
+    """Make `built` the runtime every request from now on starts on.
+
+    One synchronous step on the event loop: no request arriving can see
+    part of it. Requests already running keep the runtime they took.
+    """
+    global CONTROLLER, POLICY, AUTH, AUDIT
+    CONTROLLER, POLICY, AUTH, AUDIT = built.controller, built.policy, built.auth, built.audit
+    app.state.quota = built.quota
+    app.state.state_store = built.state_store
+    app.state.runtime = built
+    if built.embeddings is not None:
+        embeddings.use_process_wide(built.embeddings)
+
+
+def _sections_changed(old: Runtime, new: Runtime) -> list[str]:
+    """Names of what a reload changes: top-level sections, plus files they name."""
+    changed = set(changed_sections(old.config, new.config))
+    if new.policy != old.policy:
+        changed.add("policy")
+    same_keys = getattr(new.auth, "same_keys", None)
+    if (new.auth is None) != (old.auth is None) or (
+        same_keys is not None and not same_keys(old.auth)
+    ):
+        changed.add("auth")
+    return sorted(changed)
+
+
+async def reload_config(app) -> bool:
+    """Rebuild the config and serve it, or keep serving the old one. True when applied.
+
+    The build runs in a worker thread, so requests keep being served on
+    the loop meanwhile; the swap runs on the loop. A rejected config is
+    logged with the error a failed start would show, and nothing of it
+    is applied.
+    """
+    previous = app.state.runtime
+    settings = app.state.settings
+    logger = logging.getLogger("routellm.reload")
+    logger.info("config reload: started")
+
+    def build() -> Runtime:
+        with embeddings.scoped(embeddings.Target()):
+            return build_runtime(settings, previous)
+
+    try:
+        built = await asyncio.to_thread(build)
+    except Exception as exc:
+        logger.error(
+            "config reload rejected, still serving the previous config: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
+        return False
+
+    changed = _sections_changed(previous, built)
+    carry_state(previous.controller, built.controller)
+    metrics = getattr(app.state, "metrics", None)
+    if metrics is not None:
+        metrics.rebind(built.controller)
+    if previous.quota is not None and (
+        built.quota is None or built.quota.store is not previous.quota.store
+    ):
+        # Requests still running may charge it; closed at shutdown.
+        app.state.retired.append(previous.quota)
+    _install(app, built)
+
+    logger.info("config reload applied; changed: %s", ", ".join(changed) or "nothing")
+    if built.restart_needed:
+        logger.warning(
+            "config reload: %s changed and needs a restart to take effect; "
+            "the running settings stay",
+            ", ".join(built.restart_needed),
+        )
+    return True
+
+
 #: Set by `main` under `--workers`: the file a worker creates when its
 #: lifespan fails at startup. uvicorn's parent stops on such a worker but
 #: exits 0; the file is how `main` tells that from a clean stop.
@@ -635,177 +1056,51 @@ async def lifespan(app):
 
 @asynccontextmanager
 async def _serve(app):
-    global CONTROLLER, args
+    global CONTROLLER, args, AUTH, AUDIT
     args = app.state.settings
 
-    # The config is discovered, not named: system, user, project, then
-    # ROUTELLM_CONFIG and `--config`, each merged onto the last. The
-    # layers that were actually read are logged so a surprising value
-    # has a file to blame.
-    loaded = load_config(
-        explicit=args.config,
-        skip_user=True if args.no_user_config else None,
-    )
-    logging.info("config layers %s", layer_summary(loaded))
-
-    # `endpoints:` and `tiers:` belong to the registry and `intents:`
-    # to the intent middleware; the rest of the merged mapping stays
-    # router config, so all three are popped out before the handoff.
-    # The winning layer's path resolves a relative `quality_from:`
-    # against the file that set it, never against the CWD.
-    #
-    # The sidecar merge happens inside EndpointRegistry.from_config, so
-    # every consumer that builds a registry -- this server and both
-    # pairing CLIs -- sees the same measured numbers. Applying it here
-    # instead would leave the CLIs explaining a different ordering than
-    # the one the server actually routes on.
-    file_config = loaded.data
-    # `--strict-registry` is the flag form of `strict_registry: true`;
-    # either turns it on, and the flag cannot turn a config's on off.
-    if args.strict_registry:
-        file_config["strict_registry"] = True
-    config_origin = str(loaded.layers[-1].path) if loaded.layers else None
-    # A policy implies governance and strict_registry, so it loads before
-    # the registry is built; a relative path resolves against the file
-    # that set it. Any load error stops startup.
-    global POLICY, AUDIT
-    POLICY = build_policy(file_config, loaded.resolve_path)
-    # A loaded policy requires an audit trail: no audit, no startup.
-    AUDIT = build_audit(file_config, POLICY, loaded.resolve_path)
-    # None unless a policy principal has `limits`: then no store is opened.
-    app.state.quota = build_quota(
-        build_quota_config(file_config), POLICY, config_origin, loaded.resolve_path
-    )
-    telemetry.configure(build_telemetry_config(file_config))
-    endpoints = build_registry(file_config, config_origin, loaded.resolve_path)
-    intents = build_intents(file_config, endpoints)
-    decision = build_decision(file_config, endpoints)
-    if POLICY is not None and decision is not None:
-        check_decision_classes(POLICY, decision.config.data_classes, decision.config.declarable)
-        check_secret_redaction(decision, POLICY, file_config.get("redact"))
-    router_config = build_router_config(file_config)
-
-    # Paying a 402 needs the challenge headers, the body and a replay of
-    # the request, none of which survive litellm's exception mapper. So
-    # the gateway is installed underneath litellm, on its shared async
-    # session, and only when a provider and a wallet key are both
-    # present -- otherwise litellm keeps its own client untouched.
-    #
-    # That session is process-global, so the flag alone would make every
-    # upstream payable. It is installed after the registry is built
-    # precisely so the scope can come from the config: only the base
-    # URLs of endpoints carrying `pay: true`, and nothing when none do.
-    from routellm.payment.transport import maybe_install_payment_session
-
-    #
-    # Authorisation is only half of it. `pay: true` says who may
-    # charge, never how much, so the same registry also supplies the
-    # per-payment caps -- the `--max-payment` ceiling and each
-    # endpoint's own lower one -- and they go to both seams a 402 can
-    # be paid at: the session's transport here, and the controller's
-    # own retry below.
-    limits = payment_limits_for(endpoints, max_payment=args.max_payment, default_base=args.base_url)
-
-    # One ledger, built here and handed to both seams. Two would be
-    # two budgets, and the process would spend twice what was allowed.
-    budget = payment_budget_for(args.payment_budget)
-
-    gateway = maybe_install_payment_session(
-        provider=args.payment_provider,
-        wallet_key=os.environ.get(args.wallet_key_env or WALLET_KEY_ENV, ""),
-        payable_bases=payable_bases_for(endpoints, args.base_url),
-        limits=limits,
-        budget=budget,
-    )
-
-    global AUTH
-    AUTH = build_auth(file_config, config_origin, loaded.resolve_path)
-    if POLICY is not None:
-        check_policy_principals(POLICY, AUTH)
-    if AUTH is None and args.host not in LOOPBACK_HOSTS:
-        logging.warning(
-            "listening on %s with no `auth:` configured: anyone who can reach this port can use it",
-            args.host,
-        )
-
-    comparison_config = build_comparison_config(file_config)
-    session_affinity = build_session_affinity_config(file_config)
-    # Built before anything reads it; the check refuses a backend that
-    # cannot hold the money or privacy state this config turns on.
-    app.state.state_store = build_state_store(
-        build_state_config(file_config),
-        config_origin,
-        loaded.resolve_path,
-        holders=state_holders(budget, comparison_config, decision, session_affinity),
-    )
-
-    # From here a startup error must not leave the store open: a
-    # file-backed backend holds a handle.
+    target = embeddings.Target()
+    # A store opened by the build is closed here if startup then fails:
+    # a file-backed backend holds a handle.
+    opened: list = []
     try:
-        # Both model flags derive a `default` tier when the config has none,
-        # so its absence here means neither was given: no model is assumed.
-        # Checked last, so a more specific config error above is told first.
-        if not endpoints.has_tier("default"):
-            raise ValueError(f"{NO_DEFAULT_TIER} Config layers {layer_summary(loaded)}.")
-
-        CONTROLLER = Controller(
-            routers=args.routers,
-            config=router_config,
-            strong_model=args.strong_model,
-            weak_model=args.weak_model,
-            endpoints=endpoints,
-            api_base=args.base_url,
-            api_key=args.api_key,
-            progress_bar=True,
-            payment_gateway=gateway,
-            payment_limits=limits,
-            payment_budget=budget,
-            default_router=args.routers[0] if args.routers else None,
-            default_threshold=args.default_threshold,
-            middleware=[intents] if intents else None,
-            decision=decision,
-            cache_config=build_cache_config(file_config, config_origin, loaded.resolve_path),
-            resilience_config=build_resilience_config(file_config),
-            comparison_config=comparison_config,
-            traffic_manager=build_traffic_manager(file_config, endpoints),
-            quality_manager=build_quality_manager(
-                file_config,
-                config_origin,
-                loaded.resolve_path,
-                canary_config=build_canary_config(file_config, endpoints),
-            ),
-            strict_registry=endpoints.strict_registry,
-            policy=POLICY,
-            egress_gates=build_egress_gates(file_config),
-            policy_routing=build_policy_routing(file_config, POLICY),
-            embedding_endpoint=build_embedding_endpoint(file_config),
-            allow_remote_embeddings=args.allow_remote_embeddings,
-            transforms=build_transforms(file_config, config_origin, loaded.resolve_path),
-            session_affinity=session_affinity,
-            state_store=app.state.state_store,
-        )
-        if AUDIT is not None:
-            AUDIT.resolve = _endpoint_facts
+        with embeddings.scoped(target):
+            built = build_runtime(args, opened=opened)
+        _install(app, built)
+        app.state.retired = []
         app.state.ledger = Ledger()
         app.state.metrics = build_metrics(
-            build_metrics_config(file_config), CONTROLLER, ledger=app.state.ledger
+            built.fixed["metrics"], CONTROLLER, ledger=app.state.ledger
         )
     except BaseException:
-        await app.state.state_store.close()
+        for store in opened:
+            await store.close()
         app.state.state_store = None
         raise
-    yield
-    CONTROLLER = None
-    AUTH = None
-    telemetry.shutdown()
-    if AUDIT is not None:
-        AUDIT.sink.close()
-    AUDIT = None
-    if app.state.quota is not None:
-        app.state.quota.close()
-        app.state.quota = None
-    await app.state.state_store.close()
-    app.state.state_store = None
+    reloader = Reloader(lambda: reload_config(app))
+    app.state.reloader = reloader
+    undo = install(reloader)
+    try:
+        yield
+    finally:
+        if undo is not None:
+            undo()
+        reloader.cancel()
+        CONTROLLER = None
+        AUTH = None
+        telemetry.shutdown()
+        if AUDIT is not None:
+            AUDIT.sink.close()
+        AUDIT = None
+        if app.state.quota is not None:
+            app.state.quota.close()
+            app.state.quota = None
+        for quota in app.state.retired:
+            quota.close()
+        app.state.retired = []
+        if app.state.state_store is not None:
+            await app.state.state_store.close()
+            app.state.state_store = None
 
 
 #: Routes and exception handlers every app built by `create_app` carries.
@@ -846,7 +1141,7 @@ def authenticate(http_request: Request, token: str | None):
     token is missing or unknown.
     """
     http_request.state.principal = None
-    resolver = AUTH
+    resolver = runtime(http_request).auth
     if resolver is None:
         return None
     principal = resolver.resolve(token, http_request.headers) if token else None
@@ -857,9 +1152,9 @@ def authenticate(http_request: Request, token: str | None):
     return principal
 
 
-def _endpoint_facts(name: str) -> tuple[list[str], str | None]:
-    """Reach labels and jurisdiction of endpoint `name`, for audit events."""
-    endpoint = CONTROLLER.endpoints.resolve(name)
+def _endpoint_facts(controller, name: str) -> tuple[list[str], str | None]:
+    """Reach labels and jurisdiction of endpoint `name` under `controller`, for audit events."""
+    endpoint = controller.endpoints.resolve(name)
     return sorted(endpoint.reach), endpoint.jur
 
 
@@ -876,7 +1171,7 @@ def _early_trail(request: Request) -> "Trail | None":
     route = AUDITED_ROUTES.get(request.url.path)
     if request.method != "POST" or route is None:
         return None
-    return Trail.start(AUDIT, request, None, route)
+    return Trail.start(runtime(request).audit, request, None, route)
 
 
 @_handles(Unauthorized)
@@ -1143,10 +1438,12 @@ class LoopDetected(Exception):
 
 def _declare(request: "ChatCompletionRequest", http_request: Request):
     """The request's validated declaration, attached to its context; or a refusal."""
-    classifier = CONTROLLER.decision.config.data_classes if CONTROLLER.decision else ()
+    rt = runtime(http_request)
+    controller = rt.controller
+    classifier = controller.decision.config.data_classes if controller.decision else ()
     principal = http_request.state.principal
     floor = None
-    router = CONTROLLER.policy_routing
+    router = controller.policy_routing
     if router is not None:
         # The selected routing policy's floor supplies a class a request
         # did not declare; a policy the caller may not select is refused.
@@ -1154,7 +1451,7 @@ def _declare(request: "ChatCompletionRequest", http_request: Request):
             floor = router.floor(router.attributes(http_request.headers), principal)
         except PolicyDenied as exc:
             raise RequestClassRefusal(exc.status, str(exc)) from None
-    rc = declare(http_request.headers, request.metadata, principal, POLICY, classifier, floor)
+    rc = declare(http_request.headers, request.metadata, principal, rt.policy, classifier, floor)
     http_request.state.request_class = rc
     current_request_class.set(rc)
     return rc
@@ -1165,7 +1462,7 @@ def _attributes(http_request: Request):
 
     Read from headers only and never forwarded: no header is copied upstream.
     """
-    router = CONTROLLER.policy_routing
+    router = runtime(http_request).controller.policy_routing
     if router is None:
         return None
     attrs = router.attributes(http_request.headers)
@@ -1185,7 +1482,7 @@ def _class_refusal(exc: RequestClassRefusal) -> JSONResponse:
 
 def _admit(http_request: Request, trail: "Trail | None", request_id: str):
     """None when the caller's quota admits the request; else the settled refusal."""
-    quota = http_request.app.state.quota
+    quota = runtime(http_request).quota
     if quota is None:
         return None
     refusal = quota.admit(getattr(http_request.state.principal, "principal", None))
@@ -1267,8 +1564,11 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
     """
     request_id = shortuuid.uuid()
     logging.info(f"{request_summary(request)} request_id={request_id}")
+    # Taken once: a reload while this request runs does not change it.
+    rt = runtime(http_request)
+    controller = rt.controller
     trail = Trail.start(
-        AUDIT,
+        rt.audit,
         http_request,
         request_id,
         "chat",
@@ -1307,7 +1607,7 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
     language = http_request.headers.get(TRANSCRIBE_LANGUAGE_HEADER)
 
     try:
-        res = await CONTROLLER.acompletion(
+        res = await controller.acompletion(
             model=request.model,
             messages=request.messages,
             transcribe_language=language,
@@ -1375,7 +1675,7 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
         response = JSONResponse({"object": "error", **_error_body(request_id)}, status_code=502)
         return settle(trail, response, "failed", 502, "provider_error")
 
-    logging.info(CONTROLLER.model_counts)
+    logging.info(controller.model_counts)
 
     hidden = getattr(res, "_hidden_params", None)
     path = hidden.get("routellm_path") if isinstance(hidden, dict) else None
@@ -1389,13 +1689,13 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
         trail.record.queue_wait_ms = wait
     principal = getattr(getattr(http_request.state, "principal", None), "principal", None)
     ledger = http_request.app.state.ledger
-    if http_request.app.state.quota is not None:
-        ledger = http_request.app.state.quota.charging(ledger)
+    if rt.quota is not None:
+        ledger = rt.quota.charging(ledger)
 
     if request.stream:
         done = observe_stream_end(
             stream_charger(
-                CONTROLLER,
+                controller,
                 res,
                 principal,
                 trail.stream_done(res) if trail is not None else None,
@@ -1415,7 +1715,7 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
             await res.aclose()
         return settled
 
-    cost = charge_response(CONTROLLER, res, principal, ledger=ledger)
+    cost = charge_response(controller, res, principal, ledger=ledger)
     body = res.model_dump()
     if path is not None:
         body["routellm"] = {"path": path, **cost}
@@ -1462,8 +1762,9 @@ async def create_comparison(request: CompareRequest, http_request: Request):
     streaming only.
     """
     request_id = shortuuid.uuid()
-    trail = Trail.start(AUDIT, http_request, request_id, "compare", _compare_prompt(request))
-    manager = CONTROLLER.comparison
+    rt = runtime(http_request)
+    trail = Trail.start(rt.audit, http_request, request_id, "compare", _compare_prompt(request))
+    manager = rt.controller.comparison
     if manager is None or not manager.config.endpoint:
         response = JSONResponse(ErrorResponse(message="Not found").model_dump(), status_code=404)
         return settle(trail, response, "refused", 404, "not_found")
@@ -1496,7 +1797,7 @@ async def create_comparison(request: CompareRequest, http_request: Request):
         # The class every target is held to: the strictest of the selected
         # routing policy's floor, the declared class and the decision's;
         # and the policy itself, whose tag lists apply to every target.
-        data_class, route_policy = await CONTROLLER.compare_scope(
+        data_class, route_policy = await rt.controller.compare_scope(
             forwarded,
             declared.data_class,
             _attributes(http_request),
@@ -1525,9 +1826,9 @@ async def create_comparison(request: CompareRequest, http_request: Request):
         )
         response = JSONResponse({"object": "error", **_error_body(request_id)}, status_code=502)
         return settle(trail, response, "failed", 502, "provider_error")
-    if http_request.app.state.quota is not None:
+    if rt.quota is not None:
         principal = getattr(http_request.state.principal, "principal", None)
-        http_request.app.state.quota.charge(principal, *compare_usage(body))
+        rt.quota.charge(principal, *compare_usage(body))
     return settle(trail, JSONResponse(content=body), "served", 200)
 
 
@@ -1555,8 +1856,10 @@ async def run_embedding(request: EmbeddingRequest, http_request: Request):
     count = len(request.input) if isinstance(request.input, list) else 1
     summary = f"model={request.model} inputs={count} request_id={request_id}"
     logging.info(f"Received embeddings request: {summary}")
+    # Taken once: a reload while this request runs does not change it.
+    rt = runtime(http_request)
     trail = Trail.start(
-        AUDIT, http_request, request_id, "embeddings", prompt=embedding_prompt(request.input)
+        rt.audit, http_request, request_id, "embeddings", prompt=embedding_prompt(request.input)
     )
     try:
         declared = _declare(SimpleNamespace(metadata=None), http_request)
@@ -1570,7 +1873,7 @@ async def run_embedding(request: EmbeddingRequest, http_request: Request):
 
     try:
         res = await embed(
-            CONTROLLER,
+            rt.controller,
             request,
             declared_class=declared.data_class,
             principal=http_request.state.principal,
@@ -1594,9 +1897,9 @@ async def run_embedding(request: EmbeddingRequest, http_request: Request):
 
     principal = getattr(http_request.state.principal, "principal", None)
     ledger = http_request.app.state.ledger
-    if http_request.app.state.quota is not None:
-        ledger = http_request.app.state.quota.charging(ledger)
-    cost = charge_response(CONTROLLER, res, principal, ledger=ledger)
+    if rt.quota is not None:
+        ledger = rt.quota.charging(ledger)
+    cost = charge_response(rt.controller, res, principal, ledger=ledger)
     body = embedding_body(res, request.encoding_format)
     body["routellm"] = {"path": res._hidden_params["routellm_path"], **cost}
     return settle(trail, JSONResponse(content=body), "served", 200, res=res, **cost)
@@ -1617,9 +1920,10 @@ async def list_models():
     JSONResponse
         An OpenAI model list, `data` sorted by id.
     """
-    tier_names = set(CONTROLLER.endpoints.tier_names())
+    controller = runtime().controller
+    tier_names = set(controller.endpoints.tier_names())
     ids = set(tier_names)
-    ids.update(f"router-{name}-{CONTROLLER.default_threshold}" for name in CONTROLLER.routers)
+    ids.update(f"router-{name}-{controller.default_threshold}" for name in controller.routers)
 
     return JSONResponse(
         content={
@@ -1630,7 +1934,7 @@ async def list_models():
                     "object": "model",
                     "created": SERVER_START,
                     "owned_by": "routellm",
-                    "routellm": _routellm_extension(model_id, tier_names),
+                    "routellm": _routellm_extension(controller, model_id, tier_names),
                 }
                 for model_id in sorted(ids)
             ],
@@ -1638,7 +1942,7 @@ async def list_models():
     )
 
 
-def _routellm_extension(model_id: str, tier_names: set) -> dict:
+def _routellm_extension(controller: Any, model_id: str, tier_names: set) -> dict:
     """Return the additive `routellm` object for one model entry.
 
     A tier id carries the union of what every reachable leaf can do,
@@ -1652,6 +1956,8 @@ def _routellm_extension(model_id: str, tier_names: set) -> dict:
 
     Parameters
     ----------
+    controller : Controller
+        The controller the listing is read from.
     model_id : str
         The id this entry lists.
     tier_names : set[str]
@@ -1663,7 +1969,7 @@ def _routellm_extension(model_id: str, tier_names: set) -> dict:
         The extension object.
     """
     if model_id in tier_names:
-        caps = CONTROLLER._tier_caps.get(model_id, Capabilities())
+        caps = controller._tier_caps.get(model_id, Capabilities())
         return {
             "kind": "tier",
             "capabilities": caps.model_dump(exclude_none=True),
@@ -1672,15 +1978,15 @@ def _routellm_extension(model_id: str, tier_names: set) -> dict:
 
     extension = {"kind": "router"}
 
-    pair = CONTROLLER.default_model_pair
+    pair = controller.default_model_pair
     if pair is not None:
         caps = union(
             [
                 side_capabilities(
                     str(side),
-                    CONTROLLER.endpoints,
-                    CONTROLLER._tier_caps,
-                    CONTROLLER._catalog_records,
+                    controller.endpoints,
+                    controller._tier_caps,
+                    controller._catalog_records,
                 )
                 for side in (pair.strong, pair.weak)
                 if side is not None
@@ -1848,6 +2154,10 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     controller and the other per-request state live at module level, so
     one process serves one app at a time; build several, serve one.
 
+    While it is served from the main thread, SIGHUP reloads the config
+    (`reload_config`). Every request takes the state it runs on once,
+    when it arrives (`runtime`).
+
     Raises
     ------
     ValueError
@@ -1861,7 +2171,10 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     app.state.settings = settings
     app.state.metrics = None
     app.state.quota = None
+    app.state.runtime = None
+    app.state.retired = []
     app.state.state_store = None
+    app.add_middleware(RuntimeSnapshot, state=app.state)
     app.add_middleware(RequestMetrics, state=app.state)
     for exc, handler in EXCEPTION_HANDLERS.items():
         app.add_exception_handler(exc, handler)

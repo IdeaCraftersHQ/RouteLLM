@@ -84,7 +84,8 @@ def _refusal(
     response = _reply(adapter.encode_error(status, error, call), status, headers)
     trail = None
     if call.route.operation == CHAT:
-        trail = Trail.start(call.pipeline.AUDIT, call.http_request, None, "chat")
+        audit = call.pipeline.runtime(call.http_request).audit
+        trail = Trail.start(audit, call.http_request, None, "chat")
     return settle(trail, response, outcome, status, reason)
 
 

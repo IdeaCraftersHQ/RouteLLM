@@ -35,6 +35,9 @@ role-only chunk, before the first chunk with text. While it waits, a
 client that closes the connection is noticed: the stream stops there
 and `dropped` counts it.
 `headers` adds response headers to every successful answer.
+`gate` (a `threading.Event`) holds answers until it is set: a streamed
+`ok` answer after its headers and role-only chunk, a non-streamed
+answer before its first byte. It waits at most `GATE_TIMEOUT` seconds.
 
 Nothing here leaves the loopback interface.
 """
@@ -45,6 +48,9 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+#: Longest a `gate` holds an answer, so a failed test never hangs on it.
+GATE_TIMEOUT = 120.0
 
 
 def _last_text(body) -> str:
@@ -84,6 +90,7 @@ class FakeUpstream:
         self.native = None  # whole non-stream answer (or callable(body) -> answer)
         self.first_delay = 0.0  # seconds between a stream's role chunk and its text
         self.dropped = 0  # streams whose client closed during `first_delay`
+        self.gate = None  # threading.Event holding answers back until set
         self.hits = []  # (path, headers, body)
         fake = self
 
@@ -135,6 +142,8 @@ class FakeUpstream:
                 mode = fake.mode(body) if callable(fake.mode) else fake.mode
                 if fake.delay:
                     time.sleep(fake.delay)
+                if fake.gate is not None and not body.get("stream"):
+                    fake.gate.wait(GATE_TIMEOUT)
                 model = body.get("model", "m")
                 reply = f"hello from {fake.name}"
                 if fake.reply is not None:
@@ -247,10 +256,12 @@ class FakeUpstream:
                         for i in range(0, len(reply), 4):
                             self._event(chunk({"content": reply[i : i + 4]}))
                         self._event(chunk({}, finish="stop"))
-                    elif fake.first_delay:
+                    elif fake.first_delay or fake.gate is not None:
                         self._event(chunk({"role": "assistant", "content": ""}))
-                        if not self._hold(fake.first_delay):
+                        if fake.first_delay and not self._hold(fake.first_delay):
                             return
+                        if fake.gate is not None:
+                            fake.gate.wait(GATE_TIMEOUT)
                         self._event(chunk({"content": reply}))
                         self._event(chunk({}, finish="stop"))
                     else:

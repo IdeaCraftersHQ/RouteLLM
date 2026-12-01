@@ -126,7 +126,7 @@ class Call:
 
     @property
     def controller(self) -> Any:
-        return self.pipeline.CONTROLLER
+        return self.pipeline.runtime(self.http_request).controller
 
     async def models(self) -> list[dict]:
         """The server's model list, as `/v1/models` returns it (`data`)."""

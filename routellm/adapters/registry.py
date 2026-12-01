@@ -62,7 +62,7 @@ def mount_adapters(app, pipeline, found: list[Adapter] | None = None) -> list[Ad
 
     `pipeline` is the module (or object) that owns the chat pipeline:
     it must provide `authenticate`, `refuse_loops`, `run_chat_completion`,
-    `list_models`, `CONTROLLER`, `AUDIT`, `Unauthorized` and `LoopDetected`.
+    `list_models`, `runtime`, `Unauthorized` and `LoopDetected`.
     Routes are hidden from the OpenAPI schema. A method and path claimed
     twice is an error naming both adapters.
     """

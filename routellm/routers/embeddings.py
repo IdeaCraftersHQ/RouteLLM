@@ -20,10 +20,19 @@ gate it.
 
 The controller calls `configure_embeddings` before building its routers
 and its cache. Importing this module builds nothing.
+
+The setting is process-wide unless a `Target` is in scope (`scoped`):
+the server builds each config inside its own target, so a config being
+validated never redirects the embeddings of requests already running,
+and each request embeds through the target of the config it started on.
 """
 
+import contextlib
 import logging
 import os
+from collections.abc import Iterator
+from contextvars import ContextVar
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from routellm.endpoints import EndpointRegistry
@@ -37,9 +46,44 @@ EMBEDDING_ENDPOINT = "embedding"
 LEGACY_ENV_MODEL = "openai/text-embedding-3-small"
 LEGACY_ENV_HOST = "api.openai.com"
 
-_registry: EndpointRegistry | None = None
-_endpoint: str | None = None
-_allow_remote: bool = False
+
+@dataclass
+class Target:
+    """Where embeddings go: the registry, the endpoint name, the fallback flag."""
+
+    registry: EndpointRegistry | None = None
+    endpoint: str | None = None
+    allow_remote: bool = False
+
+
+#: The process-wide target, used when none is in scope.
+_PROCESS = Target()
+_SCOPE: ContextVar[Target | None] = ContextVar("routellm_embedding_target", default=None)
+
+
+def _target() -> Target:
+    return _SCOPE.get() or _PROCESS
+
+
+@contextlib.contextmanager
+def scoped(target: Target | None) -> Iterator[Target | None]:
+    """Use `target` in this context (and threads that copy it); the process-wide one when None."""
+    token = _SCOPE.set(target)
+    try:
+        yield target
+    finally:
+        _SCOPE.reset(token)
+
+
+def current() -> Target:
+    """The target in scope, else the process-wide one."""
+    return _target()
+
+
+def use_process_wide(target: Target) -> None:
+    """Make `target` the one used where no target is in scope."""
+    global _PROCESS
+    _PROCESS = target
 
 
 def configure_embeddings(
@@ -68,8 +112,6 @@ def configure_embeddings(
         prompts to a raw model through the environment, which a strict
         registry exists to prevent.
     """
-    global _registry, _endpoint, _allow_remote
-
     if allow_remote and (strict or (registry is not None and registry.strict_registry)):
         raise ValueError(
             "--allow-remote-embeddings is refused under strict_registry (a loaded "
@@ -78,9 +120,8 @@ def configure_embeddings(
             f"endpoint named {EMBEDDING_ENDPOINT!r} or name one with "
             "`embeddings.endpoint: <endpoint>`, and drop the flag."
         )
-    _registry = registry
-    _endpoint = endpoint
-    _allow_remote = allow_remote
+    target = _target()
+    target.registry, target.endpoint, target.allow_remote = registry, endpoint, allow_remote
 
 
 def reset_embedding_client() -> None:
@@ -90,10 +131,11 @@ def reset_embedding_client() -> None:
 
 def embedding_endpoint_name() -> str | None:
     """Return the registry endpoint embeddings go to, or None when there is none."""
-    if _registry is None:
+    target = _target()
+    if target.registry is None:
         return None
-    name = _endpoint or EMBEDDING_ENDPOINT
-    return name if name in _registry.names() else None
+    name = target.endpoint or EMBEDDING_ENDPOINT
+    return name if name in target.registry.names() else None
 
 
 def require_embeddings(consumers: list[str]) -> str | None:
@@ -117,14 +159,16 @@ def require_embeddings(consumers: list[str]) -> str | None:
         If the configured endpoint is not in the registry, or a
         consumer needs one and there is none and the fallback is off.
     """
-    if _registry is not None and _endpoint and _endpoint not in _registry.names():
+    target = _target()
+    registry, wanted = target.registry, target.endpoint
+    if registry is not None and wanted and wanted not in registry.names():
         raise ValueError(
-            f"`embeddings.endpoint: {_endpoint}` is not a registry endpoint. "
-            f"Configured endpoints: {', '.join(_registry.names()) or '<none>'}"
+            f"`embeddings.endpoint: {wanted}` is not a registry endpoint. "
+            f"Configured endpoints: {', '.join(registry.names()) or '<none>'}"
         )
     name = embedding_endpoint_name()
     if name is not None:
-        endpoint = _registry.get(name)
+        endpoint = registry.get(name)
         logger.info(
             "embeddings via endpoint %s (reach: %s)",
             name,
@@ -133,7 +177,7 @@ def require_embeddings(consumers: list[str]) -> str | None:
         return name
     if not consumers:
         return None
-    if not _allow_remote:
+    if not target.allow_remote:
         raise ValueError(
             f"{', '.join(consumers)} embed(s) prompts and no embedding endpoint is "
             f"configured. Define an endpoint named {EMBEDDING_ENDPOINT!r} under "
@@ -156,12 +200,13 @@ def _env_host() -> str:
 
 def _call_params() -> tuple[str, str | None, str | None, dict]:
     """Return `(model, api_base, api_key, extra)` for one embedding call."""
+    target = _target()
     name = embedding_endpoint_name()
     if name is not None:
-        endpoint = _registry.get(name)
+        endpoint = target.registry.get(name)
         base, key = endpoint.credentials(None, None)
         return endpoint.model, base, key, dict(endpoint.extra)
-    if _allow_remote:
+    if target.allow_remote:
         return (
             LEGACY_ENV_MODEL,
             os.environ.get("OPENAI_BASE_URL"),

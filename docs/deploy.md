@@ -176,3 +176,83 @@ Run by `uvicorn --factory --workers N` directly, the server stops the
 same way but uvicorn's parent process exits with status 0. Detect a
 failed start there with a health check (`GET /health`) rather than the
 exit status, or start it through `python -m routellm.openai_server`.
+
+## Reloading the config
+
+Send the server process `SIGHUP` to reload its config without a
+restart:
+
+```sh
+kill -HUP <server pid>
+```
+
+The whole config is built again exactly as a start builds it: the
+layers are discovered again, layer pinning applies, every section is
+validated and the policy and reachability checks run. Files the config
+names are read again too: the `auth.keys_file` keys, the `policy:`
+file, `quality_from:`. Then:
+
+- **Accepted**: the new config is swapped in at once. Requests that
+  arrive afterwards run on it; a request already running, a stream
+  still being sent included, finishes on the config it started with,
+  priced at the old prices. A key the keys file no longer lists stops
+  working for new requests; one it adds starts working.
+- **Rejected**: the server keeps serving the old config, whole; nothing
+  of the new one applies, and it is not a failed start: the server
+  keeps running and its exit status is not affected. The log names the error a fresh start on that
+  config would fail with:
+  `config reload rejected, still serving the previous config: <error>`.
+
+Every attempt is logged: `config reload: started`, then either the
+rejection or `config reload applied; changed: <sections>`, naming the
+top-level sections that changed (and `auth` or `policy` when only the
+file they name did). Section names only, never values. Logged at INFO
+and ERROR; run with `--verbose` to see INFO.
+
+The build runs beside the requests being served, so they are not held
+up. A signal that arrives while a reload runs is not run alongside it:
+any number of them fold into one more reload after it, which reads the
+config as it is by then.
+
+**What carries over.** Circuit-breaker and rate-limit cooldown state of
+endpoints (and endpoint keys) that are still configured, with the new
+thresholds; an endpoint that was removed loses its state. Session
+bindings, except those to an endpoint that was removed, which are
+dropped so the session is routed afresh. Quota counters (they live in
+the `quota.path` file), the cost ledger, the metrics series, the
+response cache, the `--payment-budget` spend and the `state:` store: it is
+opened once per process, and a reload checks what the new config would
+keep in it against its backend, rejecting a config that needs an atomic
+backend this one is not (a payment or comparison budget, the sticky
+class floor).
+
+**What needs a restart.** Command-line flags, the listen address and
+the worker count are fixed for the life of the process; so are the
+routes. A change to `cache:`, `metrics:`, `state:` or `telemetry:` is not applied:
+the rest of the reload is, and the log says
+`config reload: <sections> changed and needs a restart to take effect`.
+With payments on (`--payment-provider` and a wallet key), a change to
+which endpoints may charge (`pay:`) or to their `max_payment:` rejects
+the reload; restart to change them.
+
+**Secrets.** Endpoint credentials named by `api_key_env` and variables
+interpolated into the config are read from the server process's
+environment, and a signal does not change that environment. A rotated
+key in the environment needs a restart; a changed variable *name* in
+the config, pointing at a variable the process already has, reloads.
+
+**Workers.** With `--workers N` each worker process holds its own config
+and reloads on its own `SIGHUP`. Signal every worker, not the parent:
+
+```sh
+pkill -HUP -P <parent pid>
+```
+
+The parent is uvicorn's supervisor, which handles `SIGHUP` itself by
+restarting every worker: that is a restart, not a reload, and a config
+that fails to start then stops the server. Signal a process only once
+it is serving: before its startup completes, `SIGHUP` still ends it.
+Several replicas behind a load balancer are signalled one by one.
+
+Where the platform has no `SIGHUP` (Windows) there is no reload; the
+server starts and serves as usual.

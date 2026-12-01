@@ -25,6 +25,7 @@ import asyncio
 import logging
 import time
 from collections import deque
+from collections.abc import Callable
 from typing import Any
 
 __all__ = [
@@ -174,6 +175,16 @@ class _Slots:
                 return
         self._give_back()
 
+    def resize(self, limit: int) -> None:
+        """Take `limit` as the bound; slots it adds go to waiters first."""
+        self.limit = limit
+        while self.in_use < self.limit:
+            fut = next((f for f in self.waiters if not f.done()), None)
+            if fut is None:
+                return
+            self.in_use += 1
+            fut.set_result(None)
+
     def _give_back(self) -> None:
         while self.waiters:
             fut = self.waiters.popleft()
@@ -218,6 +229,22 @@ class ConcurrencyLimits:
         if waited >= 0.001:
             logger.debug("endpoint %s: slot taken after %.0f ms", name, waited * 1000)
         return Lease(slots)
+
+    def adopt(self, old: "ConcurrencyLimits", limit_of: Callable[[str], int | None]) -> None:
+        """Take over `old`'s slots of endpoints that still have a limit.
+
+        Used when the config is reloaded. A kept endpoint's slots are the
+        same object, so a request still running on `old` gives its slot
+        back to the count new requests take from, and the bound holds
+        across the overlap; it takes the new `max_concurrency`. An
+        endpoint that is gone, or no longer limited, is left behind:
+        leases taken on it still release into it.
+        """
+        for name, slots in list(old._slots.items()):
+            limit = limit_of(name)
+            if limit is not None:
+                slots.resize(limit)
+                self._slots[name] = slots
 
     def in_use(self, name: str) -> int:
         """Slots of `name` held now; 0 for an endpoint never limited."""

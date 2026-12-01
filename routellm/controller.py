@@ -210,6 +210,7 @@ class Controller:
         allow_remote_embeddings: bool = False,
         transforms: list | None = None,
         session_affinity: SessionAffinityConfig | None = None,
+        cache: Cache | None = None,
         state_store=None,
     ):
         """Initialize controller with routers and configuration.
@@ -253,6 +254,10 @@ class Controller:
             Configuration for circuit breaker and retry logic.
         cache_config : CacheConfig, optional
             Configuration for completion caching.
+        cache : Cache, optional
+            A cache already open, used instead of opening one from
+            `cache_config`, which should then be its config. A reloaded
+            server keeps its cache this way.
         embedding_endpoint : str, optional
             Registry endpoint the `mf` and `sw_ranking` routers and the
             semantic cache embed prompts through; the endpoint named
@@ -397,7 +402,7 @@ class Controller:
         #: `() -> float` in [0, 1) for the weighted key and group draws,
         #: replaceable so tests are exact.
         self.pick_random = random.random
-        self.cache = Cache(cache_config)
+        self.cache = cache if cache is not None else Cache(cache_config)
         self.traffic_manager = traffic_manager or TrafficManager()
         self.extensions = Extensions()
         self.quality_manager = quality_manager or QualityManager()

@@ -7,6 +7,7 @@ pipeline.
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -60,14 +61,15 @@ class Chunk(dict):
 
 
 class Pipeline:
-    CONTROLLER = None
-    AUDIT = None
     Unauthorized = Unauthorized
     LoopDetected = LoopDetected
 
     def __init__(self):
         self.tokens, self.requests, self.done, self.source = [], [], [], None
         self.result = None  # a JSONResponse to return instead of running
+
+    def runtime(self, http_request=None):
+        return SimpleNamespace(controller=None, audit=None)
 
     def authenticate(self, http_request, token):
         self.tokens.append(token)

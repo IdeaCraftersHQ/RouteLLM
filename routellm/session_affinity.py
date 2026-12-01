@@ -182,6 +182,39 @@ class SessionAffinity:
         self.store = BindingStore(config.ttl_s, config.max_sessions)
         self._reach_cache: dict[str, frozenset[str]] = {}
 
+    def adopt(self, old: "SessionAffinity") -> int:
+        """Take over `old`'s bindings that still name something this registry has.
+
+        Used when the config is reloaded. A binding whose endpoint is
+        gone is dropped, never carried: the session is routed afresh. A
+        key the endpoint no longer lists is forgotten, the endpoint
+        kept. Each binding keeps its idle time. Returns how many were
+        dropped.
+        """
+        names = set(self.registry.names())
+        dropped = 0
+        with old.store._lock:
+            items = list(old.store._items.items())
+        with self.store._lock:
+            for key, (seen, binding) in items:
+                if binding.endpoint is not None and binding.endpoint not in names:
+                    dropped += 1
+                    continue
+                keys = {k.name for k in self.registry.keys_for(binding.endpoint or "")}
+                carried = Binding(
+                    endpoint=binding.endpoint,
+                    floors={
+                        level: side
+                        for level, side in binding.floors.items()
+                        if all(n in names or self.registry.has_tier(n) for n in level.split("\0"))
+                    },
+                    key=binding.key if binding.key in keys else None,
+                )
+                self.store._items[key] = (seen, carried)
+            while len(self.store._items) > self.store.max_sessions:
+                self.store._items.popitem(last=False)
+        return dropped
+
     def reach(self, side: str) -> frozenset[str]:
         """Every endpoint `side` can land on: itself, its pool, its subtree."""
         found = self._reach_cache.get(side)

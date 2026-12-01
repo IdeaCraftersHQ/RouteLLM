@@ -174,6 +174,10 @@ class StaticKeyResolver:
     def __len__(self) -> int:
         return len(self._entries)
 
+    def same_keys(self, other: object) -> bool:
+        """Whether `other` resolves exactly the same keys to the same principals."""
+        return isinstance(other, StaticKeyResolver) and self._entries == other._entries
+
     def principals(self) -> list[Principal]:
         """Every principal the map can yield, client ones included, for startup checks."""
         out: list[Principal] = []
