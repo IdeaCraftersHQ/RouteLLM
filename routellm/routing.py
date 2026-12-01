@@ -18,11 +18,12 @@ level, recording where that level's router and threshold came from.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from typing import Any
 
 from routellm import telemetry
 from routellm.endpoints import EndpointRegistry
+from routellm.scoring import Score, run_sync
 from routellm.types import ModelPair
 
 logger = logging.getLogger(__name__)
@@ -254,7 +255,41 @@ def resolve_tier(
     check: Callable[[str, Any], str | None] | None = None,
     error_cls: type = ValueError,
 ) -> tuple[str, list[dict[str, Any]]]:
+    """Walk the tier tree from `tier_name`, running every router inline.
+
+    `walk_tier` driven by `scoring.run_sync`; see `walk_tier` for the
+    parameters, the result and the errors.
+    """
+    return run_sync(
+        walk_tier(
+            tier_name,
+            prompt,
+            inherited,
+            registry,
+            run_router,
+            requirements=requirements,
+            check=check,
+            error_cls=error_cls,
+        )
+    )
+
+
+def walk_tier(
+    tier_name: str,
+    prompt: str,
+    inherited: dict[str, Any],
+    registry: EndpointRegistry,
+    run_router: Callable[[str, float, str], float],
+    *,
+    requirements: Any | None = None,
+    check: Callable[[str, Any], str | None] | None = None,
+    error_cls: type = ValueError,
+) -> Generator[Score, Any, tuple[str, list[dict[str, Any]]]]:
     """Walk the tier tree from `tier_name` down to one endpoint.
+
+    A generator: where a router scores, it yields a `scoring.Score`, so
+    one walk serves the sync driver (`resolve_tier`) and the async one
+    (`scoring.run_async`).
 
     Each level resolves its own router and threshold, runs the router on
     the ORIGINAL prompt, and takes the strong side when the win rate
@@ -281,7 +316,8 @@ def resolve_tier(
     registry : EndpointRegistry
         Registry holding the tiers and endpoints.
     run_router : callable
-        `(router, threshold, prompt, pair) -> (picked, win_rate)`, where
+        `(router, threshold, prompt, pair) -> (picked, win_rate)`, or
+        steps that yield `Score` requests and return that, where
         `win_rate` is None for a router that reports no score. It is
         also where the router name is validated. A third item, a dict,
         is merged into the path entry (a router skipped by a gate says
@@ -319,7 +355,7 @@ def resolve_tier(
 
     gate: list[dict[str, Any]] = []
     if forced is None:
-        picked, win_rate, *gate = telemetry.call_router(
+        picked, win_rate, *gate = yield from telemetry.call_router_steps(
             tier_name,
             run_router,
             level["router"],
@@ -353,7 +389,7 @@ def resolve_tier(
         "parent_router": level["router"],
         "parent_threshold": level["threshold"],
     }
-    leaf, child_path = resolve_tier(
+    leaf, child_path = yield from walk_tier(
         picked,
         prompt,
         child_inherited,

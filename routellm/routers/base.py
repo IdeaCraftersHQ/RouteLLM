@@ -36,9 +36,28 @@ class Router(abc.ABC):
     a prompt should be routed to the strong model. A threshold is applied
     to make the routing decision: if score >= threshold, route to strong;
     otherwise route to weak.
+
+    Two class attributes say what may run at once, for two callers:
+
+    - `NO_PARALLEL` (set by `@no_parallel`) is read by offline batch
+      scoring (`Controller.batch_calculate_win_rate`, evals,
+      calibration): when True, prompts are scored one after another.
+    - `CONCURRENT_SCORING` is read at request time. The server scores
+      off the event loop in worker threads; a router scores one prompt
+      at a time per instance unless its class sets
+      `CONCURRENT_SCORING = True`, which promises that
+      `calculate_strong_win_rate` (and `route`, if overridden) may run
+      on one instance from several threads at once and return what it
+      would have returned alone. Set it only when that holds: no state
+      mutated per call without a lock, and every shared client or model
+      safe to call concurrently.
     """
 
     NO_PARALLEL = False
+
+    #: Whether several requests may score on one instance at the same
+    #: time; see the class docstring. Off unless a router opts in.
+    CONCURRENT_SCORING = False
 
     #: True for a router that embeds each prompt through the embedding
     #: endpoint (`routellm.routers.embeddings.embed`). The controller then

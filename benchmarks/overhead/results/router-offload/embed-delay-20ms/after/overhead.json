@@ -1,0 +1,393 @@
+{
+  "meta": {
+    "date": "2026-12-01T01:10:06+00:00",
+    "command": "python -m benchmarks.overhead --scenarios mf --embed-delay-ms 20 --out /tmp/rlo-mfd-after",
+    "python": "3.12.10",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "cpu_count": 16,
+    "gateway": "create_app + uvicorn defaults (one worker, access log on)",
+    "parameters": {
+      "scenarios": [
+        "mf"
+      ],
+      "modes": [
+        "json",
+        "stream"
+      ],
+      "concurrency": [
+        1,
+        8,
+        16
+      ],
+      "requests": 1000,
+      "warmup": 50,
+      "rounds": 4,
+      "delay_ms": 10.0,
+      "response_bytes": 1024,
+      "stream_chunks": 16,
+      "embed_delay_ms": 20.0
+    },
+    "loadavg_start": [
+      1.78,
+      2.47,
+      2.79
+    ],
+    "loadavg_end": [
+      2.52,
+      2.6,
+      2.79
+    ]
+  },
+  "scenarios": {
+    "mf": {
+      "summary": "trained `mf` router, fake embedding endpoint",
+      "routers": [
+        "mf"
+      ],
+      "config": {
+        "endpoints": {
+          "a": {
+            "model": "openai/bench-a",
+            "api_base": "http://127.0.0.1:60197/v1",
+            "api_key_env": "BENCH_UPSTREAM_KEY",
+            "tags": [
+              "local",
+              "jur:ca"
+            ],
+            "extra": {
+              "max_retries": 0
+            }
+          },
+          "b": {
+            "model": "openai/bench-b",
+            "api_base": "http://127.0.0.1:60197/v1",
+            "api_key_env": "BENCH_UPSTREAM_KEY",
+            "tags": [
+              "local",
+              "jur:ca"
+            ],
+            "extra": {
+              "max_retries": 0
+            }
+          },
+          "embedding": {
+            "model": "openai/bench-embed",
+            "api_base": "http://127.0.0.1:60197/v1",
+            "api_key_env": "BENCH_UPSTREAM_KEY",
+            "tags": [
+              "local",
+              "jur:ca"
+            ],
+            "extra": {
+              "max_retries": 0
+            }
+          }
+        },
+        "tiers": {
+          "default": {
+            "router": "mf",
+            "threshold": 0.5,
+            "strong": "a",
+            "weak": "b"
+          }
+        },
+        "mf": {
+          "checkpoint_path": "routellm/mf_gpt4_augmented"
+        }
+      },
+      "loadavg_start": [
+        1.78,
+        2.47,
+        2.79
+      ],
+      "runs": [
+        {
+          "mode": "json",
+          "concurrency": 1,
+          "direct": {
+            "requests": 1000,
+            "latency": {
+              "p50": 14.615,
+              "p95": 16.186,
+              "p99": 17.448,
+              "mean": 14.669
+            },
+            "first_chunk": null,
+            "rps": 68.2,
+            "errors": 0,
+            "first_error": null
+          },
+          "gateway": {
+            "requests": 1000,
+            "latency": {
+              "p50": 57.536,
+              "p95": 61.667,
+              "p99": 65.845,
+              "mean": 57.267
+            },
+            "first_chunk": null,
+            "rps": 17.5,
+            "errors": 0,
+            "first_error": null
+          },
+          "added": {
+            "latency": {
+              "p50": 42.921,
+              "p95": 45.481,
+              "p99": 48.397,
+              "mean": 42.598
+            },
+            "first_chunk": null
+          }
+        },
+        {
+          "mode": "json",
+          "concurrency": 8,
+          "direct": {
+            "requests": 1000,
+            "latency": {
+              "p50": 13.304,
+              "p95": 15.686,
+              "p99": 16.561,
+              "mean": 13.43
+            },
+            "first_chunk": null,
+            "rps": 582.0,
+            "errors": 0,
+            "first_error": null
+          },
+          "gateway": {
+            "requests": 1000,
+            "latency": {
+              "p50": 51.886,
+              "p95": 61.585,
+              "p99": 84.084,
+              "mean": 52.911
+            },
+            "first_chunk": null,
+            "rps": 148.6,
+            "errors": 0,
+            "first_error": null
+          },
+          "added": {
+            "latency": {
+              "p50": 38.582,
+              "p95": 45.899,
+              "p99": 67.523,
+              "mean": 39.481
+            },
+            "first_chunk": null
+          }
+        },
+        {
+          "mode": "json",
+          "concurrency": 16,
+          "direct": {
+            "requests": 1000,
+            "latency": {
+              "p50": 11.145,
+              "p95": 18.97,
+              "p99": 24.509,
+              "mean": 12.277
+            },
+            "first_chunk": null,
+            "rps": 1261.3,
+            "errors": 0,
+            "first_error": null
+          },
+          "gateway": {
+            "requests": 1000,
+            "latency": {
+              "p50": 88.791,
+              "p95": 128.108,
+              "p99": 158.959,
+              "mean": 91.295
+            },
+            "first_chunk": null,
+            "rps": 171.0,
+            "errors": 0,
+            "first_error": null
+          },
+          "added": {
+            "latency": {
+              "p50": 77.646,
+              "p95": 109.138,
+              "p99": 134.45,
+              "mean": 79.018
+            },
+            "first_chunk": null
+          }
+        },
+        {
+          "mode": "stream",
+          "concurrency": 1,
+          "direct": {
+            "requests": 1000,
+            "latency": {
+              "p50": 15.935,
+              "p95": 18.011,
+              "p99": 19.796,
+              "mean": 16.005
+            },
+            "first_chunk": {
+              "p50": 14.715,
+              "p95": 16.421,
+              "p99": 17.711,
+              "mean": 14.791
+            },
+            "rps": 62.4,
+            "errors": 0,
+            "first_error": null
+          },
+          "gateway": {
+            "requests": 1000,
+            "latency": {
+              "p50": 57.835,
+              "p95": 62.508,
+              "p99": 65.171,
+              "mean": 57.74
+            },
+            "first_chunk": {
+              "p50": 50.159,
+              "p95": 54.846,
+              "p99": 57.315,
+              "mean": 50.333
+            },
+            "rps": 17.3,
+            "errors": 0,
+            "first_error": null
+          },
+          "added": {
+            "latency": {
+              "p50": 41.9,
+              "p95": 44.497,
+              "p99": 45.375,
+              "mean": 41.735
+            },
+            "first_chunk": {
+              "p50": 35.444,
+              "p95": 38.425,
+              "p99": 39.604,
+              "mean": 35.542
+            }
+          }
+        },
+        {
+          "mode": "stream",
+          "concurrency": 8,
+          "direct": {
+            "requests": 1000,
+            "latency": {
+              "p50": 13.108,
+              "p95": 15.334,
+              "p99": 16.359,
+              "mean": 13.181
+            },
+            "first_chunk": {
+              "p50": 12.767,
+              "p95": 14.851,
+              "p99": 15.903,
+              "mean": 12.833
+            },
+            "rps": 596.9,
+            "errors": 0,
+            "first_error": null
+          },
+          "gateway": {
+            "requests": 1000,
+            "latency": {
+              "p50": 70.843,
+              "p95": 89.751,
+              "p99": 110.01,
+              "mean": 72.148
+            },
+            "first_chunk": {
+              "p50": 63.656,
+              "p95": 81.68,
+              "p99": 100.947,
+              "mean": 64.922
+            },
+            "rps": 109.4,
+            "errors": 0,
+            "first_error": null
+          },
+          "added": {
+            "latency": {
+              "p50": 57.735,
+              "p95": 74.417,
+              "p99": 93.651,
+              "mean": 58.967
+            },
+            "first_chunk": {
+              "p50": 50.889,
+              "p95": 66.829,
+              "p99": 85.044,
+              "mean": 52.089
+            }
+          }
+        },
+        {
+          "mode": "stream",
+          "concurrency": 16,
+          "direct": {
+            "requests": 1000,
+            "latency": {
+              "p50": 11.413,
+              "p95": 18.948,
+              "p99": 22.085,
+              "mean": 12.452
+            },
+            "first_chunk": {
+              "p50": 11.175,
+              "p95": 17.913,
+              "p99": 21.927,
+              "mean": 12.179
+            },
+            "rps": 1234.7,
+            "errors": 0,
+            "first_error": null
+          },
+          "gateway": {
+            "requests": 1000,
+            "latency": {
+              "p50": 128.494,
+              "p95": 177.515,
+              "p99": 214.307,
+              "mean": 133.008
+            },
+            "first_chunk": {
+              "p50": 116.556,
+              "p95": 162.762,
+              "p99": 199.968,
+              "mean": 121.167
+            },
+            "rps": 118.0,
+            "errors": 0,
+            "first_error": null
+          },
+          "added": {
+            "latency": {
+              "p50": 117.081,
+              "p95": 158.567,
+              "p99": 192.222,
+              "mean": 120.556
+            },
+            "first_chunk": {
+              "p50": 105.381,
+              "p95": 144.849,
+              "p99": 178.041,
+              "mean": 108.988
+            }
+          }
+        }
+      ],
+      "loadavg_end": [
+        2.52,
+        2.6,
+        2.79
+      ],
+      "status": "measured"
+    }
+  }
+}

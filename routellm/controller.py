@@ -13,6 +13,7 @@ import random
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -66,9 +67,10 @@ from routellm.routing import (
     forced_side,
     parse_model_name,
     resolve_level,
-    resolve_tier,
     sibling_of,
+    walk_tier,
 )
+from routellm.scoring import Score, Scorer, run_async, run_sync
 from routellm.session_affinity import SessionAffinity, SessionAffinityConfig, Steer
 from routellm.streaming import RoutedStream, assemble_stream
 from routellm.strict import check_pair, check_strict_registry
@@ -361,6 +363,8 @@ class Controller:
         self.progress_bar = progress_bar
         # Default worker count for `batch_calculate_win_rate`; None = pool default.
         self.max_workers: int | None = None
+        # Runs router scoring in worker threads on the async path.
+        self._scorer = Scorer()
         self.middleware = middleware or []
         self.decision = decision
         if decision is not None:
@@ -986,8 +990,12 @@ class Controller:
         pair: ModelPair,
         data_class: str | None = None,
         route_policy: str | None = None,
-    ) -> tuple[str, float | None] | tuple[str, float | None, dict[str, str]]:
+    ) -> Generator[Score, Any, tuple[str, float | None] | tuple[str, float | None, dict[str, str]]]:
         """Run one router over one pair and report what it picked.
+
+        Walk steps (see `routellm.scoring`): the router's own call is
+        yielded as a `Score`, so the async path runs it off the event
+        loop; the checks before it run wherever the walk runs.
 
         Delegates to `Router.route_with_score`, which scores the prompt
         once and keeps the pick and the score consistent. A router that
@@ -1039,12 +1047,12 @@ class Controller:
         # `route`; they decide for themselves and report no score.
         scored = getattr(instance, "route_with_score", None)
         if scored is None:
-            return instance.route(prompt, threshold, pair), None
+            return (yield Score(instance, instance.route, (prompt, threshold, pair))), None
 
         # A model-backed router may score with numpy (`numpy.float32`),
         # which json refuses; the path goes into the response body, the
         # trace and the metrics, so the score is a builtin float from here.
-        picked, win_rate = scored(prompt, threshold, pair)
+        picked, win_rate = yield Score(instance, scored, (prompt, threshold, pair))
         return picked, None if win_rate is None else float(win_rate)
 
     def _transcriber_for(
@@ -1183,7 +1191,37 @@ class Controller:
         route_record=None,
         steer: Steer | None = None,
     ) -> tuple[str, list[dict[str, Any]], ModelPair | None]:
+        """`_route_steps` with every router run inline; see there."""
+        return run_sync(
+            self._route_steps(
+                prompt,
+                kwargs,
+                tier,
+                router,
+                threshold,
+                reqs,
+                decision=decision,
+                route_record=route_record,
+                steer=steer,
+            )
+        )
+
+    def _route_steps(
+        self,
+        prompt: str,
+        kwargs: dict[str, Any],
+        tier: str | None,
+        router: str | None,
+        threshold: float | None,
+        reqs=None,
+        decision=None,
+        route_record=None,
+        steer: Steer | None = None,
+    ) -> Generator[Score, Any, tuple[str, list[dict[str, Any]], ModelPair | None]]:
         """Choose one endpoint for a prompt and record how it was chosen.
+
+        Walk steps (see `routellm.scoring`): `_route` drives them inline,
+        `acompletion` awaits each router call in a worker thread.
 
         A middleware may first name the tier to enter, which replaces
         the addressed one when that one accepts intent routing. A
@@ -1254,7 +1292,7 @@ class Controller:
             pair_from = "middleware"
 
         if overridden is None and tier is not None:
-            picked, path = resolve_tier(
+            picked, path = yield from walk_tier(
                 tier,
                 prompt,
                 inherited,
@@ -1312,7 +1350,7 @@ class Controller:
 
         gate: list[dict[str, str]] = []
         if forced is None:
-            picked, win_rate, *gate = telemetry.call_router(
+            picked, win_rate, *gate = yield from telemetry.call_router_steps(
                 None, run, level["router"], level["threshold"], prompt, pair
             )
         else:
@@ -2536,17 +2574,21 @@ class Controller:
 
         # 1. Route: traffic rules and middleware bypass the tree, a tier
         #    walks it, and a bare pair routes flat. Each side is checked
-        #    for fitness and class before its router runs.
-        routed_model, path, effective_pair = self._route(
-            prompt,
-            kwargs,
-            tier,
-            router,
-            threshold,
-            reqs,
-            decision=decision,
-            route_record=route_record,
-            steer=steer,
+        #    for fitness and class before its router runs. Only the
+        #    routers' own calls leave the event loop.
+        routed_model, path, effective_pair = await run_async(
+            self._route_steps(
+                prompt,
+                kwargs,
+                tier,
+                router,
+                threshold,
+                reqs,
+                decision=decision,
+                route_record=route_record,
+                steer=steer,
+            ),
+            self._scorer,
         )
         area = self._area_of(path)
 

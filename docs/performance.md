@@ -5,6 +5,8 @@ latency and throughput cost of putting the RouteLLM server between a
 client and a model. Every figure below comes from one run of the
 harness in `benchmarks/overhead/`, and the raw results of that run are
 in `benchmarks/overhead/results/` (`overhead.json`, `overhead.md`).
+The section "After: router scoring off the event loop" adds later runs,
+with their own raw results.
 
 ## What is measured
 
@@ -254,6 +256,100 @@ connections (about 110 ms at 8, 230 ms at 16).
   That is fixed (the controller now turns every router score into a
   builtin float); the `bert` non-stream rows here were measured after
   the fix, in the same run as everything else.
+
+## After: router scoring off the event loop
+
+The tables above are the "before". Since then the async request path
+(`Controller.acompletion`, which the server uses) runs only the router's
+own scoring call in a worker thread; traffic rules, middleware, policy
+and capability checks, session steering and span bookkeeping stay on the
+event loop, and the sync `Controller.completion` path still scores
+inline. A router scores one prompt at a time per instance unless its
+class sets `CONCURRENT_SCORING = True`; `bert`, `mf` and `sw_ranking` do,
+`random` and `causal_llm` do not (see `routellm/routers/base.py`).
+
+To compare like with like, the "before" here was measured again in the
+same session as the "after", on the same machine (the one described
+above), from the parent commit's tree, with the same parameters as the
+run above and `--scenarios random mf bert`. Raw results are in
+`benchmarks/overhead/results/router-offload/`: `before/` and `after/`
+for the table below, `repeat/` (mf and random again, back to back),
+`bert-c1/` (bert at one connection again, back to back) and
+`embed-delay-20ms/` (mf with `--embed-delay-ms 20`).
+
+- Date: 2026-12-01 (UTC). Load average (1, 5, 15 min): before run
+  4.66 / 4.07 / 3.43 at start, 3.81 / 3.50 / 3.30 at end; after run
+  2.57 / 3.10 / 2.97 at start, 5.78 / 4.23 / 3.47 at end. The machine was
+  still shared with other work, less than during the first run.
+- Every request succeeded (0 errors) in every run.
+
+All times in milliseconds; each cell is before → after.
+
+| scenario | mode | conc | added p50 | added p95 | added p99 | gateway req/s |
+|---|---|---|---|---|---|---|
+| bert | json | 1 | 14.04 → 15.87 | 14.40 → 19.59 | 15.76 → 37.40 | 36 → 33 |
+| bert | json | 8 | 110.61 → 56.21 | 138.34 → 72.37 | 153.29 → 99.60 | 64 → 111 |
+| bert | json | 16 | 235.80 → 153.81 | 277.28 → 182.62 | 296.00 → 189.91 | 64 → 94 |
+| bert | stream | 1 | 15.79 → 19.45 | 15.39 → 25.82 | 15.51 → 39.69 | 32 → 28 |
+| bert | stream | 8 | 137.21 → 82.81 | 164.91 → 99.13 | 202.50 → 109.64 | 52 → 83 |
+| bert | stream | 16 | 286.05 → 195.68 | 325.53 → 233.87 | 375.27 → 306.15 | 53 → 75 |
+| mf | json | 1 | 6.07 → 5.91 | 6.40 → 6.52 | 6.75 → 7.04 | 50 → 50 |
+| mf | json | 8 | 24.66 → 25.33 | 33.24 → 33.99 | 40.49 → 41.91 | 210 → 203 |
+| mf | json | 16 | 57.12 → 60.62 | 62.79 → 89.33 | 116.78 → 116.91 | 228 → 207 |
+| mf | stream | 1 | 4.95 → 5.92 | 4.89 → 5.41 | 6.12 → 6.97 | 49 → 46 |
+| mf | stream | 8 | 46.88 → 50.00 | 55.43 → 73.96 | 113.87 → 120.43 | 131 → 120 |
+| mf | stream | 16 | 108.08 → 125.04 | 129.72 → 159.84 | 186.38 → 174.82 | 128 → 112 |
+| random | json | 1 | 5.60 → 5.72 | 7.72 → 7.52 | 9.04 → 7.05 | 50 → 50 |
+| random | json | 8 | 3.59 → 4.22 | 8.77 → 8.16 | 11.23 → 16.58 | 465 → 455 |
+| random | json | 16 | 17.39 → 19.10 | 14.27 → 18.47 | 11.53 → 15.68 | 555 → 515 |
+| random | stream | 1 | 4.85 → 4.95 | 5.22 → 4.77 | 5.72 → 4.87 | 50 → 50 |
+| random | stream | 8 | 30.37 → 30.84 | 36.04 → 35.35 | 76.40 → 77.22 | 180 → 179 |
+| random | stream | 16 | 65.42 → 64.12 | 117.25 → 86.27 | 126.60 → 110.86 | 194 → 202 |
+
+mf with a slower embedding service (`--embed-delay-ms 20`, otherwise the
+same parameters; before and after back to back):
+
+| scenario | mode | conc | added p50 | added p95 | added p99 | gateway req/s |
+|---|---|---|---|---|---|---|
+| mf | json | 1 | 42.86 → 42.92 | 45.71 → 45.48 | 50.86 → 48.40 | 17 → 18 |
+| mf | json | 8 | 277.00 → 38.58 | 343.59 → 45.90 | 412.36 → 67.52 | 28 → 149 |
+| mf | json | 16 | 562.90 → 77.65 | 662.17 → 109.14 | 762.47 → 134.45 | 28 → 171 |
+| mf | stream | 1 | 42.18 → 41.90 | 45.16 → 44.50 | 46.20 → 45.38 | 17 → 17 |
+| mf | stream | 8 | 276.66 → 57.73 | 333.87 → 74.42 | 371.68 → 93.65 | 27 → 109 |
+| mf | stream | 16 | 568.18 → 117.08 | 622.32 → 158.57 | 730.42 → 192.22 | 28 → 118 |
+
+**bert no longer serialises the process.** At 8 connections added
+latency halves (p50 111 → 56 ms JSON, 137 → 83 ms stream) and throughput
+rises from 64 to 111 req/s (JSON) and 52 to 83 req/s (stream); at 16,
+p50 falls by a third and throughput rises by about 45%. It does not
+scale linearly: each inference already runs on torch's own thread pool,
+and 16 concurrent inferences on 16 cores compete for the same cores, so
+16 connections get less throughput than 8. The one-connection rows
+above are 2–4 ms worse after, with a p99 near 40 ms; that run ended
+with the load average rising to 5.8. Measured again back to back on a
+quieter machine (`bert-c1/`, load average 1.7–2.7), one connection is
+the same before and after: added p50 14.19 → 14.18 ms (JSON) and
+15.89 → 15.72 ms (stream), 34 and 32 req/s both times.
+
+**mf with an instant embedding is slightly slower; with a real one it
+is much faster.** Against the harness's instant fake, an mf score is
+almost all Python (LiteLLM building and parsing the embedding call),
+which holds the GIL whichever thread runs it, so moving it to a worker
+thread adds a hand-off and wins nothing: about 10% less throughput at
+16 connections, confirmed by the back-to-back repeat (`repeat/`:
+225 → 201 req/s JSON, 130 → 124 stream). With 20 ms of embedding
+latency the picture reverses: before, the sync embedding call held the
+event loop for the whole round trip, so the process served about
+28 req/s at any concurrency; after, the waits overlap: 149 req/s at 8
+connections and 171 at 16, and added p50 at 16 falls from 563 to 78 ms.
+A real embedding service is a network call, so this is the case that
+matters in deployment.
+
+**Routers that only do arithmetic pay a small hand-off.** `random`
+scores in microseconds; after, each score still goes through a worker
+thread. Within noise at 1 and 8 connections; at 16 (JSON), where the
+process is saturated, about 6–7% less throughput in both the main run
+and the repeat (555 → 515, 551 → 518 req/s). Streams are unchanged.
 
 ## The Triton ONNX export under `models/`
 

@@ -23,6 +23,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from routellm.scoring import run_sync, steps_of
+
 logger = logging.getLogger(__name__)
 
 TELEMETRY_HINT = "telemetry.enabled needs OpenTelemetry: pip install 'routellm[telemetry]'"
@@ -277,8 +279,18 @@ async def decide(classify):
 
 def call_router(tier: str | None, run, router: str, threshold: float, prompt: str, pair):
     """Call `run(router, threshold, prompt, pair)` inside a router span."""
+    return run_sync(call_router_steps(tier, run, router, threshold, prompt, pair))
+
+
+def call_router_steps(tier: str | None, run, router: str, threshold: float, prompt: str, pair):
+    """`call_router` as walk steps: `run` may yield `Score` requests (see `routellm.scoring`).
+
+    The span opens before the router is asked and closes once its result
+    is back, whichever driver runs the steps, so it covers the score
+    whether it ran inline or in a worker thread.
+    """
     if _tracer is None:
-        return run(router, threshold, prompt, pair)
+        return (yield from steps_of(run, router, threshold, prompt, pair))
     attrs = {
         "routellm.tier": tier,
         "routellm.router.name": router,
@@ -286,7 +298,7 @@ def call_router(tier: str | None, run, router: str, threshold: float, prompt: st
     }
     name = f"routellm.route {router}"
     with _tracer.start_as_current_span(name, attributes=_clean(attrs)) as span:
-        result = run(router, threshold, prompt, pair)
+        result = yield from steps_of(run, router, threshold, prompt, pair)
         picked, win_rate, *extra = result
         side = "strong" if picked == pair.strong else "weak" if picked == pair.weak else None
         notes = extra[0] if extra else {}

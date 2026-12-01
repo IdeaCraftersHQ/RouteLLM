@@ -153,8 +153,13 @@ class BERTRouter(Router):
     classification. Converts multi-class probabilities to binary routing
     scores by summing probabilities of "hard" classes.
 
-    Non-parallelizable: maintains model state during inference.
+    Non-parallelizable in batch scoring (`no_parallel`). At request time
+    one instance scores concurrently: inference runs under `no_grad` on a
+    model in eval mode and mutates nothing, and the constructor makes the
+    tokenizer's one mutation (see `_tokenize`).
     """
+
+    CONCURRENT_SCORING = True
 
     def __init__(
         self,
@@ -177,6 +182,14 @@ class BERTRouter(Router):
             checkpoint_path, num_labels=num_labels
         )
         self.tokenizer = AutoTokenizer.from_pretrained(checkpoint_path)
+        self._tokenize("")
+
+    def _tokenize(self, prompt):
+        # A fast tokenizer's first call with these options turns padding
+        # on in the shared Rust tokenizer, a write; every later call finds
+        # it set and only reads. Making that call in the constructor keeps
+        # the write away from concurrent scores.
+        return self.tokenizer(prompt, return_tensors="pt", padding=True, truncation=True)
 
     def calculate_strong_win_rate(self, prompt):
         """Calculate strong model win rate using BERT classification.
@@ -196,7 +209,7 @@ class BERTRouter(Router):
         """
         import torch
 
-        inputs = self.tokenizer(prompt, return_tensors="pt", padding=True, truncation=True)
+        inputs = self._tokenize(prompt)
         with torch.no_grad():
             outputs = self.model(**inputs)
             logits = outputs.logits.numpy()[0]
@@ -215,8 +228,12 @@ class SWRankingRouter(Router):
     Finds similar conversations in arena battle dataset using embeddings,
     then computes Elo-based win rates weighted by similarity. Routes based
     on expected strong model win rate relative to weak model.
+
+    Scores concurrently at request time: a score reads the battle frame
+    and embeddings and fits a fresh regression, mutating nothing shared.
     """
 
+    CONCURRENT_SCORING = True
     requires_embedding = True
 
     def __init__(
@@ -335,8 +352,13 @@ class MatrixFactorizationRouter(Router):
     Factorizes model-text interactions into latent embeddings, then predicts
     win rates for model pairs given prompts.
 
-    Non-parallelizable: maintains model state during inference.
+    Non-parallelizable in batch scoring (`no_parallel`). At request time
+    one instance scores concurrently: the prediction runs under `no_grad`
+    on a model in eval mode, and the embedding call shares only litellm's
+    client.
     """
+
+    CONCURRENT_SCORING = True
 
     def __init__(
         self,

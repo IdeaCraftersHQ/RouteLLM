@@ -184,13 +184,13 @@ def test_decision_lands_on_path_and_context(patched):
 def test_context_var_visible_to_routing(patched, monkeypatch):
     seen = []
     ctrl, _calls, fake = controller(build(), answer("private", "code"))
-    orig = ctrl._route
+    orig = ctrl._route_steps
 
     def spy(*a, **k):
         seen.append(current_decision())
         return orig(*a, **k)
 
-    ctrl._route = spy
+    ctrl._route_steps = spy
     patched(fake)
     asyncio.run(ctrl.acompletion(model="router-default", messages=MSG))
     assert seen[0].data_class == "private"

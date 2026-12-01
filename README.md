@@ -1469,6 +1469,15 @@ register_router("myrouter", MyRouterClass)
 
 A plugin that fails to import is skipped with a warning and shown in the error when its name is requested.
 
+The server scores prompts in worker threads, off the event loop, and by default one prompt at a time per router instance. A router that is safe to score from several threads at once on one instance — no per-call state mutated without a lock, every model and client it shares safe to call concurrently, the same score as when called alone — opts in with a class attribute:
+
+```python
+class MyRouter(Router):
+    CONCURRENT_SCORING = True
+```
+
+`bert`, `mf` and `sw_ranking` opt in; `causal_llm` and `random` do not. `NO_PARALLEL` (`@no_parallel`) is separate: it only tells offline batch scoring (evals, calibration) to score one prompt after another.
+
 ### How a router embeds a prompt
 
 A router that embeds the prompt before scoring it — `mf` and `sw_ranking` do — sets `requires_embedding = True` and calls `embed(text)` from `routellm/routers/embeddings.py` inside the method that embeds:
