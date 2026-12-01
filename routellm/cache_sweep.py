@@ -8,6 +8,10 @@ process, started and stopped with the app's lifespan. It calls
 event loop never waits on the database. The cache outlives a config
 reload, and so does its sweeper.
 
+The same task writes the recency of the process's cache hits every
+`cache_recency.FLUSH_INTERVAL` seconds, and once more when stopped, so
+shutdown loses no recorded use.
+
 Several processes sharing one file each run their own. A pass that
 finds nothing expired only reads; one that does deletes in small
 transactions that serialize on SQLite's write lock, so two sweepers
@@ -18,6 +22,8 @@ import asyncio
 import contextlib
 import logging
 
+from routellm import cache_recency
+
 logger = logging.getLogger(__name__)
 
 #: Seconds between two sweeps of one process. An expired entry stays on
@@ -25,20 +31,37 @@ logger = logging.getLogger(__name__)
 SWEEP_INTERVAL = 60.0
 
 
-async def run(cache) -> None:
-    """Sweep `cache` every `SWEEP_INTERVAL` seconds until cancelled.
+async def _every(interval, work, what: str) -> None:
+    """Run `work` in a worker thread every `interval()` seconds until cancelled.
 
     A failed pass is logged and the next one tries again.
     """
     while True:
-        await asyncio.sleep(SWEEP_INTERVAL)
+        await asyncio.sleep(interval())
         try:
-            removed = await asyncio.to_thread(cache.sweep)
+            done = await asyncio.to_thread(work)
         except Exception as exc:
-            logger.warning("cache sweep failed: %s: %s", type(exc).__name__, exc)
+            logger.warning("cache %s failed: %s: %s", what, type(exc).__name__, exc)
             continue
-        if removed:
-            logger.debug("cache sweep removed %d expired entries", removed)
+        if done:
+            logger.debug("cache %s: %d entries", what, done)
+
+
+async def run(cache) -> None:
+    """Sweep `cache` every `SWEEP_INTERVAL` seconds and write its hits' recency
+    every `cache_recency.FLUSH_INTERVAL` seconds, until cancelled; then
+    write the recency once more.
+    """
+    try:
+        await asyncio.gather(
+            _every(lambda: SWEEP_INTERVAL, cache.sweep, "sweep"),
+            _every(lambda: cache_recency.FLUSH_INTERVAL, cache.flush_recency, "recency flush"),
+        )
+    finally:
+        try:
+            await asyncio.to_thread(cache.flush_recency)
+        except Exception as exc:
+            logger.warning("cache recency flush at stop failed: %s: %s", type(exc).__name__, exc)
 
 
 def start(cache) -> "asyncio.Task | None":
@@ -49,7 +72,7 @@ def start(cache) -> "asyncio.Task | None":
 
 
 async def stop(task: "asyncio.Task | None") -> None:
-    """Cancel the sweeper and wait for it to finish.
+    """Cancel the sweeper and wait for it to finish, final flush included.
 
     A pass already running in its thread completes on its own; it is
     bounded (`cache_store.SWEEP_LIMIT` rows).

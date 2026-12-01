@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from routellm import cache_store
+from routellm import cache_recency, cache_store
 from routellm.cache_config import CacheConfig
 from routellm.cache_index import VectorIndex
 from routellm.cache_keys import cache_namespace, context_key, conversation_key
@@ -37,7 +37,8 @@ class Cache:
     similarity lookup. Implements both sync and async interfaces. The
     store is bounded by `max_entries` and `max_bytes` (least recently
     used first), sheds expired rows in batches on writes and in `sweep`,
-    and finds semantic matches through a per-process `VectorIndex`.
+    and finds semantic matches through a per-process `VectorIndex`. A
+    hit's use is kept in memory and written later (`flush_recency`).
     """
 
     def __init__(self, config: CacheConfig = None):
@@ -53,6 +54,7 @@ class Cache:
         self._index_lock = threading.Lock()
         self._now = time.time
         self._local = threading.local()
+        self.recency = cache_recency.Pending()
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -161,6 +163,19 @@ class Cache:
             if removed < batch:
                 break
         return total
+
+    def flush_recency(self) -> int:
+        """Write the uses of entries this process has served; return how many.
+
+        A hit only notes its key in memory (`cache_recency`), so it never
+        waits on the write lock. The server calls this every
+        `cache_recency.FLUSH_INTERVAL` seconds and at shutdown; `put`
+        writes pending uses too. Without the server, call it yourself
+        before leaving if other processes share the file.
+        """
+        if not self.config.enabled or not len(self.recency):
+            return 0
+        return cache_recency.flush(self._connect(), self.recency)
 
     def _get_key(
         self, prompt: str, model: str, params: dict[str, Any], namespace: str | None = None
@@ -299,7 +314,8 @@ class Cache:
             logger.debug("Cache entry expired")
             self._delete(conn, [key])
             return None
-        cache_store.touch(conn, key)
+        if self.recency.record(key):
+            cache_recency.flush_soon(self)
         return json.loads(response_str)
 
     def _delete(self, conn: sqlite3.Connection, keys: list[str]) -> None:
@@ -363,7 +379,8 @@ class Cache:
     ):
         """Store completion in cache.
 
-        In the same transaction: replaces any entry under the same key,
+        In the same transaction: writes this process's pending hits
+        (`flush_recency`), replaces any entry under the same key,
         removes up to `cache_store.EXPIRE_BATCH` expired rows, and evicts
         least recently used rows until the store is within its caps. An
         entry larger than `max_bytes` on its own is not stored.
@@ -404,7 +421,7 @@ class Cache:
             return
         now = self._now()
         conn = self._connect()
-        with cache_store.write(conn):
+        with cache_recency.write_with(conn, self.recency):
             conn.execute(cache_store.DELETE_KEY_SQL, (key,))
             conn.execute(
                 "INSERT INTO completion_cache "

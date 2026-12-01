@@ -4,8 +4,9 @@ The table holds one row per cached completion. Triggers keep a one-row
 `cache_meta` table in step with it whoever writes, any connection or
 process: the entry count, the payload bytes (prompt, response and
 embedding), a logical `clock`, and a count of deletions. Every insert
-takes the next clock value as its `seq` and its `last_used`; a hit
-takes the next one as its `last_used`. Every deletion is appended to
+takes the next clock value as its `seq` and its `last_used`; hits,
+recorded in memory and written in batches (`cache_recency`), take the
+next ones as their `last_used`. Every deletion is appended to
 `cache_deleted`, a short log the in-memory vector index of each process
 reads to drop what another process evicted, expired or invalidated.
 
@@ -115,10 +116,9 @@ INVALIDATE_SQL = (
     "DELETE FROM completion_cache WHERE rowid IN (SELECT rowid FROM completion_cache "
     "WHERE ns = ? LIMIT ?)"
 )
-TOUCH_SQL = (
-    "UPDATE completion_cache SET last_used = (SELECT clock FROM cache_meta WHERE id = 1) "
-    "WHERE key = ?"
-)
+CLOCK_SQL = "SELECT clock FROM cache_meta WHERE id = 1"
+ADVANCE_SQL = "UPDATE cache_meta SET clock = clock + ? WHERE id = 1"
+USED_SQL = "UPDATE completion_cache SET last_used = ? WHERE key = ?"
 LOOKUP_SQL = "SELECT response, created_at FROM completion_cache WHERE key = ?"
 ANY_EXPIRED_SQL = "SELECT 1 FROM completion_cache WHERE created_at < ? LIMIT 1"
 
@@ -130,7 +130,7 @@ WRITE_PATH_SQL = (
     DELETE_ROWID_SQL,
     DELETE_KEY_SQL,
     INVALIDATE_SQL,
-    TOUCH_SQL,
+    USED_SQL,
     LOOKUP_SQL,
     ANY_EXPIRED_SQL,
 )
@@ -278,14 +278,3 @@ def invalidate_batch(conn: sqlite3.Connection, namespace: str, limit: int) -> in
         removed = conn.execute(INVALIDATE_SQL, (namespace, limit)).rowcount
         prune_log(conn)
     return removed
-
-
-def touch(conn: sqlite3.Connection, key: str) -> None:
-    """Record a hit: the row takes the next clock value as its last use."""
-    try:
-        with write(conn):
-            conn.execute("UPDATE cache_meta SET clock = clock + 1 WHERE id = 1")
-            conn.execute(TOUCH_SQL, (key,))
-    except sqlite3.OperationalError as exc:
-        # A hit is still a hit; only its place in the eviction order is lost.
-        logger.debug("cache: hit not recorded for eviction: %s", exc)
