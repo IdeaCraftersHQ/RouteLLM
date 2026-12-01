@@ -40,7 +40,7 @@ Contents: [Learn](#learn) · [Do](#do-client-setup) · [Fix](#fix) ·
 | Anthropic Messages | `POST /v1/messages`, `POST /v1/messages/count_tokens` | `x-api-key` or `Authorization: Bearer` | body `model` | SSE (`message_start` ... `message_stop`) |
 | OpenAI Responses | `POST /v1/responses` | `Authorization: Bearer` | body `model` | SSE (`response.*` events) |
 | OpenAI Completions (legacy) | `POST /v1/completions` | `Authorization: Bearer` | body `model` | SSE (`text_completion` chunks) |
-| Gemini | `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent`, `:countTokens`; `GET /v1beta/models[/{model}]`; also `/v1` (no listing) | `x-goog-api-key` or `?key=` | URL path `{model}` | `?alt=sse`: SSE; otherwise one JSON array |
+| Gemini | `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent`, `:countTokens`, `:embedContent`, `:batchEmbedContents`; `GET /v1beta/models[/{model}]`; also `/v1` (no listing) | `x-goog-api-key` or `?key=` | URL path `{model}` | `?alt=sse`: SSE; otherwise one JSON array |
 | Ollama | `POST /api/chat`, `POST /api/generate`, `POST /api/embed`, `GET /api/tags`, `POST /api/show`, `GET /api/version` | `Authorization: Bearer` | body `model` | NDJSON (default; `stream` defaults to true) |
 | Cohere v2 Chat and Embed | `POST /v2/chat`, `POST /v2/embed`, `POST /v1/embed` | `Authorization: Bearer` | body `model` | SSE (`message-start` ... `message-end`, no `[DONE]`; `stream` defaults to false) |
 | Bedrock Converse | `POST /model/{modelId}/converse`, `/converse-stream` | `Authorization: Bearer` (see [Bedrock auth](#bedrock-auth)) | URL path `{modelId}` | binary `application/vnd.amazon.eventstream` |
@@ -232,6 +232,12 @@ client.models.generate_content(model="default", contents="hi")
 `api_version` `v1` works for generate, stream, count and get-one, but not for
 listing (see [Known gaps](#known-gaps)). Parameter names unverified against the SDK.
 
+Embeddings are verified against the harness: `client.models.embed_content(model=
+"embedder", contents=["a", "b"])` calls `batchEmbedContents`, with or without
+`api_version`. `config=EmbedContentConfig(output_dimensionality=...)` works;
+`task_type` and `title` need an endpoint whose model is a Gemini model
+([Gemini](#gemini)).
+
 ### Ollama clients — host variable verified, auth unverified
 
 ```bash
@@ -314,7 +320,8 @@ all three OpenAI routes.
 | Codex refused on `local_shell` | hosted tool unsupported | use the default function `shell` tool |
 | Gemini model listing fails with `api_version: v1` | `GET /v1/models` is the OpenAI list | use `v1beta` |
 | Token count differs from provider's | counts are estimates | do not use for billing or hard limits |
-| 400 naming `input_type` or `max_tokens` and "changes the vector" | the embedding endpoint is not of that provider, so the field cannot be honoured | name an embedding endpoint of that provider, or drop the field |
+| 400 naming `input_type`, `max_tokens`, `taskType` or `title` and "changes the vector" | the embedding endpoint is not of that provider, so the field cannot be honoured | name an embedding endpoint of that provider, or drop the field |
+| Gemini 400 "requests differ in ..." | a batch mixing task types, titles, dimensions or models | split the batch |
 | 508 | request carried `X-RouteLLM-Hop`: a leaf fronts this server | remove the loop |
 
 ## Reference
@@ -409,6 +416,21 @@ source of truth.
 - **Limits:** a user turn mixing `functionResponse` and other parts is sent as the
   user message then the tool messages. Model listing ignores `pageSize` and
   `pageToken`.
+- **`:embedContent`, `:batchEmbedContents`:** run the `/v1/embeddings` pipeline
+  ([embeddings.md](embeddings.md)), so the path's model must be an endpoint or
+  tier that embeds. Options sit at the top level of a request (as the SDK sends
+  them) or under `embedContentConfig` (as the reference shows them).
+  Mapped: `content` with exactly one text part, `outputDimensionality`, `model`
+  (must be the path's). Sent to a Gemini model only, otherwise refused (they
+  change the vector): `taskType`, `title`; `TASK_TYPE_UNSPECIFIED` sends nothing.
+  Ignored: `content.role`, `autoTruncate: true`, `documentOcr` and
+  `audioTrackExtraction` false. Refused: non-text or several parts,
+  `autoTruncate: false` (litellm does not carry it), `documentOcr` or
+  `audioTrackExtraction` true, any other field, and a batch whose entries differ
+  in model, `taskType`, `title` or `outputDimensionality` (one embeddings call
+  takes one of each; the message names what differs). Answers: `embedding` or
+  `embeddings` of `values`, plus `usageMetadata.promptTokenCount` when the
+  upstream reported input tokens.
 
 ### Ollama
 
@@ -535,12 +557,13 @@ refused; answer `{"inputTokens": n}`, an estimate.
   Use `v1beta`.
 - **Non-generation endpoints are mostly out of scope:** audio and images have no
   chat-completions equivalent, so dialects do not translate them. Embeddings are
-  served for Ollama (`/api/embed`) and Cohere (`/v2/embed`, `/v1/embed`); Gemini
-  `embedContent` / `batchEmbedContents` and Ollama's older `/api/embeddings` are not.
-- **Embedding fields only one provider has** (Cohere `input_type`) work only
-  when the endpoint's model is of that provider; Bedrock-hosted Cohere models are
-  not recognised as such and are refused. Image and mixed embedding inputs, and
-  quantised or base64 Cohere encodings, are refused.
+  served for Ollama (`/api/embed`), Cohere (`/v2/embed`, `/v1/embed`) and Gemini
+  (`embedContent`, `batchEmbedContents`); Ollama's older `/api/embeddings` is not.
+- **Embedding fields only one provider has** (Cohere `input_type`, Gemini
+  `taskType`) work only when the endpoint's model is of that provider; Vertex AI
+  and Bedrock-hosted Cohere models are not recognised as such and are refused.
+  Image and mixed embedding inputs, and quantised or base64 Cohere encodings, are
+  refused.
 - **Hosted and server-side tools** (web search, file search, computer use, MCP
   servers, code execution) are refused in every dialect: only function tools are
   carried.

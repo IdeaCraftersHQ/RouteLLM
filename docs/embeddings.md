@@ -14,8 +14,10 @@ curl -s http://127.0.0.1:6060/v1/embeddings \
   -d '{"model": "embedder", "input": ["first text", "second text"]}'
 ```
 
-Ollama clients reach the same pipeline through `POST /api/embed`
-([dialects.md](dialects.md#ollama)).
+Clients of other APIs reach the same pipeline through their own
+routes ([dialects.md](dialects.md)): Ollama `POST /api/embed`, Cohere
+`POST /v2/embed` and `/v1/embed`, Gemini `models/{model}:embedContent`
+and `:batchEmbedContents`.
 
 ## Declaring an embedding endpoint
 
@@ -51,7 +53,9 @@ once it declares `embeddings: true`.
 | `dimensions` | forwarded to the upstream |
 | `user` | forwarded to the upstream |
 
-Any other field is ignored and not forwarded. `dimensions` goes through
+Any other field is ignored and not forwarded (a client of this route
+cannot send provider-specific parameters; see below for the dialect
+routes). `dimensions` goes through
 litellm, which refuses it for a model it does not know to take it (for
 an `openai/` endpoint, any model but `text-embedding-3-*`). That refusal
 happens before anything is sent: the request is answered `400`, naming
@@ -69,6 +73,33 @@ always asked for floats; `encoding_format: base64` is encoded by the
 server (little-endian float32, as OpenAI sends it), so every upstream
 supports it. A top-level `routellm` key carries the path and the
 `cost_usd`, as on a chat answer; OpenAI clients ignore it.
+
+## Provider parameters on the dialect routes
+
+Some fields of a provider's own embeddings API change the vector and
+have no OpenAI field: Cohere `input_type` and `max_tokens`, Gemini
+`taskType` and `title`. The Cohere and Gemini routes never drop them.
+They are sent to the endpoint when its model is of that provider
+(litellm provider `cohere`, `gemini`; litellm carries them under the
+provider's own names), and otherwise the request is refused with `400`,
+naming the field, the endpoint and its model, before anything is sent
+(audited `routing_error`). A field that only matters for an input over
+the model's limit (Cohere `truncate`) is sent to that provider and
+dropped for any other: routellm never truncates, the upstream handles an
+over-long input its own way.
+
+```yaml
+endpoints:
+  cohere-embed:
+    model: cohere/embed-v4.0
+    api_key_env: COHERE_API_KEY
+    capabilities: {embeddings: true}
+```
+
+litellm sends `input_type: search_document` to a Cohere model when the
+client gave none. Usage on a Gemini upstream is litellm's own count of
+the input, not a figure Gemini reported; cost and audit record that
+count, and the Gemini answer repeats it as `usageMetadata`.
 
 ## A tier as `model`
 
