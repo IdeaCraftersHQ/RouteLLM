@@ -109,7 +109,7 @@ from routellm.traffic_config import build_canary_config, build_traffic_manager
 from routellm.transcription import TranscriptionError
 from routellm.transform import TransformError
 from routellm.video import VideoError, has_video
-from routellm.warmup import warm_up
+from routellm.warmup import endpoint_models, warm_providers, warm_up
 
 CONTROLLER = None
 #: The loaded `policy:` file, or None when the config names none.
@@ -1026,6 +1026,11 @@ async def reload_config(app) -> bool:
     _install(app, built)
 
     logger.info("config reload applied; changed: %s", ", ".join(changed) or "nothing")
+    # Families the new config adds are warmed after it is served, in a
+    # worker thread: the reload never waits for it, the loop never runs it.
+    app.state.provider_warm_up = asyncio.create_task(
+        asyncio.to_thread(warm_providers, endpoint_models(built.controller.endpoints))
+    )
     if built.restart_needed:
         logger.warning(
             "config reload: %s changed and needs a restart to take effect; "
@@ -1093,8 +1098,9 @@ async def _serve(app):
     app.state.cache_sweeper = cache_sweep.start(built.controller.cache)
     try:
         # litellm's one-time module loading, paid here and not by the
-        # first request, whose time-to-first-token cutoff it could trip.
-        await warm_up()
+        # first request, whose time-to-first-token cutoff it could trip:
+        # the OpenAI path, then each provider family an endpoint uses.
+        await warm_up(endpoint_models(built.controller.endpoints))
         yield
     finally:
         if undo is not None:

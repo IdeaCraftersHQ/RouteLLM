@@ -128,9 +128,36 @@ any other.
   an in-memory transport: no endpoint is called and nothing leaves the
   process. The first request's time to first token then matches later
   ones (about 10 ms against the same local upstream). Startup takes
-  that much longer. A provider litellm serves through its own module
-  (`anthropic/`, `ollama_chat/`, ...) may still load it on its first
-  call; keep a cutoff on such an endpoint well above that.
+  that much longer.
+- **Other provider families**: the server then warms each family the
+  configured endpoints use (`anthropic/`, `ollama_chat/`, `bedrock/`,
+  ... as litellm resolves the model), once per process, in a worker
+  thread, again with no socket opened and no endpoint called. The first
+  call to any non-OpenAI family builds litellm's provider-config table
+  (about 25 modules); `ollama/` and `ollama_chat/` also build litellm's
+  synchronous HTTP client (about 60 more); `bedrock/` loads boto3 and
+  botocore's signing and event-stream code (about 150 modules) through
+  one streamed Converse call per configured model, signed with
+  placeholder keys and answered in memory. Measured through the server
+  against a local upstream on a shared host, the first streamed
+  request's time to first token over the second's (median of five
+  fresh processes), unwarmed then warmed: `ollama_chat/` and `ollama/`
+  100 ms then 5; `bedrock/` 320 then 8; `anthropic/` 22 then 14;
+  `gemini/`, `cohere_chat/`, `groq/` about 11 then 6 to 8. Startup
+  takes about 75 ms more with a `bedrock/` endpoint, 55 with
+  `anthropic/`, `ollama_chat/` and `bedrock/` together, nothing more
+  with OpenAI-compatible endpoints only. What remains on a first call
+  is the family's own client and first connection, which no warm-up
+  can open without calling the endpoint. Not warmed either: real AWS
+  credential resolution (environment, profile, instance role), a
+  `bedrock/invoke/` route's own code, and Ollama's model lookup over
+  HTTP, which litellm makes on its calls to the endpoint and to
+  `OLLAMA_API_BASE` (default `localhost:11434`). A family litellm does
+  not know is skipped; a failed warm-up is logged and the server starts
+  anyway.
+- **After a config reload**: families the new config adds are warmed
+  the same way, in a worker thread, after the new config is already
+  serving; the reload does not wait for it.
 - **Every candidate expiring**: the client gets the 502 an exhausted walk
   gets, with `"code": "first_token_timeout"` and a message naming the
   cutoff; the audit event's `reason` is `first_token_timeout`. The
