@@ -30,7 +30,8 @@ rather than a convention.
 `routellm/requirements.py` reads what a request needs off the request:
 `vision` from image parts, `tools` from `tools` or `functions`,
 `structured_output` from `response_format`, and `context_needed` from
-litellm's token counter plus `max_tokens`. Nothing else is read.
+litellm's token counter plus the output cap (`max_completion_tokens`,
+else `max_tokens`). Nothing else is read.
 
 `routellm/routing.py` checks both sides of each level before running
 its router. Both pass: unchanged. One passes: it is taken with no

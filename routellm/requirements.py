@@ -11,7 +11,7 @@ Five facts are read and nothing else::
     audio               an audio part (`input_audio`, `audio_url`)
     tools               a non-empty `tools` or `functions`
     structured_output   a `response_format` of json_schema/json_object
-    context_needed      the prompt's token count plus `max_tokens`
+    context_needed      the prompt's token count plus the output cap
 
 `stream`, `n`, `temperature`, `seed`, `user` and the rest never affect
 requirements, which is asserted by a test rather than only stated here.
@@ -26,6 +26,7 @@ from typing import Any
 
 import litellm
 
+from routellm.traffic import output_cap
 from routellm.video import is_video_part
 
 logger = logging.getLogger(__name__)
@@ -95,7 +96,7 @@ class Requirements:
     structured_output : bool
         Whether the request asks for a JSON schema or JSON object.
     context_needed : int, optional
-        Estimated prompt tokens plus `max_tokens`, or None when no
+        Estimated prompt tokens plus the output cap, or None when no
         count could be made. Advisory: it is compared against an
         endpoint's context window only when both numbers are known.
     data_class : str, optional
@@ -168,7 +169,8 @@ def derive(
         The request's messages, in any shape a client may send.
     kwargs : dict
         The request kwargs, read for `tools`, `functions`,
-        `response_format` and `max_tokens`.
+        `response_format` and the output cap (`max_completion_tokens`,
+        else `max_tokens`).
     model : str, optional
         The REQUEST's model string, which is a tier name rather than a
         provider model. `litellm.token_counter` tolerates one it does
@@ -248,10 +250,12 @@ def _context_needed(
 ) -> int | None:
     """Return the estimated tokens this request occupies.
 
-    The prompt's count plus whatever `max_tokens` reserves for the
-    answer, since both have to fit inside the same window.
+    The prompt's count plus whatever the output cap reserves for the
+    answer, since both have to fit inside the same window. The cap is
+    read as traffic rules read it: `max_completion_tokens` when set,
+    else `max_tokens`.
     """
-    reserved = kwargs.get("max_tokens") or 0
+    reserved = output_cap(kwargs) or 0
     try:
         reserved = int(reserved)
     except (TypeError, ValueError):

@@ -705,7 +705,7 @@ Both defaults are deliberate. Read together: *at startup, prove it; at request t
 
 #### What a request needs
 
-Five facts are read off the request and nothing else: `vision` from an `image_url` or `input_image` part in some message's content, `audio` from an `input_audio` or `audio_url` part, `tools` from a non-empty `tools` or `functions`, `structured_output` from a `response_format` of `json_schema` or `json_object`, and `context_needed` from the prompt's token count plus `max_tokens`. `stream`, `n`, `temperature`, `seed` and the rest never affect routing.
+Five facts are read off the request and nothing else: `vision` from an `image_url` or `input_image` part in some message's content, `audio` from an `input_audio` or `audio_url` part, `tools` from a non-empty `tools` or `functions`, `structured_output` from a `response_format` of `json_schema` or `json_object`, and `context_needed` from the prompt's token count plus the output cap (`max_completion_tokens` when set, else `max_tokens`, as traffic rules read it). `stream`, `n`, `temperature`, `seed` and the rest never affect routing.
 
 `context` is judged only when both the count and the endpoint's window are known: the count is an estimate, and it never refuses a request whose endpoint declares no context window.
 
