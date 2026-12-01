@@ -325,7 +325,7 @@ Add `--payment-provider` and `--wallet-key-env` CLI flags.
 ```python
 gateway = None
 if args.payment_provider == "x402":
-    key = os.environ.get(args.wallet_key_env or "ROUTELLM_WALLET_KEY", "")
+    key = os.environ.get(args.wallet_key_env or "ROUTELLM_WALLET_PRIVATE_KEY", "")
     if key:
         gateway = X402Adapter(private_key=key)
 
@@ -337,7 +337,7 @@ CONTROLLER = Controller(..., payment_gateway=gateway)
 ```python
 parser.add_argument("--payment-provider", default=None,
     choices=["x402"], help="Enable payment gateway")
-parser.add_argument("--wallet-key-env", default="ROUTELLM_WALLET_KEY",
+parser.add_argument("--wallet-key-env", default="ROUTELLM_WALLET_PRIVATE_KEY",
     help="Env var holding wallet private key")
 ```
 

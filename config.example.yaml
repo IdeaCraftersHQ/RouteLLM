@@ -285,7 +285,9 @@ audio_tokens_per_second: 32
 # a machine holding none of the keys.
 #
 # `pay: true` authorises an endpoint to charge the wallet behind
-# `--payment-provider x402`. It is off everywhere by default, and the
+# `--payment-provider x402`, whose private key is read from the
+# environment variable ROUTELLM_WALLET_PRIVATE_KEY (another name with
+# `--wallet-key-env`). It is off everywhere by default, and the
 # flag supplies a wallet rather than naming anyone allowed to spend it:
 # a 402 from an endpoint that did not ask for this is returned unpaid,
 # however well-formed the challenge. The authorisation covers that

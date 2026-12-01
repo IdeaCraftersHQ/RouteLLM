@@ -1126,7 +1126,7 @@ def test_the_server_hands_one_budget_to_both_seams():
             "--base-url", {AUTHORISED!r},
         ]
         import os
-        os.environ["ROUTELLM_WALLET_KEY"] = {TEST_KEY!r}
+        os.environ["ROUTELLM_WALLET_PRIVATE_KEY"] = {TEST_KEY!r}
 
         from routellm import openai_server as server
         from routellm.endpoints import EndpointRegistry

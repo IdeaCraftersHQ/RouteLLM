@@ -7,6 +7,7 @@ import os
 import time
 from typing import ClassVar
 
+from . import WALLET_KEY_ENV
 from .gateway import PaymentGateway
 from .types import PaymentChallenge, PaymentReceipt, PaymentRefused
 
@@ -39,7 +40,8 @@ class X402Adapter(PaymentGateway):
         ----------
         private_key : str, optional
             EVM private key for signing transactions. If not provided,
-            uses ROUTELLM_WALLET_PRIVATE_KEY environment variable.
+            uses the ROUTELLM_WALLET_PRIVATE_KEY environment variable
+            (`routellm.payment.WALLET_KEY_ENV`).
         networks : list[str], optional
             Supported EVM networks (default ["base", "ethereum", "polygon"]).
         limits : PaymentLimits, optional
@@ -53,7 +55,7 @@ class X402Adapter(PaymentGateway):
             on one wallet, so both must draw on one ledger. None
             leaves the total unbounded.
         """
-        self._private_key = private_key or os.environ.get("ROUTELLM_WALLET_PRIVATE_KEY", "")
+        self._private_key = private_key or os.environ.get(WALLET_KEY_ENV, "")
         self._networks = networks or ["base", "ethereum", "polygon"]
         self._limits = limits
         self._budget = budget

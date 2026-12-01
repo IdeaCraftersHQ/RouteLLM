@@ -51,6 +51,7 @@ from routellm.middleware.intent_model_selector import (
     IntentModelMapping,
     IntentModelSelector,
 )
+from routellm.payment import WALLET_KEY_ENV
 from routellm.policy import PolicyDenied, build_policy, check_decision_classes
 from routellm.policy_routing import build_policy_routing, current_attributes
 from routellm.quota import build_quota, compare_usage
@@ -138,7 +139,7 @@ class ServerSettings:
     allow_remote_embeddings: bool = False
     default_threshold: float = 0.5
     payment_provider: str | None = None
-    wallet_key_env: str = "ROUTELLM_WALLET_KEY"
+    wallet_key_env: str = WALLET_KEY_ENV
     payment_budget: str | None = None
     max_payment: str | None = None
 
@@ -663,7 +664,7 @@ async def lifespan(app):
 
     gateway = maybe_install_payment_session(
         provider=args.payment_provider,
-        wallet_key=os.environ.get(args.wallet_key_env or "ROUTELLM_WALLET_KEY", ""),
+        wallet_key=os.environ.get(args.wallet_key_env or WALLET_KEY_ENV, ""),
         payable_bases=payable_bases_for(endpoints, args.base_url),
         limits=limits,
         budget=budget,
@@ -1587,8 +1588,8 @@ parser.add_argument(
 )
 parser.add_argument(
     "--wallet-key-env",
-    default="ROUTELLM_WALLET_KEY",
-    help="Env var holding wallet private key",
+    default=WALLET_KEY_ENV,
+    help=f"Env var holding wallet private key (default {WALLET_KEY_ENV})",
 )
 parser.add_argument(
     "--payment-budget",

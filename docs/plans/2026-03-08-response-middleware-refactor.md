@@ -191,7 +191,7 @@ Remove from `lifespan`:
 gateway = None
 if args.payment_provider == "x402":
     from routellm.payment.x402 import X402Adapter
-    key = os.environ.get(args.wallet_key_env or "ROUTELLM_WALLET_KEY", "")
+    key = os.environ.get(args.wallet_key_env or "ROUTELLM_WALLET_PRIVATE_KEY", "")
     if key:
         gateway = X402Adapter(private_key=key)
 ```
@@ -316,13 +316,13 @@ class X402ResponseMiddleware:
 
     Requires:
         - x402[evm] installed
-        - Private key via constructor or ROUTELLM_WALLET_KEY env var
+        - Private key via constructor or ROUTELLM_WALLET_PRIVATE_KEY env var
 
     Usage:
         from routellm_x402 import X402ResponseMiddleware
         from routellm.controller import Controller
 
-        mw = X402ResponseMiddleware(private_key=os.environ["ROUTELLM_WALLET_KEY"])
+        mw = X402ResponseMiddleware(private_key=os.environ["ROUTELLM_WALLET_PRIVATE_KEY"])
         controller = Controller(..., response_middleware=[mw])
     """
 
@@ -331,7 +331,7 @@ class X402ResponseMiddleware:
         private_key: str | None = None,
         networks: list[str] | None = None,
     ):
-        self._private_key = private_key or os.environ.get("ROUTELLM_WALLET_KEY", "")
+        self._private_key = private_key or os.environ.get("ROUTELLM_WALLET_PRIVATE_KEY", "")
         self._networks = networks or ["base", "ethereum", "polygon"]
 
     def _build_client(self):
@@ -551,7 +551,7 @@ parser.add_argument(
 )
 parser.add_argument(
     "--wallet-key-env",
-    default="ROUTELLM_WALLET_KEY",
+    default="ROUTELLM_WALLET_PRIVATE_KEY",
     help="Env var holding wallet private key (used by x402 middleware)",
 )
 ```
@@ -569,7 +569,7 @@ for mw_name in (args.response_middleware or []):
                 "x402 middleware requested but routellm-x402 not installed. "
                 "Run: pip install routellm-x402"
             )
-        key = os.environ.get(args.wallet_key_env or "ROUTELLM_WALLET_KEY", "")
+        key = os.environ.get(args.wallet_key_env or "ROUTELLM_WALLET_PRIVATE_KEY", "")
         if not key:
             raise RuntimeError(
                 f"x402 middleware requires a wallet key in env var {args.wallet_key_env}"
