@@ -166,7 +166,8 @@ question than the client asked is worse than a 400.
 ## Tests: the conformance harness
 
 `routellm/tests/adapters/`. A real server runs in a child process (the
-server parses `sys.argv` at import) with one fake upstream on loopback
+server keeps its request state at module level, so one process serves
+one app) with one fake upstream on loopback
 (`routellm/tests/fake_upstream.py`, no network), auth on, discovery on.
 Write a `Driver` (the client side of the dialect) and subclass the suite:
 

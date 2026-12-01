@@ -1,6 +1,6 @@
 """Keys and groups through the real app: names recorded, values nowhere.
 
-The app parses `sys.argv` at import, so each case runs in a subprocess
+One process serves one app, so each case runs in a subprocess
 that loads a config naming fake upstreams this process serves on
 127.0.0.1, sends requests through the app and prints one JSON line:
 responses, the audit file, the `/metrics` text and the finished spans.

@@ -7,7 +7,8 @@ upstream's `x-colibri-queue-wait-ms` comes back to the caller.
 
 The integration cases drive the real app and the real litellm against a
 fake OpenAI-shaped upstream standing in for colibri, each in its own
-subprocess because the server parses `sys.argv` at import.
+subprocess because the server keeps its request state at module level,
+so one process serves one app.
 """
 
 import json

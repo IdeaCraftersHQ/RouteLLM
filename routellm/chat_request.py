@@ -1,7 +1,7 @@
 """The chat completion body the server accepts.
 
 Kept apart from `openai_server` so dialect adapters can build one without
-importing the server (which parses `sys.argv` at import).
+importing the server module, which itself imports the adapters.
 """
 
 from typing import Any

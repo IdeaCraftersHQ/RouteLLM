@@ -1000,10 +1000,9 @@ def test_an_unset_budget_still_admits_an_uncapped_payment():
 def in_server(argv, body):
     """Run `body` against a freshly imported server with `argv` on the line.
 
-    `routellm.openai_server` parses `sys.argv` at import, so a flag can
-    only be pinned in a subprocess with it actually on the command
-    line. Testing a helper the server never calls with the real flag
-    would pin nothing.
+    The flag is pinned in a subprocess with it actually on the command
+    line, parsed by the server's own `parse_args`. Testing a helper the
+    server never calls with the real flag would pin nothing.
     """
     import subprocess
     import sys

@@ -6,7 +6,8 @@ tool history with null content, image parts, and `stream: true`. Every
 case here drives the real app and the real litellm against local fake
 upstreams, so what is asserted is what an upstream would actually receive.
 
-The server parses `sys.argv` at import, so each case runs in its own
+The server keeps its controller and other request state at module
+level, so one process serves one app: each case runs in its own
 subprocess and prints one JSON line.
 """
 

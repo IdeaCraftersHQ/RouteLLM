@@ -1,7 +1,7 @@
 """Every candidate cooling is a 503 with `Retry-After`, never a 502.
 
-`routellm.openai_server` parses `sys.argv` at import, so each case runs
-in its own subprocess and prints one JSON line. Fake controller only.
+`routellm.openai_server` keeps its request state at module level, so
+each case runs in its own subprocess and prints one JSON line. Fake controller only.
 """
 
 import json

@@ -384,10 +384,8 @@ def test_the_explain_cli_without_the_matrix_also_resolves_it(tmp_path, capsys, m
 def test_the_server_registry_resolves_quality_from_against_the_config(tmp_path):
     """`build_registry` must pass the config path through too.
 
-    In a subprocess: `routellm.openai_server` parses `sys.argv` at
-    import, so it cannot be imported under pytest's own argv. The
-    subprocess also stands OUTSIDE the config's directory, which is
-    what makes the CWD-versus-config-file distinction observable.
+    In a subprocess, which stands OUTSIDE the config's directory: that
+    is what makes the CWD-versus-config-file distinction observable.
     """
     import subprocess
     import sys

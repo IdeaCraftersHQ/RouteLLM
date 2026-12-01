@@ -788,8 +788,8 @@ async def test_acompletion_walks_the_tree_and_attaches_the_path(
 def test_server_returns_the_routing_path(tmp_path):
     """The server copies the path into the response JSON.
 
-    Run in a subprocess: `openai_server` parses argv at import, so a
-    single process cannot import it twice with different arguments.
+    Run in a subprocess: `openai_server` keeps its controller at module
+    level, so one process serves one app.
     """
     config = tmp_path / "config.yaml"
     config.write_text(

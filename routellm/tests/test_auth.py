@@ -1,7 +1,7 @@
 """Caller identity: bearer key to principal.
 
 Unit cases read `routellm.auth` directly. The server cases run the real
-app in a subprocess (it parses `sys.argv` at import) against a local
+app in a subprocess (one process serves one app) against a local
 fake upstream and print one JSON line.
 """
 

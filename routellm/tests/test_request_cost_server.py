@@ -1,6 +1,6 @@
 """Per-request cost through the real app and the controller's traces.
 
-Server cases run in a subprocess (the app parses `sys.argv` at import)
+Server cases run in a subprocess (one process serves one app)
 against local fake upstreams that report 3 prompt and 3 completion
 tokens. Trace cases drive a `Controller` directly. Nothing leaves the
 machine.

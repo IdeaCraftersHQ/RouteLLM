@@ -1,6 +1,7 @@
 """Audit events through the real app: one per request, never any content.
 
-The app parses `sys.argv` at import, so each case runs in a subprocess
+The server keeps its controller and other request state at module
+level, so one process serves one app: each case runs in a subprocess
 against local fake upstreams and prints one JSON line.
 """
 

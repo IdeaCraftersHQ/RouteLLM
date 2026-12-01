@@ -1,7 +1,7 @@
 """The Prometheus scrape endpoint: off by default, bounded labels, no content.
 
-Server cases run in a subprocess through the audit suite's harness (the
-app parses `sys.argv` at import) against local fake upstreams, scrape
+Server cases run in a subprocess through the audit suite's harness (one
+process serves one app) against local fake upstreams, scrape
 `/metrics` and hand the text back for parsing here. Config and install
 cases run in process. Nothing leaves the machine.
 """

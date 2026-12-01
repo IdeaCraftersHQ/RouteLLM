@@ -20,11 +20,9 @@ from routellm.endpoints import EndpointRegistry
 def _server_module():
     """Import the server with a clean argv.
 
-    `routellm.openai_server` parses `sys.argv` at import, so importing
-    it under pytest's own argv aborts the interpreter. Every other
-    suite works around this by spawning a subprocess; the scope
-    resolver is a plain function, so setting argv for the import is
-    enough here.
+    Importing `routellm.openai_server` parses no flags, so the clean
+    argv is only a precaution. The scope resolver is a plain function,
+    so no app is built.
     """
     if "routellm.openai_server" in sys.modules:
         return sys.modules["routellm.openai_server"]

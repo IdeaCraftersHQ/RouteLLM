@@ -6,7 +6,8 @@ whole call over it. Every case drives the real app and the real litellm
 against local fakes: an Ollama-shaped upstream for the `ollama_chat/`
 leaf and an OpenAI-shaped one for the `openai/` leaf.
 
-The server parses `sys.argv` at import, so each case runs in its own
+The server keeps its controller and other request state at module
+level, so one process serves one app: each case runs in its own
 subprocess and prints one JSON line.
 """
 

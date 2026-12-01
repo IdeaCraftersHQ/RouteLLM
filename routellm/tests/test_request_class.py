@@ -1,7 +1,7 @@
 """Request data_class and operation: carriage, validation, never forwarded.
 
 Unit cases call `routellm.request_class.declare`. Server cases run the
-real app in a subprocess (it parses `sys.argv` at import) against local
+real app in a subprocess (one process serves one app) against local
 fake upstreams and print one JSON line.
 """
 

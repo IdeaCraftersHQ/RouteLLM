@@ -8,8 +8,8 @@ the answer back) and subclasses `ConformanceSuite`:
         driver = MyDriver()
         skip = {"image_input": "dialect has no image blocks"}
 
-The cases run against a real server in a child process (it parses
-`sys.argv` at import) whose only upstream is a fake on loopback; see
+The cases run against a real server in a child process (one process
+serves one app) whose only upstream is a fake on loopback; see
 `conftest.py` for the `harness` fixture. What each case asserts is
 dialect-neutral: what the upstream received (system prompt, history,
 images, tool calls and results arrive as chat completions) and what the

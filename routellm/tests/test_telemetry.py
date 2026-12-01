@@ -1,6 +1,6 @@
 """OpenTelemetry spans for the request pipeline, through the real app.
 
-Server cases run in a subprocess (the app parses `sys.argv` at import)
+Server cases run in a subprocess (one process serves one app)
 against local fake upstreams, with the OTLP exporter swapped for the
 SDK's in-memory one. Nothing leaves the machine.
 """

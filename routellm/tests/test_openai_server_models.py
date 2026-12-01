@@ -1,8 +1,9 @@
 """Tests for the server's model listing and its implicit default tier.
 
-`routellm.openai_server` parses `sys.argv` at import, so one process
-cannot import it twice under different flags. Each case therefore runs
-its own subprocess, setting `sys.argv` before the import and driving the
+`routellm.openai_server` keeps its controller and other request state
+at module level, so one process serves one app. Each case therefore runs
+its own subprocess, building the app with `create_app` from the flags it
+puts on `sys.argv` and driving the
 app through `TestClient` exactly as `test_tiers.py` does, with litellm's
 `acompletion` patched so nothing leaves the machine.
 """

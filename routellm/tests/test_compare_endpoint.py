@@ -1,6 +1,6 @@
 """`POST /v1/compare` and the compare header, through the real app.
 
-Each case runs in a subprocess (the server parses `sys.argv` at import)
+Each case runs in a subprocess (one process serves one app)
 against local fake upstreams, and prints one JSON line.
 """
 

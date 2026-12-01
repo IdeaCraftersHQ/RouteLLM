@@ -107,7 +107,7 @@ def test_a_module_that_fails_to_import_stops_discovery_naming_it(
 
 
 def test_importing_the_package_does_not_import_the_server():
-    # The server parses sys.argv at import; adapters must be importable without it.
+    # Adapters must be importable without pulling in the server module.
     code = (
         "import sys; sys.argv=['x','--bogus']; import routellm.adapters;"
         "assert 'routellm.openai_server' not in sys.modules"

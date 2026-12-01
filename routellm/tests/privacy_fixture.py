@@ -20,8 +20,8 @@ gated fakes, or a zero elsewhere proves nothing.
 
 Cases are plain functions registered with `case(...)`. A case drives
 the app through `World` and returns the observation it wants checked;
-`run_cases` runs a batch in one subprocess (the server parses
-`sys.argv` at import, so one process holds one app) and returns every
+`run_cases` runs a batch in one subprocess (the server keeps its request
+state at module level, so one process holds one app) and returns every
 case's observation plus the hits each leaf took. Adding a case is one
 decorated function in a module the subprocess imports.
 

@@ -6,9 +6,11 @@ its `?` for unknown, the `via` column naming the leaf behind a tier's
 yes, the line flagging selector terms some endpoint cannot answer, and
 that `--explain` alone is byte-identical to what it printed before.
 
-Server cases follow test_openai_server_models.py: `sys.argv` is set
-before importing `routellm.openai_server`, which parses argv at import,
-and the app is driven under `TestClient` so the lifespan runs.
+Server cases follow test_openai_server_models.py: each runs in its own
+subprocess (the server keeps its controller and other request state at
+module level, so one process serves one app), builds the app with
+`create_app` from the flags on `sys.argv`, and drives it under
+`TestClient` so the lifespan runs.
 """
 
 import json

@@ -1,7 +1,7 @@
 """Per-principal quotas through the real app.
 
-Each case runs in a subprocess through the audit suite's harness (the
-app parses `sys.argv` at import) against local fake upstreams that
+Each case runs in a subprocess through the audit suite's harness (one
+process serves one app) against local fake upstreams that
 report 3 prompt and 3 completion tokens. The quota's clock is pinned
 from the case body, so periods and minutes are under the test's control.
 """

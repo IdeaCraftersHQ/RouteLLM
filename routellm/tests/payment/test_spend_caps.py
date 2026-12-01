@@ -754,8 +754,8 @@ def test_a_cap_is_not_reported_for_an_endpoint_that_cannot_pay():
 def test_the_server_builds_limits_from_the_flag_and_the_config():
     """`--max-payment` and `max_payment:` meet in one object.
 
-    `routellm.openai_server` parses `sys.argv` at import, so this runs
-    in a subprocess with the flag actually on the command line. That
+    This runs in a subprocess with the flag actually on the command
+    line, parsed by the server's own `parse_args`. That
     is the only way to pin that the flag exists, is named what the
     refusal message tells operators to change, and reaches the limits
     -- rather than testing a helper the server never calls with it.

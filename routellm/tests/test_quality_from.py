@@ -9,9 +9,9 @@ The merge happens inside `EndpointRegistry.from_config`, so every
 consumer that builds a registry -- the server and both pairing CLIs --
 orders on the same numbers. Tests that exercise the wiring go through
 `from_config` rather than any one caller of it.
-`routellm.openai_server` parses `sys.argv` at import, so the one test
-that touches it imports it behind a neutral argv, as the other server
-tests do.
+The one test that touches `routellm.openai_server` imports it behind a
+neutral argv, as the other in-process server tests do; importing the
+server parses no flags, so the argv is only a precaution.
 """
 
 import logging

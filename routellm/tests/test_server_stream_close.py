@@ -1,7 +1,7 @@
 """`stream_response` closes the routed stream however the client leaves.
 
-`routellm.openai_server` parses `sys.argv` at import, so each case runs
-in its own subprocess and prints one JSON line. Fake sources only.
+`routellm.openai_server` keeps its request state at module level, so
+each case runs in its own subprocess and prints one JSON line. Fake sources only.
 """
 
 import json
