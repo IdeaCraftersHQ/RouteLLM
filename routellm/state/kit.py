@@ -24,10 +24,10 @@ still apply after its caller has given up.
 Where kit's corners differ from the gateway's contract, the adapter
 holds the contract:
 
-- a TTL must be positive; kit reads a TTL that rounds to zero
-  nanoseconds as "no expiry" in `cas` and `incr`, so a positive TTL is
-  raised to kit's resolution, one millisecond, and an infinite one means
-  no expiry;
+- a TTL must be positive, as everywhere; kit reads zero or less as "no
+  expiry" in `cas` and `incr`, so the adapter refuses it before kit sees
+  it. An infinite TTL means no expiry, as in the memory backend; kit
+  refuses it, so the adapter passes "no expiry" instead;
 - kit lists keys in no order; `list` sorts them;
 - kit has no batch read; `get_many` reads key by key in one trip to the
   worker thread, which is not a snapshot: a key written meanwhile by
@@ -59,9 +59,6 @@ __all__ = ["SqliteStore"]
 
 T = TypeVar("T")
 
-#: kit keeps expiries in whole milliseconds; a shorter positive TTL is raised to this.
-MIN_TTL_S = 0.001
-
 
 def busy_timeout_ms(timeout_ms: int) -> int:
     """How long a call waits for the write lock: three quarters of the guard's timeout."""
@@ -81,10 +78,11 @@ def _check_value(value: Any) -> bytes:
 
 
 def _ttl(ttl_s: float | None) -> float | None:
-    """kit's TTL for the gateway's `ttl_s`: None for no expiry, else at least `MIN_TTL_S`.
+    """kit's TTL for the gateway's `ttl_s`: None for no expiry, else the positive seconds.
 
     Never zero or negative: kit reads those as "no expiry" in `cas` and
-    `incr`, and as "already expired" in a plain put.
+    `incr`, and as "already expired" in a plain put. Never infinite: kit
+    refuses that, and the protocol reads it as no expiry.
     """
     if ttl_s is None:
         return None
@@ -94,7 +92,7 @@ def _ttl(ttl_s: float | None) -> float | None:
         raise ValueError(f"ttl_s must be positive, got {ttl_s!r}")
     if math.isinf(ttl_s):
         return None
-    return max(float(ttl_s), MIN_TTL_S)
+    return float(ttl_s)
 
 
 def _ceiling(ceiling: int | None) -> int:
@@ -123,11 +121,9 @@ class SqliteStore:
 
     def __init__(self, path: Path, *, busy_timeout_ms: int = 50):
         try:
-            # Switching a new file to write-ahead logging and creating the
-            # table race between workers starting together; the first open
-            # waits as long as kit's default allows, the store then keeps
-            # the short busy timeout.
-            kv.SqliteStore(str(path)).close()
+            # kit sets a new file up (write-ahead logging, the table) under a
+            # wait of at least five seconds, so workers starting together on
+            # one new file all open it; calls then wait `busy_timeout_ms`.
             self._store = kv.SqliteStore(str(path), busy_timeout=max(1, int(busy_timeout_ms)))
         except kv.KvError as exc:
             raise ConfigError(f"state file {path}: {exc}") from None
