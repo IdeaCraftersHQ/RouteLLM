@@ -1,7 +1,10 @@
 """Caching layer for LLM completions with exact and semantic matching.
 
 Supports both synchronous and asynchronous cache operations with optional
-semantic similarity matching using embeddings.
+semantic similarity matching using embeddings. The settings
+(`CacheConfig`) and the key digests (`cache_namespace`, `conversation_key`,
+`context_key`) live in `cache_config` and `cache_keys` and are re-exported
+here.
 """
 
 import asyncio
@@ -13,152 +16,18 @@ import os
 import sqlite3
 import threading
 import time
-from typing import Annotated, Any
+from typing import Any
 
 import numpy as np
-from pydantic import BaseModel, Field, StrictInt, model_validator
 
 from routellm import cache_store
+from routellm.cache_config import CacheConfig
 from routellm.cache_index import VectorIndex
+from routellm.cache_keys import cache_namespace, context_key, conversation_key
+
+__all__ = ["Cache", "CacheConfig", "cache_namespace", "context_key", "conversation_key"]
 
 logger = logging.getLogger(__name__)
-
-
-class CacheConfig(BaseModel):
-    """Configuration for completion caching.
-
-    Attributes
-    ----------
-    enabled : bool
-        Whether caching is enabled. Default: False.
-    db_path : str
-        Path to SQLite cache database. Default: ".routellm_cache.db".
-    ttl_seconds : int
-        Time-to-live for cache entries in seconds. Default: 86400 (24h).
-    semantic_enabled : bool
-        Whether to enable semantic matching via embeddings. Default: False.
-    semantic_threshold : float
-        Cosine similarity threshold for semantic matching in [0, 1].
-        Default: 0.95.
-    max_entries : int, optional
-        Most entries kept; the least recently used go first. None (the
-        default) is no limit.
-    max_bytes : int, optional
-        Most payload bytes kept (prompt, response and embedding of every
-        entry); the least recently used go first. None is no limit.
-
-    Semantic matching embeds prompts through the embedding endpoint
-    (`embeddings.endpoint`, else the endpoint named `embedding`); there is
-    no model setting here and no default.
-    """
-
-    enabled: bool = False
-    db_path: str = ".routellm_cache.db"
-    ttl_seconds: int = 86400  # 24 hours
-    semantic_enabled: bool = False
-    semantic_threshold: float = 0.95
-    max_entries: Annotated[StrictInt, Field(ge=1)] | None = None
-    max_bytes: Annotated[StrictInt, Field(ge=1)] | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _no_embedding_model(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "embedding_model" in data:
-            raise ValueError(
-                "embedding_model is gone: semantic matching embeds through the registry; "
-                "name the endpoint with `embeddings.endpoint` or define one named 'embedding'"
-            )
-        return data
-
-
-def cache_namespace(principal: str | None, data_class: str | None) -> str:
-    """Digest naming whose entries a request may read and write.
-
-    An entry is visible only inside the namespace it was stored under:
-    one caller, one data class. The digest, not the names, reaches the
-    cache database, so a shared or inspectable store does not list
-    callers or classes. Components are encoded unambiguously and `None`
-    differs from an empty name.
-
-    Parameters
-    ----------
-    principal : str, optional
-        The authenticated caller's name; None when auth is off.
-    data_class : str, optional
-        The request's effective data class; None when none applies.
-
-    Returns
-    -------
-    str
-        SHA256 hex digest; "" for no principal and no class, the namespace
-        of an unauthenticated, unclassified setup.
-    """
-    if principal is None and data_class is None:
-        return ""
-    canonical = json.dumps([principal, data_class], separators=(",", ":"))
-    return hashlib.sha256(b"routellm-cache-ns\0" + canonical.encode()).hexdigest()
-
-
-def conversation_key(messages: Any) -> str:
-    """Digest of a whole conversation, for use in a cache key.
-
-    Covers every message: role, text, content parts (images included,
-    by value), tool calls and tool results. Two conversations that merely
-    end in the same message get different digests.
-
-    Parameters
-    ----------
-    messages : Any
-        The request's `messages`, a list of dicts or a bare string.
-
-    Returns
-    -------
-    str
-        SHA256 hex digest of the canonical JSON form.
-    """
-    canonical = json.dumps(messages, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(canonical.encode()).hexdigest()
-
-
-def _blank_text(content: Any) -> Any:
-    """`content` with the text of its text parts emptied, structure kept."""
-    if isinstance(content, str):
-        return ""
-    if isinstance(content, list):
-        return [
-            {**part, "text": ""} if isinstance(part, dict) and part.get("type") == "text" else part
-            for part in content
-        ]
-    return content
-
-
-def context_key(messages: Any) -> str:
-    """Digest of everything in a conversation except its last turn's text.
-
-    The semantic cache compares the final user turn by embedding, so that
-    is the one thing allowed to differ between a request and the entry it
-    reuses. Everything else must match exactly: earlier messages, the
-    system prompt, and the last turn's role, tool calls and non-text
-    parts (images included, by value).
-
-    Parameters
-    ----------
-    messages : Any
-        The request's `messages`, a list of dicts or a bare string.
-
-    Returns
-    -------
-    str
-        SHA256 hex digest of the canonical JSON form.
-    """
-    if isinstance(messages, list) and messages:
-        last = messages[-1]
-        if isinstance(last, dict):
-            last = {**last, "content": _blank_text(last.get("content"))}
-        scope: Any = [*messages[:-1], last]
-    else:
-        scope = _blank_text(messages)
-    return conversation_key(scope)
 
 
 class Cache:
