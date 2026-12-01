@@ -102,6 +102,30 @@ jobs:
           ROUTELLM_REQUIRE_XRR: "1"
         run: python -m pytest routellm/tests -q -rs
 
+  # The lower ends of the fastapi, starlette and uvicorn ranges
+  # `pyproject.toml` declares, installed together. The other jobs
+  # resolve the newest versions those ranges allow. A change to a lower
+  # bound there must change the matching pin here.
+  serve-oldest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install -e ".[dev,serve]"
+          python -m pip install "fastapi==0.133.0" "starlette==1.9.0" "uvicorn==0.50.0"
+
+      - name: Show resolved server stack
+        run: python -m pip show fastapi starlette uvicorn
+
+      - name: Test
+        run: python -m pytest routellm/tests -q -rs
+
   # Recall, leak and re-identification harness, pattern engine: gates the
   # redact treatment (docs/redact.md). The presidio engine needs the
   # `redact` extra and spaCy models; it runs in its own job, not here.

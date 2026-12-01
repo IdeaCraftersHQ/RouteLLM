@@ -122,7 +122,7 @@ pip install -e ".[serve]"
 
 | Extra | Adds | Needed for |
 |-------|------|------------|
-| `serve` | fastapi, uvicorn, `mcp` | the OpenAI-compatible server (`mcp` is imported by litellm on any request carrying `tools`) |
+| `serve` | fastapi, starlette, uvicorn, `mcp` | the OpenAI-compatible server (`mcp` is imported by litellm on any request carrying `tools`) |
 | `ml` | torch, transformers, datasets, huggingface_hub | the `mf`, `bert`, `causal_llm` and `sw_ranking` routers; calibration |
 | `eval` | matplotlib, sglang, tiktoken, psutil | the evaluation scripts |
 | `pairing` | `hop-top-aim` (models.dev client) | policy-based tier selectors |

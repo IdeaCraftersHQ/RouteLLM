@@ -39,7 +39,40 @@ dependencies = [
 # carries `tools`, and litellm does not declare it. Vetted at 2.3.0
 # (MIT, released 2026-10-02, official modelcontextprotocol/python-sdk,
 # no advisories on PyPI).
-serve = ["fastapi", "shortuuid", "uvicorn", "mcp>=2.3.0,<3"]
+#
+# `fastapi`, `starlette`, `uvicorn`: tested ranges, as for litellm. The
+# lower bounds are the oldest versions the suite was verified against,
+# the upper bounds the first releases not yet vetted. CI runs the lower
+# ends (.github/workflows/tests.yml); move them together.
+#
+# fastapi: MIT, fastapi/fastapi. 0.133.0 (2026-02-24) is the first
+# release that accepts a starlette 1.x; every older one caps starlette
+# below 1.0, under the starlette floor below. Capped below 0.163.2:
+# later releases are younger than the 14-day release-age policy; raise
+# it once one has aged in. 0.133.0 and 0.163.1 (2026-11-15): no
+# advisories on OSV or PyPI.
+#
+# starlette: BSD-3-Clause, Kludex/starlette. FastAPI's requirement admits
+# a starlette 0.x, and the metrics endpoint imports it directly, so its
+# floor is set here. 1.9.0 (2026-10-18) is the first release whose
+# TestClient streams response bodies, which the streaming tests rely
+# on; releases before 1.3.1 also carry open advisories. No cap: the
+# newest release, 1.10.0 (2026-10-24), is older than 14 days. 1.9.0 and
+# 1.10.0: no advisories on OSV or PyPI.
+#
+# uvicorn: BSD-3-Clause, Kludex/uvicorn. 0.50.0 (2026-07-04) is the
+# first release that stops `--workers` when a worker fails to start;
+# older ones respawn it forever, so a bad config never exits. Capped
+# below 0.55: later releases are younger than the 14-day release-age
+# policy; raise it once one has aged in. 0.50.0 and 0.54.0
+# (2026-09-25): no advisories on OSV or PyPI.
+serve = [
+	"fastapi>=0.133.0,<0.163.2",
+	"starlette>=1.9.0",
+	"shortuuid",
+	"uvicorn>=0.50.0,<0.55",
+	"mcp>=2.3.0,<3",
+]
 # The `bert`, `mf`, `causal_llm` and `sw_ranking` routers run a model.
 # The `random` router, threshold routing over config tiers and the
 # server need none of it, so none of it is a core dependency.
