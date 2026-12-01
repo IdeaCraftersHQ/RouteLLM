@@ -159,3 +159,29 @@ def test_a_redact_class_raised_by_a_matcher_the_redactor_lacks_is_refused():
     # A block class is never redacted: nothing to match.
     blocked = build_recognizer(spec(matchers=[ACME]))
     check_secret_redaction(_Clf(blocked), policy, {"engine": "patterns"})
+
+
+# -- the decision path on the redact corpus ---------------------------------------------
+
+
+def test_the_decision_path_finds_every_corpus_secret_and_flags_no_other_document():
+    """The shipped corpus through the decision step, recognizers only.
+
+    The redact harness measures the scanner on each document's text; this
+    runs the same documents as chat messages through `DecisionClassifier`
+    (message windowing, the `secrets` recognizer, the class it raises).
+    """
+    from routellm.decision.eval import NO_HIT, run_eval
+    from routellm.redact.harness import load_corpus
+
+    docs = load_corpus()
+    secret = {d.id for d in docs if any(s["category"] == "secret" for s in d.spans)}
+    rows = [
+        {"text": d.text, "data_class": "private" if d.id in secret else "general"} for d in docs
+    ]
+    clf, transport = make_classifier(FakeTransport(), [build_recognizer(spec())])
+    report = asyncio.run(run_eval(clf, rows, use_model=False))
+    assert transport.calls == []
+    private = report["per_class"]["private"]
+    assert private["support"] == 33 and private["recall"] == 1.0
+    assert report["confusion"]["general"] == {NO_HIT: len(docs) - 33}

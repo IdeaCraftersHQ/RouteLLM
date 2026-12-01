@@ -192,6 +192,18 @@ assigned to secret-like names), with every built-in on:
 |----------|---------|--------|-----------|---------------------|
 | `secret` | 34 | 1.00 | 1.00 | 0.000 (0 of 167 documents without a secret) |
 
+That measures the scanner on each document's text. The decision step
+reads the same documents as chat messages, through its message window
+and a `secrets` recognizer; measured there with the model left out
+(`test_the_decision_path_finds_every_corpus_secret_and_flags_no_other_document`
+in `routellm/tests/test_decision_secrets.py`), all 33 documents holding
+a secret are raised to the recognizer's class (recall 1.00, precision
+1.00) and none of the 167 others is. On your own labelled prompts:
+
+```sh
+python -m routellm.decision.eval --config config.yaml --data labelled.jsonl --recognizers-only
+```
+
 Without the two exclusions of `generic_assignment` (file paths, `token`
 as the start of a longer word), eight of those negatives are flagged
 (precision 0.81, false-positive rate 0.048): paths such as

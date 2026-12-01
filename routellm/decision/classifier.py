@@ -15,7 +15,7 @@ from typing import Any, Protocol
 from routellm.decision import window
 from routellm.decision.config import DecisionConfig
 from routellm.decision.models import Decision, DecisionError, DecisionRefused, RequestView
-from routellm.decision.recognizers import Recognizer
+from routellm.decision.recognizers import Match, Recognizer
 from routellm.decision.sticky import StickyStore, conversation_key
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,18 @@ class DecisionProvider(Protocol):
 
 
 ProviderFactory = Callable[[DecisionConfig, Any], DecisionProvider]
+
+
+def _as_messages(messages: Any) -> list[dict[str, Any]]:
+    if isinstance(messages, str):
+        return [{"role": "user", "content": messages}]
+    return messages if isinstance(messages, list) else []
+
+
+def _hit_decision(hit: Match) -> Decision:
+    return Decision(
+        hit.data_class, source="recognizer", detail={"recognizer": hit.name, **hit.detail}
+    )
 
 
 class DecisionClassifier:
@@ -81,10 +93,7 @@ class DecisionClassifier:
             A failure occurred and `on_error` is `refuse`.
         """
         cfg = self.config
-        if isinstance(messages, str):
-            messages = [{"role": "user", "content": messages}]
-        elif not isinstance(messages, list):
-            messages = []
+        messages = _as_messages(messages)
         key = conversation_id or (
             conversation_key(messages, user) if self.sticky is not None else None
         )
@@ -93,31 +102,14 @@ class DecisionClassifier:
                 DecisionError("unknown_declared_class", f"{declared_class!r} is not configured")
             )
 
-        chosen = window.select(messages, cfg.input)
-        joined = "\n".join(t for t in (window.message_text(m) for m in chosen) if t)
-        view = RequestView(
-            messages=chosen,
-            text=window.truncate(joined, cfg.input),
-            full_text=window.full_text(messages),
-            declared_class=declared_class,
-            conversation_id=key,
-        )
+        view = self._view(messages, declared_class, key)
 
         # Declared, the sticky floor and a recognizer hit each name a class
         # without a model; the strictest of them is the floor.
         known = self._known(declared_class, self._floor_rank(key))
         hit = await self._recognize(view) if use_recognizers else None
         if hit is not None:
-            known.append(
-                (
-                    cfg.rank(hit.data_class),
-                    Decision(
-                        hit.data_class,
-                        source="recognizer",
-                        detail={"recognizer": hit.name, **hit.detail},
-                    ),
-                )
-            )
+            known.append((cfg.rank(hit.data_class), _hit_decision(hit)))
         floor = max(known, key=lambda pair: pair[0]) if known else None
         if floor is not None and (hit is not None or floor[0] >= cfg.rank(cfg.most_restrictive)):
             return self._remember(key, floor[1])
@@ -137,7 +129,32 @@ class DecisionClassifier:
             )
         return self._remember(key, decision)
 
+    async def recognize(self, messages: list[dict[str, Any]]) -> Decision | None:
+        """The first recognizer hit's Decision, or None when none hits.
+
+        The recognizers alone, on the text `classify` gives them: no model
+        call, no sticky floor, nothing remembered. For measuring them.
+        """
+        hit = await self._recognize(self._view(_as_messages(messages)))
+        return None if hit is None else _hit_decision(hit)
+
     # -- parts ------------------------------------------------------------
+
+    def _view(
+        self,
+        messages: list[dict[str, Any]],
+        declared_class: str | None = None,
+        key: str | None = None,
+    ) -> RequestView:
+        chosen = window.select(messages, self.config.input)
+        joined = "\n".join(t for t in (window.message_text(m) for m in chosen) if t)
+        return RequestView(
+            messages=chosen,
+            text=window.truncate(joined, self.config.input),
+            full_text=window.full_text(messages),
+            declared_class=declared_class,
+            conversation_id=key,
+        )
 
     def _floor_rank(self, key: str | None) -> int | None:
         return self.sticky.floor(key) if self.sticky is not None else None

@@ -3,7 +3,9 @@
 import asyncio
 import json
 
-from routellm.decision.eval import main, run_eval
+import pytest
+
+from routellm.decision.eval import NO_HIT, main, run_eval
 from routellm.tests.decision_fakes import FakeTransport, answer, make_classifier
 
 
@@ -84,3 +86,44 @@ def test_floor_on_class_with_no_rows_fails(tmp_path):
     clf, _ = make_classifier(by_text({}))
     rows = [{"text": "x", "data_class": "general"}]
     assert main(["--data", labelled(tmp_path, rows), "--min-recall", "private=0.5"], clf) == 1
+
+
+class _Marker:
+    """A recognizer raising `private` on the word `alpha`."""
+
+    blocking = False
+
+    def recognize(self, text, language=None):
+        from routellm.decision.recognizers import Match
+
+        return Match("marker", "private", {}) if "alpha" in text else None
+
+
+def test_recognizers_only_never_calls_the_model_and_counts_misses_as_no_hit():
+    transport = by_text({"alpha": "private", "beta": "private"})
+    clf, _ = make_classifier(transport, [_Marker()])
+    report = asyncio.run(run_eval(clf, ROWS, use_model=False))
+    assert transport.calls == []
+    assert report["errors"] == 0
+    assert abs(report["per_class"]["private"]["recall"] - 2 / 3) < 1e-9
+    assert report["per_class"]["private"]["precision"] == 1.0
+    assert report["confusion"]["private"] == {"private": 2, NO_HIT: 1}
+    assert report["confusion"]["general"] == {NO_HIT: 1}
+
+
+def test_cli_recognizers_only_runs_with_no_model_bound(tmp_path, capsys):
+    from routellm.decision import DecisionClassifier
+    from routellm.tests.decision_fakes import make_config
+
+    clf = DecisionClassifier(make_config(), [_Marker()])  # no provider, no transport
+    argv = ["--data", labelled(tmp_path, ROWS), "--recognizers-only", "--min-recall", "private=0.6"]
+    assert main(argv, clf) == 0
+    assert NO_HIT in capsys.readouterr().out
+
+
+def test_model_only_and_recognizers_only_exclude_each_other(tmp_path, capsys):
+    clf, _ = make_classifier()
+    with pytest.raises(SystemExit) as info:
+        main(["--data", labelled(tmp_path, ROWS), "--model-only", "--recognizers-only"], clf)
+    assert info.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err

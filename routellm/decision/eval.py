@@ -1,13 +1,17 @@
 """Eval CLI: labelled JSONL in, per-class precision / recall and latency out.
 
     python -m routellm.decision.eval --config cfg.yaml --data labelled.jsonl \\
-        [--min-recall private=0.95] [--model-only]
+        [--min-recall private=0.95] [--model-only | --recognizers-only]
 
 Each row is `{"text": "...", "data_class": "<label>"}` or
 `{"messages": [...], "data_class": "<label>"}`; an optional `"intent"`
 adds an intent confusion table. Floors come from `--min-recall` and
 `decision.eval_min_recall`; exit status is 1 when any named class's
 recall is under its floor, 2 on a usage or config error.
+
+`--recognizers-only` measures the recognizers without a model: none is
+bound or called, and a row no recognizer settles is counted as
+`<no hit>`. Read the recall and precision of the classes they raise.
 """
 
 import argparse
@@ -22,6 +26,7 @@ from routellm.decision.classifier import DecisionClassifier
 from routellm.decision.models import DecisionRefused
 
 REFUSED = "<refused>"
+NO_HIT = "<no hit>"
 
 
 def load_rows(path: str) -> list[dict[str, Any]]:
@@ -42,11 +47,16 @@ def load_rows(path: str) -> list[dict[str, Any]]:
 
 
 async def run_eval(
-    classifier: DecisionClassifier, rows: list[dict[str, Any]], use_recognizers: bool = True
+    classifier: DecisionClassifier,
+    rows: list[dict[str, Any]],
+    use_recognizers: bool = True,
+    use_model: bool = True,
 ) -> dict[str, Any]:
     """Classify every row and return the report as a dict.
 
     Rows are independent samples, so the sticky floor is off for the run.
+    With `use_model` false only the recognizers run; a row none of them
+    settles is predicted `NO_HIT`.
     """
     classifier.sticky = None
     results = []
@@ -54,8 +64,14 @@ async def run_eval(
         messages = row.get("messages") or [{"role": "user", "content": row["text"]}]
         started = time.perf_counter()
         try:
-            decision = await classifier.classify(messages, use_recognizers=use_recognizers)
-            predicted, intent, error = decision.data_class, decision.intent, decision.error
+            if use_model:
+                decision = await classifier.classify(messages, use_recognizers=use_recognizers)
+            else:
+                decision = await classifier.recognize(messages)
+            if decision is None:
+                predicted, intent, error = NO_HIT, None, None
+            else:
+                predicted, intent, error = decision.data_class, decision.intent, decision.error
         except DecisionRefused as refusal:
             predicted, intent, error = REFUSED, None, refusal.error.kind
         results.append(
@@ -156,7 +172,13 @@ def main(argv: list[str] | None = None, classifier: DecisionClassifier | None = 
     parser.add_argument("--config", help="config file; default is the discovered chain")
     parser.add_argument("--data", required=True, help="labelled JSONL")
     parser.add_argument("--min-recall", action="append", default=[], metavar="CLASS=FLOOR")
-    parser.add_argument("--model-only", action="store_true", help="skip the recognizers")
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--model-only", action="store_true", help="skip the recognizers")
+    only.add_argument(
+        "--recognizers-only",
+        action="store_true",
+        help="skip the model: no transport is bound and no model is called",
+    )
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
 
@@ -172,14 +194,22 @@ def main(argv: list[str] | None = None, classifier: DecisionClassifier | None = 
             classifier = build_decision(data, registry)
             if classifier is None:
                 raise ValueError("config has no `decision:` section")
-            classifier.bind(litellm_transport(registry))
+            if not args.recognizers_only:
+                classifier.bind(litellm_transport(registry))
         floors = {**classifier.config.eval_min_recall, **_parse_floors(args.min_recall)}
         rows = load_rows(args.data)
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    report = asyncio.run(run_eval(classifier, rows, use_recognizers=not args.model_only))
+    report = asyncio.run(
+        run_eval(
+            classifier,
+            rows,
+            use_recognizers=not args.model_only,
+            use_model=not args.recognizers_only,
+        )
+    )
     print(json.dumps(report, indent=2) if args.json else render(report))
     failures = failed_floors(report, floors)
     for failure in failures:
