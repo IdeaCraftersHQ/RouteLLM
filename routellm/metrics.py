@@ -25,13 +25,14 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
 from routellm.config import ConfigError
 from routellm.cost import LEDGER, Ledger
+from routellm.failures import FailureClass
 from routellm.hints import METRICS_INSTALL_HINT
 from routellm.kv_slots import queue_wait_ms
 from routellm.request_class import current_request_class
@@ -41,6 +42,7 @@ __all__ = [
     "MetricsConfig",
     "RequestMetrics",
     "build_metrics",
+    "observe_failed_candidate",
     "observe_settled",
     "observe_stream_end",
     "unobserved",
@@ -49,6 +51,7 @@ __all__ = [
 NONE, OTHER = "none", "other"
 OUTCOMES = frozenset({"served", "refused", "failed"})
 STICKY = frozenset({"hit", "miss", "rebound", "off"})
+FAILURE_CLASSES = frozenset(c.value for c in FailureClass)
 
 # LLM calls run from well under a second to minutes.
 DURATION_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0)
@@ -87,6 +90,8 @@ class Observation:
     cached: bool = False
     queue_wait_ms: int | None = None
     data_class: str | None = None
+    #: `(endpoint, failure_class)` of each candidate the walk gave up on.
+    failed: list[tuple[str, str]] = field(default_factory=list)
 
 
 _CURRENT: ContextVar[Observation | None] = ContextVar("routellm_metrics", default=None)
@@ -107,6 +112,13 @@ def observe_settled(outcome: str, status: int, res: Any = None) -> None:
     obs.cached = bool(hidden.get("routellm_cached"))
     obs.queue_wait_ms = queue_wait_ms(res) if res is not None else None
     obs.data_class = declared.data_class if declared is not None else None
+
+
+def observe_failed_candidate(endpoint: str, failure_class: str) -> None:
+    """Note a candidate the fallback walk gave up on; nothing when metrics are off."""
+    obs = _CURRENT.get()
+    if obs is not None:
+        obs.failed.append((endpoint, failure_class))
 
 
 def observe_stream_end(done: Callable[..., None]) -> Callable[..., None]:
@@ -357,6 +369,12 @@ class Metrics:
             ["reason"],
             registry=reg,
         )
+        self.candidate_failures = Counter(
+            "routellm_candidate_failures",
+            "Candidates the fallback walk gave up on, by endpoint and failure class.",
+            ["endpoint", "failure_class"],
+            registry=reg,
+        )
         reg.register(StateCollector(controller, self.labels, ledger))
 
     def record(self, obs: Observation, seconds: float) -> None:
@@ -380,6 +398,9 @@ class Metrics:
 
         if obs.cached:
             self.cache_hits.labels(tier=tier).inc()
+        for name, failure in obs.failed:
+            cls = failure if failure in FAILURE_CLASSES else OTHER
+            self.candidate_failures.labels(endpoint=lab.endpoint(name), failure_class=cls).inc()
         if obs.queue_wait_ms is not None:
             self.queue_wait.labels(endpoint=endpoint).observe(obs.queue_wait_ms / 1000)
         if entry.get("sticky") in STICKY:

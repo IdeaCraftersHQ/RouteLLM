@@ -1,0 +1,490 @@
+"""Time-to-first-token cutoff (`ttft_timeout_ms`) for streamed requests.
+
+The unit cases drive `routellm.streaming`, the failure class, the
+resilience layer and the config models directly. The server cases boot
+the real app in a subprocess (it parses `sys.argv` at import) against
+fake upstreams living in that subprocess, so it can ask them whether an
+abandoned stream's connection was closed while it is still running.
+Delays are short; elapsed-time bounds are generous because the test
+host may be shared.
+"""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+from importlib.util import find_spec
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from routellm.endpoints import Endpoint, EndpointRegistry, Tier
+from routellm.failures import FailureClass, FirstTokenTimeout, classify
+from routellm.resilience import Resilience, ResilienceConfig
+from routellm.streaming import RoutedStream, carries_content, open_within
+from routellm.tests.audit_fixture import audit_section
+from routellm.tests.subproc import SUBPROCESS_TIMEOUT
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+ROLE = {"choices": [{"delta": {"role": "assistant", "content": ""}, "finish_reason": None}]}
+TEXT = {"choices": [{"delta": {"content": "hi"}, "finish_reason": None}]}
+
+
+class _Upstream:
+    """An async chunk iterator: `chunks[i]` is sent after `waits[i]` seconds."""
+
+    def __init__(self, chunks, waits=None):
+        self.chunks = list(chunks)
+        self.waits = list(waits or [0] * len(chunks))
+        self.closed = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.chunks:
+            raise StopAsyncIteration
+        await asyncio.sleep(self.waits.pop(0))
+        return self.chunks.pop(0)
+
+    async def aclose(self):
+        self.closed = True
+
+
+async def _drain(stream):
+    return [c async for c in stream]
+
+
+# ---------------------------------------------------------------------------
+# What counts as the first token
+# ---------------------------------------------------------------------------
+
+
+def test_only_a_chunk_with_answer_content_counts_as_the_first_token():
+    assert not carries_content(ROLE)
+    assert not carries_content({"choices": [{"delta": {}, "finish_reason": None}]})
+    assert not carries_content({"choices": [], "usage": {"total_tokens": 3}})
+    assert carries_content(TEXT)
+    assert carries_content({"choices": [{"delta": {"tool_calls": [{"index": 0}]}}]})
+    assert carries_content({"choices": [{"delta": {"reasoning_content": "hm"}}]})
+    assert carries_content({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    assert carries_content("an unknown shape")
+
+
+def test_open_until_content_holds_the_role_chunk_and_replays_it_first():
+    upstream = _Upstream([ROLE, TEXT])
+    stream = asyncio.run(RoutedStream.open(upstream, until_content=True))
+    assert upstream.chunks == []  # both read before the stream is handed out
+    assert asyncio.run(_drain(stream)) == [ROLE, TEXT]
+
+
+def test_open_without_cutoff_still_commits_at_the_first_chunk():
+    upstream = _Upstream([ROLE, TEXT])
+    asyncio.run(RoutedStream.open(upstream))
+    assert upstream.chunks == [TEXT]
+
+
+def test_a_stream_ending_before_any_content_is_served_as_it_is():
+    stream = asyncio.run(RoutedStream.open(_Upstream([ROLE]), until_content=True))
+    assert asyncio.run(_drain(stream)) == [ROLE]
+
+
+# ---------------------------------------------------------------------------
+# The cutoff itself
+# ---------------------------------------------------------------------------
+
+
+def test_expiry_raises_first_token_timeout_and_closes_the_upstream():
+    upstream = _Upstream([ROLE, TEXT], waits=[0, 5])
+
+    async def run():
+        started = time.monotonic()
+        with pytest.raises(FirstTokenTimeout) as info:
+            await open_within(lambda: RoutedStream.open(upstream, until_content=True), "a", 100)
+        elapsed = time.monotonic() - started
+        await asyncio.sleep(0)
+        others = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        return info.value, elapsed, others
+
+    error, elapsed, others = asyncio.run(run())
+    assert upstream.closed
+    assert others == []
+    assert 0.09 <= elapsed < 2.0
+    assert (error.endpoint, error.cutoff_ms) == ("a", 100)
+    assert "100 ms" in str(error)
+
+
+def test_first_token_inside_the_cutoff_is_served():
+    upstream = _Upstream([ROLE, TEXT], waits=[0, 0.02])
+    stream = asyncio.run(
+        open_within(lambda: RoutedStream.open(upstream, until_content=True), "a", 2000)
+    )
+    assert not upstream.closed
+    assert asyncio.run(_drain(stream)) == [ROLE, TEXT]
+
+
+def test_no_cutoff_waits_as_long_as_it_takes():
+    upstream = _Upstream([TEXT], waits=[0.2])
+    stream = asyncio.run(open_within(lambda: RoutedStream.open(upstream), "a", None))
+    assert asyncio.run(_drain(stream)) == [TEXT]
+
+
+def test_a_timeout_from_inside_is_not_relabelled():
+    async def opening():
+        raise TimeoutError("inner")
+
+    with pytest.raises(TimeoutError) as info:
+        asyncio.run(open_within(opening, "a", 5000))
+    assert not isinstance(info.value, FirstTokenTimeout)
+
+
+def test_expiry_has_its_own_failure_class():
+    assert classify(FirstTokenTimeout("a", 100)) is FailureClass.FIRST_TOKEN_TIMEOUT
+    assert classify(TimeoutError()) is FailureClass.TIMEOUT
+
+
+# ---------------------------------------------------------------------------
+# Retries and breaker: as a per-attempt timeout
+# ---------------------------------------------------------------------------
+
+
+def _resilience(**config):
+    res = Resilience(ResilienceConfig(initial_backoff_ms=1, retry_jitter=0, **config))
+    return res
+
+
+def _expiring(calls):
+    async def call():
+        calls.append(1)
+        raise FirstTokenTimeout("a", 100)
+
+    return call
+
+
+def test_expiry_is_retried_like_a_timeout_and_counts_on_the_breaker():
+    res, calls = _resilience(max_retries=2), []
+    with pytest.raises(FirstTokenTimeout):
+        asyncio.run(res.wrap_acompletion("a", _expiring(calls), defer_success=True))
+    assert len(calls) == 3
+    assert res.get_cb("a").failures == 3
+    assert res.cooling("a") is None
+
+
+def test_expiry_is_not_retried_when_timeouts_are_not():
+    res, calls = _resilience(max_retries=2, retry_on_timeout=False), []
+    with pytest.raises(FirstTokenTimeout):
+        asyncio.run(res.wrap_acompletion("a", _expiring(calls)))
+    assert len(calls) == 1
+    assert res.get_cb("a").failures == 1
+
+
+# ---------------------------------------------------------------------------
+# Config: validation and precedence
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [0, -5, 1.5, "100", True])
+def test_cutoff_must_be_a_positive_integer(bad):
+    with pytest.raises(ValidationError):
+        Endpoint(name="a", model="m", ttft_timeout_ms=bad)
+    with pytest.raises(ValidationError):
+        Tier(name="t", strong="a", weak="b", ttft_timeout_ms=bad)
+
+
+def test_unset_means_no_cutoff():
+    assert Endpoint(name="a", model="m").ttft_timeout_ms is None
+    registry = EndpointRegistry.from_config(
+        {
+            "endpoints": {"a": {"model": "m"}, "b": {"model": "m"}},
+            "tiers": {"t": {"strong": "a", "weak": "b"}},
+        }
+    )
+    assert registry.ttft_timeout_ms("a", ["t"]) is None
+
+
+def test_endpoint_wins_then_the_deepest_tier_that_sets_one():
+    registry = EndpointRegistry.from_config(
+        {
+            "endpoints": {
+                "a": {"model": "m", "ttft_timeout_ms": 900},
+                "b": {"model": "m"},
+                "c": {"model": "m"},
+            },
+            "tiers": {
+                "outer": {"strong": "inner", "weak": "c", "ttft_timeout_ms": 500},
+                "inner": {"strong": "a", "weak": "b", "ttft_timeout_ms": 200},
+                "plain": {"strong": "a", "weak": "c"},
+            },
+        }
+    )
+    assert registry.ttft_timeout_ms("a", ["outer", "inner"]) == 900
+    assert registry.ttft_timeout_ms("b", ["outer", "inner"]) == 200
+    assert registry.ttft_timeout_ms("c", ["outer"]) == 500
+    assert registry.ttft_timeout_ms("c", ["outer", "plain"]) == 500
+    assert registry.ttft_timeout_ms("c", ["plain"]) is None
+    assert registry.ttft_timeout_ms("c", [None]) is None
+    assert registry.ttft_timeout_ms("not_configured", ["inner"]) == 200
+
+
+# ---------------------------------------------------------------------------
+# Through the real app
+# ---------------------------------------------------------------------------
+
+_SCRIPT = """
+import json, sys, time
+sys.argv = ["x", "--routers", "random"]
+import os
+os.environ["ROUTELLM_SYSTEM_CONFIG"] = {config_path!r}
+from routellm.tests.fake_upstream import FakeUpstream
+A = FakeUpstream("A")  # strong side: the pick at threshold 0
+B = FakeUpstream("B")  # weak side: its sibling
+config = json.loads({config!r})
+for name, fake in (("a", A), ("b", B)):
+    config["endpoints"][name]["api_base"] = fake.base
+open({config_path!r}, "w").write(json.dumps(config))
+TELEMETRY = "telemetry" in config
+if TELEMETRY:
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    import routellm.telemetry as telemetry
+    MEM = InMemorySpanExporter()
+    telemetry._exporter = lambda cfg: MEM
+import routellm.openai_server as server
+server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+from fastapi.testclient import TestClient
+
+def until(cond, deadline=5.0):
+    end = time.monotonic() + deadline
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.01)
+    return cond()
+
+def stream(client, text="hi"):
+    body = {{"model": "default", "messages": [{{"role": "user", "content": text}}], "stream": True}}
+    started = time.monotonic()
+    with client.stream("POST", "/v1/chat/completions", json=body) as r:
+        raw = r.read().decode()
+    elapsed = time.monotonic() - started
+    lines = [ln[6:] for ln in raw.splitlines() if ln.startswith("data: ")]
+    raw = "" if lines else raw
+    chunks = [json.loads(ln) for ln in lines if ln != "[DONE]"]
+    text = "".join((c["choices"][0]["delta"].get("content") or "")
+                   for c in chunks if c.get("choices"))
+    return {{"status": r.status_code, "text": text, "done": lines[-1:] == ["[DONE]"],
+             "elapsed": elapsed, "body": json.loads(raw) if raw else None}}
+
+def plain(client):
+    body = {{"model": "default", "messages": [{{"role": "user", "content": "hi"}}]}}
+    started = time.monotonic()
+    r = client.post("/v1/chat/completions", json=body)
+    return {{"status": r.status_code, "elapsed": time.monotonic() - started,
+             "text": r.json()["choices"][0]["message"]["content"] if r.status_code == 200 else None}}
+
+def reset(a_first=0.0, b_first=0.0, a_delay=0.0):
+    A.first_delay, B.first_delay, A.delay = a_first, b_first, a_delay
+    A.hits.clear(); B.hits.clear()
+
+out = {{}}
+with TestClient(server.app, raise_server_exceptions=False) as client:
+    server.CONTROLLER.cache.config.enabled = False
+    # The first call in a process pays litellm's lazy imports, which can
+    # outlast a short cutoff on its own; warm up before measuring.
+    assert stream(client)["text"] == "hello from A"
+{body}
+    if "metrics" in config:
+        out["metrics"] = client.get("/metrics").text
+    if TELEMETRY:
+        telemetry._provider.force_flush()
+        out["spans"] = [dict(s.attributes) for s in MEM.get_finished_spans()]
+out["dropped"] = {{"a": A.dropped, "b": B.dropped}}
+print("@@RESULT@@" + json.dumps(out))
+"""
+
+
+def _serve(tmp_path, config, body):
+    audit = audit_section(tmp_path)
+    config = {**config, "audit": audit, "resilience": {"max_retries": 0}}
+    if find_spec("prometheus_client") is not None:
+        config["metrics"] = {"enabled": True}
+    if find_spec("opentelemetry.sdk") is not None:
+        config["telemetry"] = {"enabled": True}
+    indented = "\n".join("    " + line for line in body.strip("\n").splitlines())
+    script = _SCRIPT.format(
+        config=json.dumps(config), config_path=str(tmp_path / "config.json"), body=indented
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        env={
+            "PYTHONPATH": ".",
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(tmp_path),
+            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+            "FAKE_KEY": "sk-fake",
+        },
+        timeout=SUBPROCESS_TIMEOUT,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    line = next(ln for ln in reversed(result.stdout.splitlines()) if "@@RESULT@@" in ln)
+    out = json.loads(line.split("@@RESULT@@", 1)[1])
+    path = Path(audit["path"])
+    out["audit"] = [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+    return out
+
+
+def _endpoints(**extra):
+    return {
+        name: {"model": f"openai/model-{name}", "api_key_env": "FAKE_KEY", **extra.get(name, {})}
+        for name in ("a", "b")
+    }
+
+
+_TIER = {"router": "random", "threshold": 0.0, "strong": "a", "weak": "b"}
+
+#: Tier cutoff 300 ms. A first chunk 3 s late on `a` is cut off and `b`
+#: serves; 50 ms late is served by `a`; both late is the error; a slow
+#: non-streamed answer and a slow-to-answer-headers stream follow.
+_TIER_RUN = """
+reset(a_first=3.0)
+out["late"] = stream(client)
+out["late_closed"] = until(lambda: A.dropped >= 1)
+out["late_hits"] = [len(A.hits), len(B.hits)]
+
+reset(a_first=0.05)
+out["inside"] = stream(client)
+out["inside_hits"] = [len(A.hits), len(B.hits)]
+
+reset(a_first=3.0, b_first=3.0)
+out["both"] = stream(client)
+out["both_closed"] = until(lambda: A.dropped >= 2 and B.dropped >= 1)
+
+reset(a_delay=0.6)
+out["plain"] = plain(client)
+out["plain_hits"] = [len(A.hits), len(B.hits)]
+
+reset(a_delay=3.0)
+out["headers"] = stream(client)
+out["headers_hits"] = [len(A.hits), len(B.hits)]
+"""
+
+
+@pytest.fixture(scope="module")
+def tier_run(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("ttft_tier")
+    config = {
+        "endpoints": _endpoints(),
+        "tiers": {"default": {**_TIER, "ttft_timeout_ms": 300}},
+    }
+    return _serve(tmp, config, _TIER_RUN)
+
+
+@pytest.mark.slow
+def test_a_late_first_chunk_falls_over_to_the_sibling_within_the_bound(tier_run):
+    late = tier_run["late"]
+    assert late["status"] == 200
+    assert late["text"] == "hello from B" and late["done"]
+    assert tier_run["late_hits"] == [1, 1]
+    # Cut off at 300 ms, not after the 3 s the upstream would take.
+    assert 0.3 <= late["elapsed"] < 2.5
+
+
+@pytest.mark.slow
+def test_the_abandoned_stream_is_closed(tier_run):
+    assert tier_run["late_closed"]
+    assert tier_run["both_closed"]
+
+
+@pytest.mark.slow
+def test_a_first_chunk_inside_the_bound_is_served_by_the_pick(tier_run):
+    inside = tier_run["inside"]
+    assert inside["status"] == 200 and inside["text"] == "hello from A" and inside["done"]
+    assert tier_run["inside_hits"] == [1, 0]
+
+
+@pytest.mark.slow
+def test_every_candidate_expiring_is_a_502_naming_the_cutoff(tier_run):
+    both = tier_run["both"]
+    assert both["status"] == 502
+    assert both["body"]["code"] == "first_token_timeout"
+    assert both["body"]["type"] == "server_error"
+    assert "first token" in both["body"]["message"]
+    assert "model-" not in json.dumps(both["body"])  # no upstream detail
+    assert 0.6 <= both["elapsed"] < 2.5
+
+
+@pytest.mark.slow
+def test_a_slow_non_streamed_answer_is_untouched(tier_run):
+    assert tier_run["plain"]["status"] == 200
+    assert tier_run["plain"]["text"] == "hello from A"
+    assert tier_run["plain_hits"] == [1, 0]
+    assert tier_run["plain"]["elapsed"] >= 0.6
+
+
+@pytest.mark.slow
+def test_waiting_for_headers_counts_toward_the_cutoff(tier_run):
+    headers = tier_run["headers"]
+    assert headers["status"] == 200 and headers["text"] == "hello from B"
+    assert headers["elapsed"] < 2.5
+    assert tier_run["headers_hits"] == [1, 1]
+
+
+@pytest.mark.slow
+def test_expiry_is_named_in_the_audit_walk_and_the_failed_reason(tier_run):
+    events = tier_run["audit"]
+    walk = next(e["routing"]["walk"] for e in events if (e.get("routing") or {}).get("walk"))
+    assert [(w["endpoint"], w["outcome"]) for w in walk] == [("a", "failed"), ("b", "served")]
+    assert walk[0]["failure_class"] == "first_token_timeout"
+    failed = [e for e in events if e.get("outcome") == "failed"]
+    assert [e["reason"] for e in failed] == ["first_token_timeout"]
+
+
+@pytest.mark.slow
+def test_expiry_is_a_metrics_label(tier_run):
+    if "metrics" not in tier_run:
+        pytest.skip("metrics extra not installed")
+    series = 'routellm_candidate_failures_total{endpoint="a",failure_class="first_token_timeout"}'
+    # The late stream, both-expired, and the slow headers.
+    assert f"{series} 3.0" in tier_run["metrics"]
+    assert 'endpoint="b",failure_class="first_token_timeout"} 1.0' in tier_run["metrics"]
+
+
+@pytest.mark.slow
+def test_expiry_is_on_the_attempt_span(tier_run):
+    if "spans" not in tier_run:
+        pytest.skip("telemetry extra not installed")
+    classes = [s.get("routellm.attempt.failure_class") for s in tier_run["spans"]]
+    assert "first_token_timeout" in classes
+    timed = [s for s in tier_run["spans"] if s.get("routellm.attempt.failure_class")]
+    assert {s["routellm.attempt.outcome"] for s in timed} == {"timeout"}
+
+
+@pytest.mark.slow
+def test_an_endpoint_cutoff_wins_over_the_tier_and_others_keep_the_tier(tmp_path):
+    config = {
+        "endpoints": _endpoints(a={"ttft_timeout_ms": 2000}),
+        "tiers": {"default": {**_TIER, "ttft_timeout_ms": 300}},
+    }
+    out = _serve(
+        tmp_path,
+        config,
+        """
+reset(a_first=0.7)
+out["endpoint"] = stream(client)
+out["endpoint_hits"] = [len(A.hits), len(B.hits)]
+reset(a_first=3.0, b_first=0.7)
+out["tier"] = stream(client)
+""",
+    )
+    # 0.7 s is inside a's own 2000 ms though past the tier's 300 ms.
+    assert out["endpoint"]["text"] == "hello from A"
+    assert out["endpoint_hits"] == [1, 0]
+    # b has none of its own: the tier's 300 ms cuts its 0.7 s off.
+    assert out["tier"]["status"] == 502
+    assert out["tier"]["body"]["code"] == "first_token_timeout"
+    assert 2.0 <= out["tier"]["elapsed"] < 4.0

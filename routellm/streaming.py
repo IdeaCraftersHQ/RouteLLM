@@ -11,16 +11,25 @@ After the first chunk the leaf is committed. A failure then reaches the
 consumer as the exception it was, and the server turns it into an error
 event; the sibling is never called.
 
+`open_within` adds the time-to-first-token cutoff: the stream is opened
+and read up to its first content-bearing chunk (`carries_content`),
+holding back any role-only or empty chunk before it, and the whole of
+that is bounded. Expiry closes the upstream and raises
+`FirstTokenTimeout`, an ordinary failure before the first chunk.
+
 `assemble_stream` rebuilds a finished stream's answer for its trace.
 """
 
+import asyncio
 import copy
 import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from litellm import stream_chunk_builder
+
+from routellm.failures import FirstTokenTimeout
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +55,61 @@ async def _close_upstream(*targets) -> None:
                 await result
         except Exception as e:
             logger.warning(f"Closing the upstream stream failed: {e!s}")
+
+
+def _field(obj: Any, name: str) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+#: Delta fields whose presence makes a chunk worth forwarding.
+_CONTENT_FIELDS = ("content", "reasoning_content", "tool_calls", "function_call", "audio")
+
+
+def carries_content(chunk: Any) -> bool:
+    """Whether `chunk` carries anything of the answer.
+
+    A role-only delta (`{"role": "assistant", "content": ""}`, which
+    LiteLLM passes on as the first chunk of an OpenAI-compatible stream)
+    and a chunk with no choices carry nothing. Text, reasoning text, a
+    tool call or a finish reason does. A chunk of an unknown shape (no
+    `choices` at all) counts as content, so nothing is held back that
+    cannot be read.
+    """
+    choices = _field(chunk, "choices")
+    if choices is None:
+        return True
+    for choice in choices:
+        if _field(choice, "finish_reason"):
+            return True
+        delta = _field(choice, "delta")
+        if delta is not None and any(_field(delta, f) for f in _CONTENT_FIELDS):
+            return True
+    return False
+
+
+async def open_within(
+    opening: Callable[[], Awaitable["RoutedStream"]], endpoint: str, cutoff_ms: int | None
+) -> "RoutedStream":
+    """Run `opening()` under a time-to-first-token cutoff.
+
+    `opening` sends the request and returns the primed stream
+    (`RoutedStream.open` with `until_content`). None for `cutoff_ms`
+    runs it unbounded. On expiry the cancellation reaches `open`, which
+    closes the upstream, and `FirstTokenTimeout` is raised in place of
+    the bare `TimeoutError`; a timeout from anywhere else passes as is.
+    """
+    if cutoff_ms is None:
+        return await opening()
+    cutoff = asyncio.timeout(cutoff_ms / 1000)
+    try:
+        async with cutoff:
+            return await opening()
+    except TimeoutError:
+        if cutoff.expired():
+            raise FirstTokenTimeout(endpoint, cutoff_ms) from None
+        raise
 
 
 class RoutedStream:
@@ -87,6 +151,7 @@ class RoutedStream:
         restore=None,
     ):
         self._pending = [first]
+        self._exhausted = False
         self._restore = restore
         self._out: list = []
         self._drained = False
@@ -105,7 +170,9 @@ class RoutedStream:
             self._hidden_params["additional_headers"] = upstream["additional_headers"]
 
     @classmethod
-    async def open(cls, stream, on_end=None, restore=None) -> "RoutedStream":
+    async def open(
+        cls, stream, on_end=None, restore=None, until_content: bool = False
+    ) -> "RoutedStream":
         """Read the first chunk of `stream` and return the primed stream.
 
         Raises whatever the first read raises, and `RuntimeError` for a
@@ -113,17 +180,37 @@ class RoutedStream:
         both as the leaf failing. In every one of those cases, a
         cancellation (a timeout around this call) included, the upstream
         is closed before the exception leaves.
+
+        With `until_content`, reading goes on past chunks that carry
+        nothing (`carries_content`) to the first that does; the ones
+        before it are replayed ahead of it, and a failure among them is
+        a failure before the first chunk. A stream that ends after a
+        chunk or more and before any content is returned as it is.
         """
         source = stream.__aiter__()
+        read: list = []
+        exhausted = False
         try:
-            first = await source.__anext__()
+            while True:
+                try:
+                    read.append(await source.__anext__())
+                except StopAsyncIteration:
+                    if not read:
+                        raise
+                    exhausted = True
+                    break
+                if not until_content or carries_content(read[-1]):
+                    break
         except StopAsyncIteration:
             await _close_upstream(source, stream)
             raise RuntimeError("upstream stream ended before its first chunk") from None
         except BaseException:
             await _close_upstream(source, stream)
             raise
-        return cls(first, source, on_end, stream=stream, restore=restore)
+        primed = cls(read[0], source, on_end, stream=stream, restore=restore)
+        primed._pending = read
+        primed._exhausted = exhausted
+        return primed
 
     def __aiter__(self):
         return self
@@ -135,7 +222,12 @@ class RoutedStream:
             try:
                 if self._drained:
                     raise StopAsyncIteration
-                chunk = self._pending.pop() if self._pending else await self._source.__anext__()
+                if self._pending:
+                    chunk = self._pending.pop(0)
+                elif self._exhausted:
+                    raise StopAsyncIteration
+                else:
+                    chunk = await self._source.__anext__()
             except StopAsyncIteration:
                 if self._restore is not None and not self._drained:
                     # Text still held back goes out before the end.

@@ -17,6 +17,7 @@ from routellm.payment.types import PaymentRefused
 __all__ = [
     "NOT_RETRIED",
     "FailureClass",
+    "FirstTokenTimeout",
     "attempt_deadline",
     "classify",
     "failure_fields",
@@ -32,6 +33,7 @@ class FailureClass(StrEnum):
     TRANSIENT = "transient"
     CALLER_FAULT = "caller_fault"
     TIMEOUT = "timeout"
+    FIRST_TOKEN_TIMEOUT = "first_token_timeout"
     CANCELLED = "cancelled"
     PAYMENT_REFUSED = "payment_refused"
 
@@ -55,8 +57,31 @@ attempt_deadline: ContextVar[asyncio.Timeout | None] = ContextVar(
     "routellm_attempt_deadline", default=None
 )
 
+
+class FirstTokenTimeout(TimeoutError):
+    """A stream that sent nothing worth forwarding within its cutoff.
+
+    Raised when an endpoint's `ttft_timeout_ms` passes before the first
+    content-bearing chunk. A `TimeoutError`, so the resilience layer
+    retries and counts it exactly as it does a per-attempt timeout.
+
+    Attributes
+    ----------
+    endpoint : str
+        The endpoint (or `endpoint/key` slot) that was cut off.
+    cutoff_ms : int
+        The cutoff that passed.
+    """
+
+    def __init__(self, endpoint: str, cutoff_ms: int):
+        self.endpoint = endpoint
+        self.cutoff_ms = cutoff_ms
+        super().__init__(f"no first token from {endpoint} within {cutoff_ms} ms")
+
+
 # Checked in order: a subclass before its base.
 _TYPES: tuple[tuple[type[BaseException], FailureClass], ...] = (
+    (FirstTokenTimeout, FailureClass.FIRST_TOKEN_TIMEOUT),
     (llm.ContextWindowExceededError, FailureClass.CALLER_FAULT),
     (llm.ContentPolicyViolationError, FailureClass.CALLER_FAULT),
     (llm.UnsupportedParamsError, FailureClass.CALLER_FAULT),

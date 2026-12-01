@@ -45,6 +45,7 @@ from routellm.decision import build_decision
 from routellm.decision.build import check_secret_redaction
 from routellm.egress_gate import build_egress_gates
 from routellm.endpoints import Endpoint, EndpointRegistry, Tier
+from routellm.failures import FirstTokenTimeout
 from routellm.hints import TYPESAFE_INSTALL_HINT
 from routellm.kv_slots import EXTENSION_PARAMS, QUEUE_WAIT_HEADER, queue_wait_ms, session_of
 from routellm.metrics import RequestMetrics, build_metrics, observe_stream_end, unobserved
@@ -931,6 +932,29 @@ def _cooling_response(exc: EndpointsCooling, request_id: str) -> JSONResponse:
     )
 
 
+def _first_token_response(exc: FirstTokenTimeout, request_id: str) -> JSONResponse:
+    """Answer a stream whose last candidate sent no first token in time.
+
+    The status and type of any other exhausted walk (502,
+    `server_error`), with the cutoff named in `code` and the message.
+    The endpoint and the cutoff value stay in the server log.
+    """
+    logging.getLogger(__name__).error(f"Request failed (request id {request_id}): {exc}")
+    return JSONResponse(
+        {
+            "object": "error",
+            "message": (
+                "Upstream sent no first token within the time-to-first-token cutoff "
+                f"(request id {request_id})"
+            ),
+            "type": "server_error",
+            "code": "first_token_timeout",
+            "request_id": request_id,
+        },
+        status_code=502,
+    )
+
+
 #: Request header naming the language of any audio in the request.
 TRANSCRIBE_LANGUAGE_HEADER = "X-RouteLLM-Transcribe-Language"
 
@@ -1203,6 +1227,10 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
         return settle(trail, _video_failure(e, request_id), outcome, e.status_code, "video")
     except EndpointsCooling as e:
         return settle(trail, _cooling_response(e, request_id), "failed", 503, "endpoints_cooling")
+    except FirstTokenTimeout as e:
+        return settle(
+            trail, _first_token_response(e, request_id), "failed", 502, "first_token_timeout"
+        )
     except TransformError as e:
         # Nothing was sent upstream. The reason is ours, not an
         # upstream's, so the client may read it; the cause stays here.

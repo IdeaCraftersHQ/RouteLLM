@@ -54,6 +54,7 @@ from routellm.failures import failure_fields, payment_refusal
 from routellm.hints import TYPESAFE_INSTALL_HINT
 from routellm.kv_slots import Extensions
 from routellm.leaf_params import drop_kwargs, log_dropped
+from routellm.metrics import observe_failed_candidate
 from routellm.payment.gateway import PaymentGateway
 from routellm.payment.types import PaymentChallenge, PaymentRefused
 from routellm.policy import Policy, PolicyDenied
@@ -72,7 +73,7 @@ from routellm.routing import (
 )
 from routellm.scoring import Score, Scorer, run_async, run_sync
 from routellm.session_affinity import SessionAffinity, SessionAffinityConfig, Steer
-from routellm.streaming import RoutedStream, assemble_stream
+from routellm.streaming import RoutedStream, assemble_stream, open_within
 from routellm.strict import check_pair, check_strict_registry
 from routellm.target_walk import (
     attempt_labels,
@@ -2418,6 +2419,7 @@ class Controller:
                         **failure_fields(e),
                     }
                 )
+                observe_failed_candidate(model_name, walk[-1]["failure_class"])
                 last_err = e
                 continue
 
@@ -2730,10 +2732,17 @@ class Controller:
                     **kwargs_copy,
                 )
 
+            cutoff = (
+                self.endpoints.ttft_timeout_ms(model_name, [e.get("tier") for e in path])
+                if streaming
+                else None
+            )
             try:
                 started = time.monotonic()
 
-                async def _open(_call=_call, model_name=model_name, applied=applied, key=key):
+                async def _start(
+                    _call=_call, model_name=model_name, applied=applied, key=key, cutoff=cutoff
+                ):
                     res = await self._request_with_payment(_call, endpoint=model_name)
                     if not streaming:
                         return res
@@ -2742,6 +2751,7 @@ class Controller:
                     # guarded call that opened the stream.
                     return await RoutedStream.open(
                         res,
+                        until_content=cutoff is not None,
                         on_end=lambda chunks, err, model_name=model_name: self._stream_ended(
                             chunks,
                             err,
@@ -2760,6 +2770,14 @@ class Controller:
                         ),
                         restore=applied.stream_restore() if applied.active else None,
                     )
+
+                async def _open(_start=_start, model_name=model_name, key=key, cutoff=cutoff):
+                    # The cutoff bounds the request and the read up to the
+                    # first content-bearing chunk, so the time to that
+                    # chunk is what it measures, not the headers'.
+                    if not streaming:
+                        return await _start()
+                    return await open_within(_start, slot(model_name, key), cutoff)
 
                 res = await self.resilience.wrap_acompletion(
                     slot(model_name, key),
@@ -2853,6 +2871,7 @@ class Controller:
                         **failure_fields(e),
                     }
                 )
+                observe_failed_candidate(model_name, walk[-1]["failure_class"])
                 last_err = e
                 continue
 

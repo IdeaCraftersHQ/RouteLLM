@@ -300,6 +300,11 @@ class Endpoint(BaseModel):
     timeout_ms : int, optional
         Per-attempt timeout for this endpoint, overriding the server's
         `resilience.timeout_ms`. None keeps the global value.
+    ttft_timeout_ms : int, optional
+        Time-to-first-token cutoff for a streamed call to this endpoint,
+        in milliseconds: no content-bearing chunk by then and the
+        attempt fails as a `first_token_timeout`. Wins over a tier's.
+        None leaves the tier's, else no cutoff.
     drop_params : bool or list[str], optional
         What to do with a request param this endpoint's provider does
         not support. Unset drops the advisory flags the provider lacks
@@ -375,6 +380,7 @@ class Endpoint(BaseModel):
     price: Price | None = None
     free: Literal[True] | None = None
     timeout_ms: int | None = Field(default=None, gt=0)
+    ttft_timeout_ms: StrictInt | None = Field(default=None, gt=0)
     drop_params: StrictBool | list[Annotated[str, StringConstraints(min_length=1)]] | None = None
     kind: str | None = None
     extensions: list[str] | None = None
@@ -664,6 +670,10 @@ class Tier(BaseModel):
     video : dict, optional
         Keys of the top-level `video:` section this tier overrides, key
         by key, validated like `transcriber`.
+    ttft_timeout_ms : int, optional
+        Time-to-first-token cutoff for streamed calls of requests routed
+        through this tier, for every endpoint that sets none itself. A
+        nested tier's wins over the tier above it.
     """
 
     name: str
@@ -674,6 +684,7 @@ class Tier(BaseModel):
     weak: str | Selector
     transcriber: dict[str, Any] | None = None
     video: dict[str, Any] | None = None
+    ttft_timeout_ms: StrictInt | None = Field(default=None, gt=0)
 
     def accepts_intent_routing(self) -> bool:
         """Return whether an intent may choose a tier in place of this one.
@@ -1567,6 +1578,22 @@ class EndpointRegistry:
         except KeyError:
             known = ", ".join(self.tier_names()) or "<none>"
             raise KeyError(f"Unknown tier: {name}. Configured tiers: {known}") from None
+
+    def ttft_timeout_ms(self, endpoint: str, tiers: list[str | None]) -> int | None:
+        """Return the time-to-first-token cutoff for `endpoint` on a route.
+
+        The endpoint's own `ttft_timeout_ms` wins; else the deepest of
+        `tiers` (a decision path's tiers, outermost first) that sets
+        one; else None, no cutoff.
+        """
+        own = self._endpoints.get(endpoint)
+        if own is not None and own.ttft_timeout_ms is not None:
+            return own.ttft_timeout_ms
+        for name in reversed(tiers):
+            tier = self._tiers.get(name) if name is not None else None
+            if tier is not None and tier.ttft_timeout_ms is not None:
+                return tier.ttft_timeout_ms
+        return None
 
     def get(self, name: str) -> Endpoint:
         """Return the endpoint registered under `name`.

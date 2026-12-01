@@ -300,6 +300,12 @@ endpoints:
     api_key_env: OPENAI_API_KEY
     tags: [cloud, tools]
     quality: 90
+    # Time-to-first-token cutoff for a streamed call, in ms (positive
+    # integer): no chunk with answer content by then and the attempt fails
+    # as `first_token_timeout`, retried and counted like a timeout, then
+    # the walk moves on. Wins over a tier's. Unset: no cutoff. See
+    # docs/resilience.md.
+    # ttft_timeout_ms: 4000
 
   # Several keys for one endpoint, in place of `api_key_env`: the endpoint
   # stays one routing identity (tiers, price, tags, cost, metrics), and a
@@ -591,6 +597,9 @@ tiers:
     threshold: 0.12
     strong: premium
     weak: ollama_qwen
+    # Cutoff for every streamed call of a request routed through this
+    # tier, where the endpoint sets none; a nested tier's wins.
+    # ttft_timeout_ms: 8000
 
 # A side may select rather than name, saying what it wants over endpoint
 # tags plus the models.dev catalog; `routellm.pairing` resolves it to one

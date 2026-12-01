@@ -27,12 +27,18 @@ stream's usage chunk).
 whole JSON answer of a non-streamed request, in place of the chat
 completion: a provider's own response shape.
 `delay` holds every answer back, before the first byte.
+`first_delay` holds a streamed `ok` answer back after its headers and a
+role-only chunk, before the first chunk with text. While it waits, a
+client that closes the connection is noticed: the stream stops there
+and `dropped` counts it.
 `headers` adds response headers to every successful answer.
 
 Nothing here leaves the loopback interface.
 """
 
 import json
+import select
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -58,6 +64,8 @@ class FakeUpstream:
         self.error_body = None  # JSON body of an `http_<code>` answer
         self.usage = None  # usage object in place of the default
         self.native = None  # whole non-stream answer (or callable(body) -> answer)
+        self.first_delay = 0.0  # seconds between a stream's role chunk and its text
+        self.dropped = 0  # streams whose client closed during `first_delay`
         self.hits = []  # (path, headers, body)
         fake = self
 
@@ -73,6 +81,24 @@ class FakeUpstream:
 
             def _event(self, payload):
                 self._chunk(f"data: {json.dumps(payload)}\n\n".encode())
+
+            def _hold(self, seconds) -> bool:
+                """Wait `seconds`; False, counted, if the client closed meanwhile."""
+                end = time.monotonic() + seconds
+                while (left := end - time.monotonic()) > 0:
+                    ready, _, _ = select.select([self.connection], [], [], min(left, 0.02))
+                    if not ready:
+                        continue
+                    try:
+                        data = self.connection.recv(1, socket.MSG_PEEK)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        fake.dropped += 1
+                        self.close_connection = True
+                        return False
+                    time.sleep(0.02)
+                return True
 
             def do_POST(self):
                 length = int(self.headers.get("content-length") or 0)
@@ -188,6 +214,12 @@ class FakeUpstream:
                         self._event(chunk({"role": "assistant", "content": ""}))
                         for i in range(0, len(reply), 4):
                             self._event(chunk({"content": reply[i : i + 4]}))
+                        self._event(chunk({}, finish="stop"))
+                    elif fake.first_delay:
+                        self._event(chunk({"role": "assistant", "content": ""}))
+                        if not self._hold(fake.first_delay):
+                            return
+                        self._event(chunk({"content": reply}))
                         self._event(chunk({}, finish="stop"))
                     else:
                         self._event(chunk({"role": "assistant", "content": reply}))
