@@ -158,3 +158,17 @@ Run one server process per container and scale by adding containers.
 `--workers N`, or several replicas, means N independent copies of that
 state: each has its own budget and its own cooldowns, so a budget of
 `$1.00` across four workers allows up to `$4.00`.
+
+## A failed start
+
+The config is loaded when the server starts, so a config that does not
+validate stops the server before it serves. `python -m
+routellm.openai_server` then exits with status 3, with or without
+`--workers`, so a supervisor (systemd, a container runtime) sees the
+failure. With `--workers N`, the first worker that fails stops the
+others.
+
+Run by `uvicorn --factory --workers N` directly, the server stops the
+same way but uvicorn's parent process exits with status 0. Detect a
+failed start there with a health check (`GET /health`) rather than the
+exit status, or start it through `python -m routellm.openai_server`.

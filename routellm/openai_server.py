@@ -5,15 +5,18 @@ Embeddings (https://platform.openai.com/docs/api-reference/embeddings).
 """
 
 import argparse
+import contextlib
 import json
 import logging
 import math
 import os
 import shlex
 import sys
+import tempfile
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field, fields, replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
 
@@ -583,8 +586,31 @@ AUDIT: Auditor | None = None
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
+#: Set by `main` under `--workers`: the file a worker creates when its
+#: lifespan fails at startup. uvicorn's parent stops on such a worker but
+#: exits 0; the file is how `main` tells that from a clean stop.
+STARTUP_FAILURE_ENV = "ROUTELLM_STARTUP_FAILURE_FILE"
+#: Exit status of a failed start, the one uvicorn uses for a single process.
+STARTUP_FAILURE_EXIT = 3
+
+
 @asynccontextmanager
 async def lifespan(app):
+    """Load everything `_serve` loads; record a failed start for `main`."""
+    started = False
+    try:
+        async with _serve(app):
+            started = True
+            yield
+    except BaseException:
+        if not started and (marker := os.environ.get(STARTUP_FAILURE_ENV)):
+            with contextlib.suppress(OSError):
+                Path(marker).touch()
+        raise
+
+
+@asynccontextmanager
+async def _serve(app):
     global CONTROLLER, args
     args = app.state.settings
 
@@ -1819,20 +1845,34 @@ def main(argv: list[str] | None = None) -> None:
     if namespace.verbose:
         logging.basicConfig(level=logging.INFO)
     print("Launching server with routers:", namespace.routers)
-    if namespace.workers > 1:
-        # Each worker imports the app in a fresh process, so the flags
-        # reach it through the environment.
-        os.environ[SERVER_ARGS_ENV] = shlex.join(sys.argv[1:] if argv is None else argv)
-        app, factory = "routellm.openai_server:create_app_from_env", True
-    else:
-        app, factory = create_app(ServerSettings.from_args(namespace)), False
-    uvicorn.run(
-        app,
-        factory=factory,
-        port=namespace.port,
-        host=namespace.host,
-        workers=namespace.workers,
-    )
+    if namespace.workers <= 1:
+        # A failed start exits with STARTUP_FAILURE_EXIT from inside uvicorn.
+        uvicorn.run(
+            create_app(ServerSettings.from_args(namespace)),
+            port=namespace.port,
+            host=namespace.host,
+            workers=namespace.workers,
+        )
+        return
+    # Each worker imports the app in a fresh process, so the flags and
+    # the failure marker reach it through the environment.
+    os.environ[SERVER_ARGS_ENV] = shlex.join(sys.argv[1:] if argv is None else argv)
+    with tempfile.TemporaryDirectory(prefix="routellm-") as scratch:
+        marker = Path(scratch) / "startup-failed"
+        os.environ[STARTUP_FAILURE_ENV] = str(marker)
+        try:
+            uvicorn.run(
+                "routellm.openai_server:create_app_from_env",
+                factory=True,
+                port=namespace.port,
+                host=namespace.host,
+                workers=namespace.workers,
+            )
+        finally:
+            os.environ.pop(STARTUP_FAILURE_ENV, None)
+        failed = marker.exists()
+    if failed:
+        sys.exit(STARTUP_FAILURE_EXIT)
 
 
 if __name__ == "__main__":

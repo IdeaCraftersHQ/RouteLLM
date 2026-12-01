@@ -7,6 +7,7 @@ settings, and `create_app_from_env` serves `uvicorn --factory`.
 """
 
 import json
+import signal
 import socket
 import subprocess
 import sys
@@ -245,3 +246,87 @@ def test_uvicorn_factory_serves_from_the_environment(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def _cli_env(tmp_path) -> dict[str, str]:
+    return {
+        "PYTHONPATH": str(REPO_ROOT),
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+        "ROUTELLM_SYSTEM_CONFIG": str(tmp_path / "none.yaml"),
+    }
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_cli_exits_non_zero_when_startup_fails(tmp_path, workers):
+    """A config the lifespan rejects is a failed start, with or without workers.
+
+    A supervisor (systemd, a container runtime) reads the exit status; a
+    clean exit after a failed start would hide the failure.
+    """
+    config = tmp_path / "bad.yaml"
+    config.write_text('endpoints:\n  big: {model: ""}\n')
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "routellm.openai_server",
+            "--config",
+            str(config),
+            "--port",
+            str(_free_port()),
+            "--workers",
+            workers,
+        ],
+        cwd=tmp_path,
+        env=_cli_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert "Endpoint model must be a non-empty string" in result.stderr
+    assert result.returncode == 3, result.stderr
+
+
+@pytest.mark.slow
+def test_cli_workers_exit_zero_when_stopped_after_a_clean_start(tmp_path):
+    """SIGTERM after a successful start is a clean stop, not a failure."""
+    port = _free_port()
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "routellm.openai_server",
+            "--routers",
+            "random",
+            "--port",
+            str(port),
+            "--workers",
+            "2",
+        ],
+        cwd=tmp_path,
+        env=_cli_env(tmp_path),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                assert _get(f"http://127.0.0.1:{port}/health") == {"status": "online"}
+                break
+            except OSError:
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    proc.kill()
+                    pytest.fail(proc.stdout.read())
+                time.sleep(0.2)
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) == 0, proc.stdout.read()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
