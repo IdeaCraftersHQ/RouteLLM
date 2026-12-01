@@ -42,7 +42,7 @@ Contents: [Learn](#learn) · [Do](#do-client-setup) · [Fix](#fix) ·
 | OpenAI Completions (legacy) | `POST /v1/completions` | `Authorization: Bearer` | body `model` | SSE (`text_completion` chunks) |
 | Gemini | `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent`, `:countTokens`; `GET /v1beta/models[/{model}]`; also `/v1` (no listing) | `x-goog-api-key` or `?key=` | URL path `{model}` | `?alt=sse`: SSE; otherwise one JSON array |
 | Ollama | `POST /api/chat`, `POST /api/generate`, `POST /api/embed`, `GET /api/tags`, `POST /api/show`, `GET /api/version` | `Authorization: Bearer` | body `model` | NDJSON (default; `stream` defaults to true) |
-| Cohere v2 Chat | `POST /v2/chat` | `Authorization: Bearer` | body `model` | SSE (`message-start` ... `message-end`, no `[DONE]`; `stream` defaults to false) |
+| Cohere v2 Chat and Embed | `POST /v2/chat`, `POST /v2/embed`, `POST /v1/embed` | `Authorization: Bearer` | body `model` | SSE (`message-start` ... `message-end`, no `[DONE]`; `stream` defaults to false) |
 | Bedrock Converse | `POST /model/{modelId}/converse`, `/converse-stream` | `Authorization: Bearer` (see [Bedrock auth](#bedrock-auth)) | URL path `{modelId}` | binary `application/vnd.amazon.eventstream` |
 | Bedrock InvokeModel (Anthropic body) | `POST /model/{modelId}/invoke`, `/invoke-with-response-stream`, `/count-tokens` | as Converse | URL path `{modelId}` | binary event stream; each frame wraps one Anthropic event |
 
@@ -259,7 +259,12 @@ for event in co.chat_stream(model="default", messages=[{"role": "user", "content
 
 `base_url` is the server root: the SDK appends `/v2/chat`. `model` is a routellm
 tier or router. The key is sent as `Authorization: Bearer`; with auth off any value
-works. Only `ClientV2` is served: the v1 `Client` (`/v1/chat`) is not.
+works. Only `ClientV2` is served for chat: the v1 `Client` (`/v1/chat`) is not.
+
+Embeddings (both clients): `co.embed(model="embedder", input_type=None,
+texts=["a", "b"])`. The SDK makes `input_type` a required argument; `None` sends
+it as null, which means none. A real `input_type` needs an endpoint whose model is
+a Cohere model ([Cohere Embed](#cohere-embed)).
 
 ### boto3 (Bedrock Converse / InvokeModel) — unverified
 
@@ -309,6 +314,7 @@ all three OpenAI routes.
 | Codex refused on `local_shell` | hosted tool unsupported | use the default function `shell` tool |
 | Gemini model listing fails with `api_version: v1` | `GET /v1/models` is the OpenAI list | use `v1beta` |
 | Token count differs from provider's | counts are estimates | do not use for billing or hard limits |
+| 400 naming `input_type` or `max_tokens` and "changes the vector" | the embedding endpoint is not of that provider, so the field cannot be honoured | name an embedding endpoint of that provider, or drop the field |
 | 508 | request carried `X-RouteLLM-Hop`: a leaf fronts this server | remove the loop |
 
 ## Reference
@@ -464,6 +470,29 @@ source of truth.
   never streamed. A stream failing after it began ends with a `message-end` of
   `finish_reason: ERROR` and an `error` message.
 
+### Cohere Embed
+
+`POST /v2/embed` (and the v1 `POST /v1/embed`, same rules on its subset of
+fields) runs the `/v1/embeddings` pipeline ([embeddings.md](embeddings.md)).
+
+| Field | Treatment |
+|---|---|
+| `model` | routes, as on `/v1/embeddings` |
+| `texts` | mapped: the inputs |
+| `inputs` | mapped when each holds one `text` block; image or several blocks refused |
+| `output_dimension` | mapped: `dimensions` |
+| `embedding_types` | `float` only (absent means float); `int8`, `uint8`, `binary`, `ubinary` refused (no quantisation), `base64` refused (byte layout not fixed by Cohere's reference) |
+| `input_type`, `max_tokens` | sent to a Cohere model; refused for any other (they change the vector) |
+| `truncate` | sent to a Cohere model; dropped for any other (routellm never truncates) |
+| `priority` | ignored (queue order only); v2 only |
+| `images` | refused: text only |
+| anything else | refused |
+
+Answer: `id`, `embeddings` by type (`{"float": [...]}`), `texts`,
+`meta.billed_units.input_tokens` (the upstream's count), `response_type:
+embeddings_by_type`; v1 without `embedding_types` answers `embeddings` as a list
+and `embeddings_floats`.
+
 ### Bedrock Converse
 
 - **Mapped:** `system`, `messages[].content[]` (text, image, document, `toolUse`,
@@ -506,8 +535,12 @@ refused; answer `{"inputTokens": n}`, an estimate.
   Use `v1beta`.
 - **Non-generation endpoints are mostly out of scope:** audio and images have no
   chat-completions equivalent, so dialects do not translate them. Embeddings are
-  served for Ollama (`/api/embed`) only; Cohere `embed`, Gemini `embedContent` /
-  `batchEmbedContents` and Ollama's older `/api/embeddings` are not.
+  served for Ollama (`/api/embed`) and Cohere (`/v2/embed`, `/v1/embed`); Gemini
+  `embedContent` / `batchEmbedContents` and Ollama's older `/api/embeddings` are not.
+- **Embedding fields only one provider has** (Cohere `input_type`) work only
+  when the endpoint's model is of that provider; Bedrock-hosted Cohere models are
+  not recognised as such and are refused. Image and mixed embedding inputs, and
+  quantised or base64 Cohere encodings, are refused.
 - **Hosted and server-side tools** (web search, file search, computer use, MCP
   servers, code execution) are refused in every dialect: only function tools are
   carried.
