@@ -47,17 +47,34 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from routellm.config import ConfigError, require_shape
 
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 _HEADER_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _CLIENT_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_GROUP_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _CLEARTEXT_FIELDS = ("key", "api_key", "secret", "token", "bearer", "password")
+
+
+def validate_group_names(groups: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """Validate group names and deduplicate preserving order."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in groups:
+        if not isinstance(name, str) or not _GROUP_NAME.match(name):
+            raise ValueError(
+                "group names must be 1-64 chars starting with a letter or digit "
+                "followed by letters, digits, `.`, `_`, or `-`"
+            )
+        if name not in seen:
+            seen.add(name)
+            out.append(name)
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -72,11 +89,20 @@ class Principal:
         Caller profile name, if the key map carries one.
     allowed_classes : tuple of str
         Data classes this caller may send. Empty means none.
+    kind : {"user", "service"}, optional
+        Caller kind, when known.
+    groups : tuple of str
+        Group memberships carried by this principal, deduplicated in order.
+    oid : str, optional
+        Object identifier from an OIDC ID token, when authenticated via OIDC.
     """
 
     principal: str
     profile: str | None = None
     allowed_classes: tuple[str, ...] = ()
+    kind: Literal["user", "service"] | None = None
+    groups: tuple[str, ...] = ()
+    oid: str | None = None
 
     def allows(self, data_class: str) -> bool:
         return data_class in self.allowed_classes
@@ -125,6 +151,14 @@ class _Client(BaseModel):
 
     profile: str | None = None
     allowed_classes: list[str] | None = None
+    groups: list[str] | None = None
+
+    @field_validator("groups")
+    @classmethod
+    def _valid_groups(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return list(validate_group_names(value))
 
 
 class _Entry(BaseModel):
@@ -133,9 +167,16 @@ class _Entry(BaseModel):
     key_sha256: str
     principal: str
     profile: str | None = None
-    allowed_classes: list[str] = []
+    allowed_classes: list[str] = Field(default_factory=list)
+    kind: Literal["user", "service"] | None = None
+    groups: list[str] = Field(default_factory=list)
     client_header: str | None = None
     clients: dict[str, _Client] | None = None
+
+    @field_validator("groups")
+    @classmethod
+    def _valid_groups(cls, value: list[str]) -> list[str]:
+        return list(validate_group_names(value))
 
     @model_validator(mode="after")
     def _trusted_proxy(self) -> _Entry:
@@ -259,7 +300,14 @@ def load_keys_file(path: Path) -> StaticKeyResolver:
         if digest in seen:
             raise ConfigError(f"auth.keys_file {path}: entry {i} repeats an earlier key_sha256")
         seen.add(digest)
-        principal = Principal(e.principal, e.profile, tuple(e.allowed_classes))
+        entry_groups = tuple(e.groups)
+        principal = Principal(
+            e.principal,
+            e.profile,
+            tuple(e.allowed_classes),
+            kind=e.kind,
+            groups=entry_groups,
+        )
         proxy = None
         if e.client_header is not None and e.clients is not None:
             proxy = TrustedProxy(
@@ -273,6 +321,8 @@ def load_keys_file(path: Path) -> StaticKeyResolver:
                             if c.allowed_classes is not None
                             else e.allowed_classes
                         ),
+                        kind=e.kind,
+                        groups=tuple(c.groups) if c.groups is not None else entry_groups,
                     )
                     for name, c in e.clients.items()
                 },
@@ -290,21 +340,121 @@ def load_keys_file(path: Path) -> StaticKeyResolver:
     return StaticKeyResolver(entries)
 
 
+def _same_part(left: Any, right: Any) -> bool:
+    if left is None or right is None:
+        return left is right
+    same = getattr(left, "same_keys", None)
+    if same is not None:
+        return bool(same(right))
+    return left == right
+
+
+class CompositeResolver:
+    """Resolve callers across OIDC ID tokens, static keys, and SQLite service keys."""
+
+    def __init__(
+        self,
+        *,
+        static: StaticKeyResolver | None = None,
+        service_keys: Any | None = None,
+        oidc: Any | None = None,
+    ) -> None:
+        self.static = static
+        self.service_keys = service_keys
+        self.oidc = oidc
+
+    def resolve(self, bearer: str, headers: Mapping[str, str] | None = None) -> Principal | None:
+        if self.oidc is not None and bearer.startswith("eyJ") and bearer.count(".") == 2:
+            return self.oidc.resolve(bearer, headers)
+        if self.static is not None:
+            found = self.static.resolve(bearer, headers)
+            if found is not None:
+                return found
+        if self.service_keys is not None:
+            return self.service_keys.resolve(bearer, headers)
+        return None
+
+    def principals(self) -> list[Principal] | None:
+        """Combined static and active service principals, or None when OIDC is active."""
+        if self.oidc is not None:
+            return None
+        out: list[Principal] = []
+        if self.static is not None:
+            out.extend(self.static.principals())
+        if self.service_keys is not None:
+            out.extend(self.service_keys.principals())
+        return out
+
+    def same_keys(self, other: object) -> bool:
+        """Whether `other` represents the exact same auth sources for reload diffing."""
+        if not isinstance(other, CompositeResolver):
+            return False
+        return (
+            _same_part(self.static, other.static)
+            and _same_part(self.service_keys, other.service_keys)
+            and _same_part(self.oidc, other.oidc)
+        )
+
+    def close(self) -> None:
+        """Close any stateful backing store owned by this resolver."""
+        if self.service_keys is not None and hasattr(self.service_keys, "close"):
+            self.service_keys.close()
+
+
+_AUTH_KEYS = frozenset({"keys_file", "service_keys_db", "oidc"})
+
+
 def build_auth(file_config: dict[str, Any] | None, config_path: str | None, resolve_path=None):
     """Return the resolver the `auth:` section asks for, else None (auth off)."""
     raw = (file_config or {}).get("auth")
     if raw is None:
         return None
     require_shape(raw, "auth:")
-    unknown = set(raw) - {"keys_file"}
+    unknown = set(raw) - _AUTH_KEYS
     if unknown:
         raise ConfigError(f"invalid `auth:` section: unknown key(s) {sorted(unknown)}")
-    keys_file = raw.get("keys_file")
-    if not isinstance(keys_file, str) or not keys_file:
-        raise ConfigError("invalid `auth:` section: `keys_file` is required")
+
+    has_keys_file = "keys_file" in raw and raw["keys_file"] is not None
+    has_service_db = "service_keys_db" in raw and raw["service_keys_db"] is not None
+    has_oidc = "oidc" in raw and raw["oidc"] is not None
+    if not (has_keys_file or has_service_db or has_oidc):
+        raise ConfigError(
+            "invalid `auth:` section: at least one of `keys_file`, `service_keys_db`, "
+            "or `oidc` is required"
+        )
+
     from routellm.config import path_resolver
 
-    return load_keys_file(path_resolver(config_path, resolve_path)("auth.keys_file", keys_file))
+    resolve = path_resolver(config_path, resolve_path)
+    static: StaticKeyResolver | None = None
+    service_keys = None
+    oidc = None
+
+    if has_keys_file:
+        keys_file = raw["keys_file"]
+        if not isinstance(keys_file, str) or not keys_file:
+            raise ConfigError("invalid `auth:` section: `keys_file` must be a non-empty string")
+        static = load_keys_file(resolve("auth.keys_file", keys_file))
+
+    if has_service_db:
+        db_val = raw["service_keys_db"]
+        if not isinstance(db_val, str) or not db_val:
+            raise ConfigError(
+                "invalid `auth:` section: `service_keys_db` must be a non-empty string"
+            )
+        from routellm.service_keys import ServiceKeyStore
+
+        service_keys = ServiceKeyStore(resolve("auth.service_keys_db", db_val))
+
+    if has_oidc:
+        raw_oidc = require_shape(raw["oidc"], "auth.oidc")
+        from routellm.auth_oidc import build_oidc_resolver
+
+        oidc = build_oidc_resolver(raw_oidc, resolve)
+
+    if static is not None and service_keys is None and oidc is None:
+        return static
+    return CompositeResolver(static=static, service_keys=service_keys, oidc=oidc)
 
 
 def bearer_token(authorization: str | None) -> str | None:

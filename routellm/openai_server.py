@@ -43,6 +43,7 @@ from routellm.auth import (
     build_auth,
     current_principal,
 )
+from routellm.auth_oidc import GroupsOverflowError
 from routellm.capabilities import Capabilities, side_capabilities, union
 from routellm.chat_request import ChatCompletionRequest
 from routellm.comparison import COMPARE_HEADER
@@ -1222,6 +1223,19 @@ async def _client_not_listed(request: Request, exc: ClientNotListed) -> JSONResp
         status_code=403,
     )
     return settle(_early_trail(request), response, "refused", 403, "client_not_listed")
+
+
+@_handles(GroupsOverflowError)
+async def _groups_overflow(request: Request, _exc: GroupsOverflowError) -> JSONResponse:
+    response = JSONResponse(
+        {
+            "object": "error",
+            "code": "auth_groups_overflow",
+            "message": "Caller token signals group claim overflow and has no local group mapping",
+        },
+        status_code=403,
+    )
+    return settle(_early_trail(request), response, "refused", 403, "auth:groups_overflow")
 
 
 @_handles(RequestValidationError)
