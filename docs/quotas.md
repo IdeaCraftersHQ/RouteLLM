@@ -1,17 +1,20 @@
 # Per-principal quotas
 
-Each authenticated caller (a principal, see `auth:`) can be given a
-request rate and a spend budget. Both are enforced by the server before
-the request is routed, and the counters behind them are kept in a SQLite
-file, so a restart does not reset them and several worker processes
-share them.
+Each authenticated caller (a principal, see [access.md](access.md)) can be
+given request/token rate limits and spend, request, or token budgets, either
+individually or through shared group pools. All limits are enforced before the
+request is routed, and counters live in a SQLite file so restarts do not reset
+them and multiple worker processes share them atomically.
 
-Nothing changes for a server whose policy gives no principal `limits`:
-no file is opened and no request does any quota work.
+Nothing changes for a server whose policy gives no principal `limits` and has
+no `access:` section: no file is opened and no request does any quota work.
 
 ## Limits
 
-Limits sit on the principal in the policy file (`policy:`):
+Limits come from either `policy:` (`principals.<name>.limits`) or hierarchical
+`access:` layers (`budget` and `rate_limit`; see [access.md](access.md)).
+
+### Policy principal limits (`policy:`)
 
 ```yaml
 principals:
@@ -35,6 +38,49 @@ A client of a trusted proxy key (`<principal>/<client>`, see the
 the policy keys its limits by that full name, exactly as it does its
 classes. The proxy's own limits do not cover its clients.
 
+### Group pools and `access:` budgets
+
+Under `access:`, budgets accept any combination of `usd`, `requests`, and
+`tokens` over `period: month` (default) or `day`, plus `final: true|false`,
+and `rate_limit:` accepts `rpm` and/or `tpm`:
+
+```yaml
+access:
+  groups:
+    engineering:
+      budget: {usd: 500, requests: 10000, period: month, final: true}
+      rate_limit: {rpm: 120, tpm: 200000}
+    shared-trial:
+      budget: {usd: 100, period: month, final: false}
+  users:
+    alice:
+      budget: {usd: 50, period: month}
+```
+
+Budget checks run in three stages at admission time:
+
+1. **Final group pools (`final: true` or `final: [budget]`)**: if any `final`
+   group pool the caller belongs to is exhausted, the request is refused
+   immediately (`quota_group_budget`, audit reason `quota:group_budget`),
+   even when the caller has remaining personal budget.
+2. **Caller's own budget**: if the caller has an `own_budget` (from `user`,
+   `service`, `fallback`, or `default`), an exhausted **non-final** group pool
+   spills over onto the caller's own budget. Requests are refused
+   (`quota_budget`) once the caller's own budget is reached.
+3. **Non-final group pools without own budget**: if the caller has no own
+   budget, the request is admitted as long as at least one non-final group pool
+   still has headroom, and refused (`quota_group_budget`) once every non-final
+   group pool the caller belongs to is exhausted.
+
+### TPM rate limits
+
+When `rate_limit.tpm` is configured alongside or instead of `rpm`, admission
+checks and increments both counters in one atomic SQLite upsert on
+`rate_window`. Before the upstream call, the gateway reserves a conservative
+token estimate; once the call finishes, `reconcile_tokens` adjusts the
+minute's token counter to the actual `tokens_in + tokens_out`. A request
+refused for either RPM or TPM touches neither counter.
+
 ## The store
 
 ```yaml
@@ -42,7 +88,9 @@ quota:
   path: /var/lib/routellm/quota.db
 ```
 
-`quota.path` is required as soon as one principal has `limits`;
+`quota.path` is required as soon as one policy principal has `limits`, or when
+`access:` defines budgets or rate limits under `--workers > 1` (single-worker
+`access:` setups without `quota.path` fall back to an in-memory store);
 without it the server refuses to start and names both keys. A relative
 path resolves against the config file that sets it. The file is created
 0600 in a 0700 directory; a symlink, a wider file or a wider directory
@@ -50,15 +98,19 @@ is refused rather than repaired. Like `audit:` and `auth:`, the `quota:`
 section is pinned to the system config layer while a system policy is
 loaded.
 
-Two tables:
+Four tables:
 
 | Table | Key | Columns |
 |-------|-----|---------|
 | `usage` | `principal`, `period` | `requests`, `tokens_in`, `tokens_out`, `cost_usd`, `unpriced` |
-| `rate_window` | `principal` | `minute` (epoch minute), `requests` |
+| `group_usage` | `group_name`, `period` | `requests`, `tokens_in`, `tokens_out`, `cost_usd`, `unpriced` |
+| `spend_ledger` | `period`, `principal`, `provider`, `credential`, `endpoint` | `kind`, `groups_csv`, `requests`, `tokens_in`, `tokens_out`, `cost_usd`, `unpriced` |
+| `rate_window` | `principal` | `minute` (epoch minute), `requests`, `tokens` |
 
 `period` is `YYYY-MM` for a monthly budget and `YYYY-MM-DD` for a daily
-one. Only principals with `limits` get rows.
+one. Under legacy `policy:` alone, only principals with `limits` get rows;
+with `access:` enabled, `usage`, `group_usage`, and `spend_ledger` track
+every answered request for spend reporting.
 
 ## Periods and resets
 
@@ -79,19 +131,20 @@ A refused request gets a `429` in the server's usual error shape, and a
 
 | `code` | When | `Retry-After` |
 |--------|------|---------------|
-| `quota_rate` | the minute already holds `requests_per_minute` requests | seconds to the next minute |
-| `quota_budget` | the period's recorded cost is at or over `budget_usd` | seconds to the start of the next period |
+| `quota_rate` | the minute reached `requests_per_minute` / `rpm` or `tpm` | seconds to the next minute |
+| `quota_budget` | the caller's period usage reached its own `usd`, `requests`, or `tokens` budget | seconds to the start of the next period |
+| `quota_group_budget` | a `final` group pool (or every non-final pool with no own budget) is exhausted | seconds to the start of the next period |
 
 The dialect adapters (`/v1/messages` and the rest) answer the same
 refusal in their own error shape, with the same status and
 `Retry-After`.
 
 The audit trail gets one event per refusal, outcome `refused`, status
-429, reason `quota:rate` or `quota:budget`. Under a policy the event is
-mandatory, as for every other request: if it cannot be written the
-answer is a 503 instead. With `metrics:` enabled,
-`routellm_quota_refusals_total{reason="rate"|"budget"}` counts them; no
-principal is ever a label.
+429, reason `quota:rate`, `quota:budget`, or `quota:group_budget`. Under a
+policy the event is mandatory, as for every other request: if it cannot be
+written the answer is a 503 instead. With `metrics:` enabled,
+`routellm_quota_refusals_total{reason="rate"|"budget"|"group_budget"}` counts
+them; no principal is ever a label.
 
 A refused request reaches no upstream and is not charged. The budget is
 checked first, so a request refused for budget does not use up the
@@ -153,7 +206,20 @@ worker processes on one host can share the file without losing a
 count. The file is opened in WAL mode. Put it on a local disk: SQLite
 locking over a network file system is not reliable.
 
-## Looking at the file
+## Inspecting spend and budgets
+
+Use `python -m routellm.admin report` to aggregate spend and budget
+utilization across users, group pools, upstream providers, and provider
+credentials (see [access.md](access.md#spend-and-budget-reports-report)):
+
+```sh
+python -m routellm.admin report --period 2026-05 --by user
+python -m routellm.admin report --period 2026-05 --by group
+python -m routellm.admin report --period 2026-05 --by provider --group engineering
+python -m routellm.admin report --period 2026-05 --by credential --format json
+```
+
+Direct SQLite inspection while the server runs is also safe:
 
 ```sh
 sqlite3 /var/lib/routellm/quota.db \
@@ -166,6 +232,5 @@ sqlite3 /var/lib/routellm/quota.db \
 sqlite3 /var/lib/routellm/quota.db "SELECT * FROM rate_window"
 ```
 
-Reading the file while the server runs is safe. To reset a principal's
-period by hand, delete its `usage` row; the next charge starts it again
-from zero.
+To reset a principal's or group's period by hand, delete its `usage` or
+`group_usage` row; the next charge starts it again from zero.
