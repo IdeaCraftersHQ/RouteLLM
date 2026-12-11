@@ -90,16 +90,26 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictInt,
     StringConstraints,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 
 from routellm.capabilities import Capabilities
 from routellm.config import require_shape
+from routellm.credentials import (
+    CREDENTIAL_ID_PATTERN,
+    CredentialSpec,
+    check_credential_namespaces,
+    parse_credentials,
+    resolve_endpoint_instance,
+    resolve_endpoint_spec,
+)
 from routellm.governance import (
     check_namespaces,
     check_tag_namespaces_config,
@@ -384,8 +394,10 @@ class Endpoint(BaseModel):
     model: str
     api_base: str | None = None
     api_key_env: str | None = None
+    credential: str | None = None
     keys: list[EndpointKey] | None = Field(default=None, min_length=1)
     tags: list[str] = Field(default_factory=list)
+    _credential_provider: str | None = PrivateAttr(default=None)
     quality: int | None = Field(default=None, ge=0, le=100)
     extra: dict[str, Any] = Field(default_factory=dict)
     capabilities: Capabilities | None = None
@@ -419,9 +431,10 @@ class Endpoint(BaseModel):
         """
         if not isinstance(data, dict):
             return data
-        known = sorted(cls.model_fields)
+        allowed = set(cls.model_fields) | {"credentials"}
+        known = sorted(allowed)
         for key in data:
-            if key in cls.model_fields:
+            if key in allowed:
                 continue
             hint = difflib.get_close_matches(str(key), known, n=1)
             raise ValueError(
@@ -429,6 +442,22 @@ class Endpoint(BaseModel):
                 + (f" (did you mean {hint[0]!r}?)" if hint else "")
                 + f"; allowed keys: {', '.join(known)}"
             )
+        if "credentials" in data:
+            data = dict(data)
+            raw_creds = data.pop("credentials")
+            if raw_creds is not None:
+                ep_name = data.get("name")
+                for other in ("api_key_env", "credential", "keys"):
+                    if data.get(other) is not None:
+                        raise ValueError(
+                            f"endpoint {ep_name!r} sets both `credentials` and `{other}`; use one."
+                        )
+                if not isinstance(raw_creds, list) or not raw_creds:
+                    raise ValueError(
+                        f"endpoint {ep_name!r}: `credentials` must be a non-empty list "
+                        "of credential IDs"
+                    )
+                data["keys"] = [{"credential": cid} for cid in raw_creds]
         return data
 
     @field_validator("name")
@@ -566,8 +595,22 @@ class Endpoint(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _validate_keys(self) -> "Endpoint":
-        """`keys` replaces `api_key_env`; names unique; a payable endpoint keeps one base."""
+    def _validate_keys(self, info: ValidationInfo) -> "Endpoint":
+        """`keys`/`credential` replace `api_key_env`; names unique; payable keeps one base."""
+        resolved = bool((info.context or {}).get("resolved_credentials"))
+        if self.credential is not None:
+            if not CREDENTIAL_ID_PATTERN.match(self.credential):
+                raise ValueError(
+                    f"endpoint {self.name!r}: invalid credential id {self.credential!r}"
+                )
+            if not resolved and self.api_key_env is not None:
+                raise ValueError(
+                    f"endpoint {self.name!r} sets both `credential` and `api_key_env`; use one."
+                )
+            if self.keys is not None:
+                raise ValueError(
+                    f"endpoint {self.name!r} sets both `credential` and `keys`; use one."
+                )
         if self.keys is not None:
             check_keys(self.name, self.keys, self.api_key_env, self.pay)
         return self
@@ -667,6 +710,11 @@ class Endpoint(BaseModel):
         env = listed.api_key_env if listed else self.api_key_env
 
         if env is None:
+            unresolved = listed.credential if listed else self.credential
+            if unresolved is not None:
+                raise ValueError(
+                    f"Endpoint {self.name!r} references unresolved credential {unresolved!r}."
+                )
             return api_base, default_key
 
         api_key = os.environ.get(env)
@@ -825,6 +873,7 @@ class EndpointRegistry:
         strict_registry: bool = False,
         video: dict[str, Any] | None = None,
         groups: dict[str, Group] | None = None,
+        credentials: dict[str, CredentialSpec] | None = None,
     ):
         """Initialize the registry.
 
@@ -848,7 +897,11 @@ class EndpointRegistry:
             them, the tier graph has a cycle, or it nests deeper than
             `MAX_TIER_DEPTH`.
         """
-        self._endpoints: dict[str, Endpoint] = dict(endpoints or {})
+        self._credentials: dict[str, CredentialSpec] = dict(credentials or {})
+        self._endpoints: dict[str, Endpoint] = {
+            name: resolve_endpoint_instance(ep, self._credentials)
+            for name, ep in (endpoints or {}).items()
+        }
         self._tiers: dict[str, Tier] = dict(tiers or {})
         self._groups: dict[str, Group] = dict(groups or {})
         self._warned: set[str] = set()
@@ -963,10 +1016,19 @@ class EndpointRegistry:
                 for name, spec in raw.items()
             }
 
-        endpoints = {
-            name: Endpoint(name=name, **spec)
-            for name, spec in entries("endpoints", "a mapping such as `{model: ...}`").items()
-        }
+        credentials = parse_credentials(
+            entries("credentials", "a mapping such as `{api_key_env: ...}`")
+        )
+        endpoints: dict[str, Endpoint] = {}
+        for name, spec in entries("endpoints", "a mapping such as `{model: ...}`").items():
+            resolved_spec, cred_provider = resolve_endpoint_spec(name, spec, credentials)
+            ep = Endpoint.model_validate(
+                {"name": name, **resolved_spec},
+                context={"resolved_credentials": True},
+            )
+            if cred_provider is not None:
+                ep._credential_provider = cred_provider
+            endpoints[name] = ep
         tier_shape = "a mapping such as `{strong: ..., weak: ...}`"
         tiers = {
             name: Tier(name=name, **spec) for name, spec in entries("tiers", tier_shape).items()
@@ -1003,6 +1065,7 @@ class EndpointRegistry:
             strict_registry=config.get("strict_registry", False),
             video=raw_video,
             groups=groups,
+            credentials=credentials,
         )
 
         # The sidecar merges HERE, on the built registry, so every
@@ -1127,12 +1190,13 @@ class EndpointRegistry:
                 )
 
     def _validate_governance_tags(self) -> None:
-        """Hold every endpoint's tags to the governance grammar.
+        """Hold every endpoint's and credential's tags to the governance grammar.
 
         Namespaced tags need a known namespace always; under
         `governance: true` every endpoint must also carry a reach tag
         and exactly one `jur:` tag.
         """
+        check_credential_namespaces(self._credentials, self._endpoints, self.known_namespaces)
         for ep in self._endpoints.values():
             check_namespaces(ep.name, ep.tags, self.known_namespaces)
             if not self.governance:
@@ -1455,6 +1519,21 @@ class EndpointRegistry:
                 else:
                     leaves.update(self.expand(side))
         return leaves
+
+    @property
+    def credentials(self) -> dict[str, CredentialSpec]:
+        """Return a shallow copy of the declared credentials, keyed by ID."""
+        return dict(self._credentials)
+
+    def get_credential(self, credential_id: str) -> CredentialSpec:
+        """Return the credential registered under `credential_id`; KeyError when absent."""
+        try:
+            return self._credentials[credential_id]
+        except KeyError:
+            known = ", ".join(sorted(self._credentials)) or "<none>"
+            raise KeyError(
+                f"Unknown credential: {credential_id}. Configured credentials: {known}"
+            ) from None
 
     @property
     def tiers(self) -> dict[str, Tier]:

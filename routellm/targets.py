@@ -30,7 +30,37 @@ import re
 from collections.abc import Callable, Iterable
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    ValidationInfo,
+    model_validator,
+)
+
+from routellm.credentials import (
+    CREDENTIAL_ID_PATTERN,
+    PROVIDER_PATTERN,
+    CredentialFacts,
+    CredentialSpec,
+    endpoint_credential_facts,
+    refuse_secret_fields,
+    sanitize_credential_name,
+)
+
+__all__ = [
+    "CredentialFacts",
+    "CredentialSpec",
+    "EndpointKey",
+    "Group",
+    "Weight",
+    "check_keys",
+    "endpoint_credential_facts",
+    "slot",
+    "weighted_order",
+]
 
 _NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -72,25 +102,58 @@ class EndpointKey(BaseModel):
         Base URL for calls made with this key; the endpoint's otherwise.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     name: str = ""
-    api_key_env: str
+    api_key_env: str | None = None
     weight: Weight = 1
     api_base: str | None = None
+    credential: str | None = None
+    provider: str | None = None
+    tags: tuple[str, ...] = ()
 
     @model_validator(mode="before")
     @classmethod
     def _refuse_unknown_keys(cls, data: Any) -> Any:
+        refuse_secret_fields("endpoint key", data)
         _refuse_unknown("endpoint key", data, cls.model_fields)
         return data
 
     @model_validator(mode="after")
-    def _name(self) -> "EndpointKey":
-        if not self.api_key_env.strip():
-            raise ValueError("endpoint key: `api_key_env` must name an environment variable")
-        if not self.name:
-            self.name = self.api_key_env
+    def _name(self, info: ValidationInfo) -> "EndpointKey":
+        resolved = bool((info.context or {}).get("resolved_credentials"))
+        if self.provider is not None and not PROVIDER_PATTERN.match(self.provider):
+            raise ValueError(
+                f"endpoint key: provider {self.provider!r} must match ^[A-Za-z0-9_.-]+$"
+            )
+        if self.credential is not None:
+            if not CREDENTIAL_ID_PATTERN.match(self.credential):
+                raise ValueError(
+                    f"endpoint key: credential {self.credential!r} must match "
+                    "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?$"
+                )
+            if not resolved and self.api_key_env is not None:
+                raise ValueError(
+                    "endpoint key: cannot set both `credential` and `api_key_env`; use one"
+                )
+            if resolved and (self.api_key_env is None or not self.api_key_env.strip()):
+                raise ValueError("endpoint key: `api_key_env` must name an environment variable")
+            if "/" in self.credential:
+                prefix = self.credential.split("/", 1)[0]
+                if self.provider is None:
+                    self.provider = prefix
+                elif self.provider != prefix:
+                    raise ValueError(
+                        f"endpoint key: provider {self.provider!r} does not match "
+                        f"credential {self.credential!r} prefix {prefix!r}"
+                    )
+            if not self.name:
+                self.name = sanitize_credential_name(self.credential)
+        else:
+            if self.api_key_env is None or not self.api_key_env.strip():
+                raise ValueError("endpoint key: `api_key_env` must name an environment variable")
+            if not self.name:
+                self.name = self.api_key_env
         if not _NAME.match(self.name):
             raise ValueError(
                 f"endpoint key name {self.name!r} must match [A-Za-z0-9_]+; "
