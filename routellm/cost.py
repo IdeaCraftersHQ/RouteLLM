@@ -52,6 +52,7 @@ __all__ = [
     "charge_response",
     "last_usage",
     "price_tokens",
+    "price_units",
     "request_cost",
     "response_usage",
     "served_cost",
@@ -65,13 +66,17 @@ _PER = 1e6  # prices are USD per 1M tokens
 
 
 class Rates(NamedTuple):
-    """USD per 1M tokens. A cache rate left None falls back (see the module doc)."""
+    """USD per 1M tokens (plus optional non-token unit rates)."""
 
     input: float
     output: float
     cache_read: float | None = None
     cache_write: float | None = None
     cache_write_1h: float | None = None
+    per_image: float | None = None
+    per_second: float | None = None
+    per_1m_chars: float | None = None
+    per_page: float | None = None
 
 
 class CacheUsage(NamedTuple):
@@ -97,7 +102,16 @@ def unit_price(name: str, endpoints: Any, records: Mapping[str, Any] | None) -> 
             price = endpoint.price
             if price is None:
                 return Rates(*override)
-            return Rates(*override, price.cache_read, price.cache_write, price.cache_write_1h)
+            return Rates(
+                *override,
+                price.cache_read,
+                price.cache_write,
+                price.cache_write_1h,
+                price.per_image,
+                price.per_second,
+                price.per_1m_chars,
+                price.per_page,
+            )
     record = (records or {}).get(name)
     if record is None:
         return None
@@ -154,6 +168,40 @@ def price_tokens(
     if rates is None:
         return None
     return _priced(rates, tokens_in or 0, tokens_out or 0, cache or CacheUsage())
+
+
+def price_units(
+    name: str | None,
+    endpoints: Any,
+    *,
+    images: int = 0,
+    seconds: float = 0.0,
+    chars: int = 0,
+    pages: int = 0,
+) -> float | None:
+    """Return USD cost for non-token billing units on `name`, or None when unpriced."""
+    if name is None or endpoints is None or name not in endpoints.names():
+        return None
+    endpoint = endpoints.get(name)
+    if endpoint.free:
+        return 0.0
+    price = endpoint.price
+    if price is None:
+        return None
+    items = (
+        (images, price.per_image, 1.0),
+        (seconds, price.per_second, 1.0),
+        (chars, price.per_1m_chars, _PER),
+        (pages, price.per_page, 1.0),
+    )
+    if any(qty < 0 for qty, _, _ in items):
+        raise ValueError("unit quantities must be non-negative")
+    used = [(qty, rate, scale) for qty, rate, scale in items if qty]
+    if not used:
+        return 0.0 if any(rate is not None for _, rate, _ in items) else None
+    if any(rate is None for _, rate, _ in used):
+        return None
+    return sum((float(qty) * float(rate)) / scale for qty, rate, scale in used)
 
 
 def baseline_side(path: Any, endpoints: Any, default_pair: Any) -> str | None:
@@ -364,7 +412,21 @@ def _charge(host, res, principal, tokens_in, tokens_out, ledger: Ledger, cache: 
         cached=bool(hidden.get("routellm_cached")),
         cache=cache,
     )
-    ledger.record(principal, endpoint, tokens_in, tokens_out, fields["cost_usd"])
+    provider = hidden.get("routellm_provider")
+    credential = hidden.get("routellm_credential")
+    record_with_facts = getattr(ledger, "record_with_facts", None)
+    if record_with_facts is not None:
+        record_with_facts(
+            principal,
+            endpoint,
+            tokens_in,
+            tokens_out,
+            fields["cost_usd"],
+            provider=provider,
+            credential=credential,
+        )
+    else:
+        ledger.record(principal, endpoint, tokens_in, tokens_out, fields["cost_usd"])
     return fields
 
 

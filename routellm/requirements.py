@@ -21,7 +21,7 @@ import base64
 import binascii
 import logging
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import litellm
@@ -118,6 +118,7 @@ class Requirements:
     context_needed: int | None = None
     data_class: str | None = None
     route_policy: str | None = None
+    access: Any = field(default=None, hash=False)
 
     def is_empty(self) -> bool:
         """Return whether this request needs nothing in particular.
@@ -140,6 +141,7 @@ class Requirements:
             and self.context_needed is None
             and self.data_class is None
             and self.route_policy is None
+            and self.access is None
         )
 
 

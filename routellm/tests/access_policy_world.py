@@ -248,7 +248,7 @@ ENDPOINTS = {
         "openai", "main", "CRED_OPENAI_MAIN", extra={"extra_body": {"quality": "medium"}}
     ),
     "or_main": _cloud("openrouter", "or_main", "CRED_OPENROUTER_MAIN"),
-    "or_evals": _cloud("openrouter", "or_evals", "CRED_OPENROUTER_EVALS"),
+    "or_evals": _cloud("openrouter", "evals", "CRED_OPENROUTER_EVALS"),
     "fin_group": _local(extra={"temperature": 0.4}),
     "fin_user": _local(extra={"temperature": 0.2, "max_tokens": 16000}),
 }

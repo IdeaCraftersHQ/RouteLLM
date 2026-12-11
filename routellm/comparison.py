@@ -479,6 +479,11 @@ class ComparisonManager(CallMixin):
             reqs = dataclasses.replace(reqs, data_class=data_class)
         if route_policy is not None:
             reqs = dataclasses.replace(reqs, route_policy=route_policy)
+        from routellm.access import current_access
+
+        resolved_access = current_access.get()
+        if resolved_access is not None:
+            reqs = dataclasses.replace(reqs, access=resolved_access)
         denied = self.policy_reasons(names, reqs)
         if denied:
             name, reason = next(iter(denied.items()))

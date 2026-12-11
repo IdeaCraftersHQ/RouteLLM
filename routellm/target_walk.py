@@ -122,8 +122,11 @@ def group_order(host, name: str, reqs, denied: list[str] | None = None, head=Non
     """
     members = host.endpoints.get_group(name).members
     servable = [(m, w) for m, w in members.items() if host._walkable(m, reqs, denied)]
+    key_allowed = host._key_allowed(reqs) if hasattr(host, "_key_allowed") else None
     cooling = {
-        m for m, _ in servable if endpoint_cooling(host.resilience, host.endpoints, m) is not None
+        m
+        for m, _ in servable
+        if endpoint_cooling(host.resilience, host.endpoints, m, key_allowed=key_allowed) is not None
     }
     ready = [(m, w) for m, w in servable if m not in cooling]
     if head is None and ready:

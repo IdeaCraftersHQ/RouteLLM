@@ -1,19 +1,9 @@
-"""Wanted hierarchical access policy that RouteLLM cannot express today.
+"""Hierarchical access policy scenarios and strict-schema validation tests.
 
-Two kinds of test, one per gap:
-
-* a rejection test: the key the wanted model needs is refused by the
-  config loader (or, for an unknown top-level section, silently ignored),
-  which documents that no config can say it;
-* a strict xfail test: the wanted behaviour, written against the shape
-  the model describes (`default` -> `groups.<g>` -> `users.<id>`, with
-  `fallback`, `services.<id>`, `final`, budgets). The `access:` schema
-  below is illustrative only, the tests state outcomes: when a feature
-  lands the xfail turns into an XPASS failure, which forces the marker
-  and the schema to be reviewed.
-
-Where the closest mechanism exists today the xfail uses it
-(`policy_routing`, `egress_gates`) and fails on behaviour.
+Covers the three-tier access model (`default` -> `groups` or `fallback` ->
+`users` or `services`) with `final`, allow-wins peer merges, `group_order`,
+`params`, group/user budgets, and `deny.price_over` ceilings, alongside
+regression checks keeping `policy_routing` and `policy.yaml` strict.
 """
 
 import pytest
@@ -32,16 +22,11 @@ from routellm.tests.access_policy_world import (
     run,
     sha,
 )
-from routellm.tests.test_access_policy_supported import S1_POLICIES, world
 
 slow = pytest.mark.slow
 
 
-def gap(reason):
-    return pytest.mark.xfail(strict=True, reason=f"gap: {reason}")
-
-
-# --- the wanted keys are refused, or silently ignored --------------------------------------------
+# --- strict schema boundaries and validation ----------------------------------------------------
 
 
 @pytest.mark.parametrize("key", ["groups", "budget", "params", "final", "extends", "allow", "deny"])
@@ -61,31 +46,39 @@ def test_a_policy_principal_refuses_every_key_the_hierarchy_needs(key):
         parse_policy(raw, "p.yaml")
 
 
-def test_a_key_cannot_name_the_groups_of_its_principal(tmp_path):
+def test_a_key_names_the_groups_of_its_principal_and_rejects_invalid_group_names(tmp_path):
     keys = tmp_path / "keys.yaml"
     keys.write_text(f'keys:\n  - key_sha256: "{sha("k")}"\n    principal: u\n    groups: [sales]\n')
-    with pytest.raises(ConfigError, match="groups"):
-        load_keys_file(keys)
+    resolver = load_keys_file(keys)
+    resolved = resolver.resolve("k")
+    assert resolved is not None and resolved.groups == ("sales",)
+
+    bad = tmp_path / "bad_keys.yaml"
+    bad.write_text(
+        f'keys:\n  - key_sha256: "{sha("k")}"\n    principal: u\n    groups: ["bad group!"]\n'
+    )
+    with pytest.raises(ConfigError, match="group"):
+        load_keys_file(bad)
 
 
 @slow
-def test_an_unknown_access_section_is_silently_ignored_not_refused(tmp_path):
-    """The worst form of the gap: the config boots and enforces nothing of it."""
+def test_an_invalid_access_section_stops_startup(tmp_path):
+    """An invalid `access:` section is strictly validated and stops startup."""
     result = run(
         tmp_path,
         "emit({})",
         endpoints=ENDPOINTS,
         tiers=TIERS,
         policy={"classes": classes(a=LOCAL_TIERS, c=LOCAL_TIERS)},
-        config={"access": {"default": {"deny": {"providers": ["openai"]}}, "groups": {"x": {}}}},
+        config={"access": {"default": {"unknown_key": 123}}},
         expect_ok=False,
     )
-    assert result.returncode == 0, result.stderr[-500:]
+    assert result.returncode != 0
+    assert "access:" in result.stderr or "unknown_key" in result.stderr
 
 
-# --- wanted behaviour, strict xfail -------------------------------------------------------------
+# --- hierarchical access scenarios --------------------------------------------------------------
 
-#: Illustrative layer schema; see the module docstring.
 CRED = "openrouter/evals"
 
 
@@ -100,7 +93,15 @@ def wanted(tmp_path, body, access, *, groups=None, extra_policy=None, endpoints=
             "classes": classes(a=LOCAL_TIERS, c=LOCAL_TIERS + CLOUD_TIERS),
             "principals": {
                 p: {"classes": ["a", "c"]}
-                for p in ("sales", "hr", "interns", "engineering", "finance", "walkin")
+                for p in (
+                    "sales",
+                    "hr",
+                    "interns",
+                    "engineering",
+                    "finance",
+                    "walkin",
+                    "svc-receipts",
+                )
             },
             **(extra_policy or {}),
         },
@@ -111,23 +112,22 @@ def wanted(tmp_path, body, access, *, groups=None, extra_policy=None, endpoints=
 
 
 @slow
-@gap("a principal's layer is chosen by the X-Route-Project header, not bound to its identity")
 def test_s1_service_layer_applies_by_identity_without_any_header(tmp_path):
-    out = world(
+    out = wanted(
         tmp_path,
         """
 r = post("svc-receipts", "ocr", cls="a")   # no project header: the service layer must still apply
 emit({"status": r.status_code, "hits": hits()})
 """,
-        policies=S1_POLICIES,
-        rules=[("svc-receipts", "ocr")],
-        principals={"svc-receipts": {"classes": ["a"], "projects": ["svc-receipts"]}},
+        {
+            "default": {"deny": {"models": ["ocr"]}},
+            "services": {"svc-receipts": {"allow": {"models": ["ocr"]}}},
+        },
     )
     assert out["status"] == 200 and out["hits"] == {"ocr_local": 1}
 
 
 @slow
-@gap("no default -> fallback -> service chain: a layer is a flat list, nothing inherits")
 def test_s1_s10_default_then_fallback_then_service_layers(tmp_path):
     out = wanted(
         tmp_path,
@@ -147,7 +147,6 @@ emit({"walkin": walkin.status_code, "svc": svc.status_code, "hits": hits()})
 
 
 @slow
-@gap("no inheritance: a group cannot override one key of the default layer")
 def test_s6_group_overrides_the_default_deny_key_by_key(tmp_path):
     out = wanted(
         tmp_path,
@@ -165,7 +164,6 @@ post("engineering", "or_pair"); emit({"others": a, "eng": hits()})
 
 
 @slow
-@gap("no `final`: nothing marks an upper-layer deny as not overridable below")
 def test_s6_final_default_deny_blocks_everyone_including_engineering(tmp_path):
     out = wanted(
         tmp_path,
@@ -182,7 +180,6 @@ post("engineering", "or_pair"); emit({"eng": hits()})
 
 
 @slow
-@gap("a principal belongs to one key/principal; no multi-group membership, no allow-wins merge")
 def test_s4_intern_in_interns_and_sales_allow_wins(tmp_path):
     out = wanted(
         tmp_path,
@@ -201,7 +198,6 @@ r = post("interns", "img_pair"); emit({"s": r.status_code, "hits": hits()})
 
 
 @slow
-@gap("no `final` and no group merge: a final deny from one group must beat another group's allow")
 def test_s4_final_interns_deny_wins_over_the_sales_allow(tmp_path):
     out = wanted(
         tmp_path,
@@ -220,33 +216,26 @@ r = post("interns", "img_pair"); emit({"s": r.status_code, "hits": hits()})
 
 
 @slow
-@gap("deny beats allow inside one policy (allow_tags vs deny_tags); the wanted rule is allow wins")
 def test_rule3_allow_wins_over_deny_within_one_layer(tmp_path):
-    out = world(
+    out = wanted(
         tmp_path,
         """
-r = post("walkin", "img_pair", project="p")
+r = post("walkin", "img_pair")
 emit({"status": r.status_code, "hits": hits()})
 """,
-        policies={
-            "default": {"tiers": ["general"]},
-            "p": {
-                "tiers": ["general", "img_pair"],
-                "allow_tags": ["provider:openai"],
-                "deny_tags": ["provider:openai"],
-            },
+        {
+            "users": {
+                "walkin": {
+                    "allow": {"providers": ["openai"]},
+                    "deny": {"providers": ["openai"]},
+                }
+            }
         },
-        rules=[("p", "img_pair")],
-        principals={"walkin": {"classes": ["c"], "projects": ["p"]}},
-        gates=[{"name": "metered", "select": "tag:provider:openai", "require_policy_allow": True}],
     )
-    assert out["status"] == 200
+    assert out["status"] == 200 and out["hits"] == {"img_mkt": 1}
 
 
 @slow
-@gap(
-    "no model-param layers: one endpoint cannot serve different temperature/max_tokens per principal"
-)
 def test_s5_params_per_group_and_per_user_on_one_model(tmp_path):
     out = wanted(
         tmp_path,
@@ -266,7 +255,6 @@ emit({"bodies": sent("gen_local")})
 
 
 @slow
-@gap("no per-layer image-quality override on one model; today only a second endpoint per value")
 def test_s2_s3_quality_override_per_group_on_the_same_endpoint(tmp_path):
     out = wanted(
         tmp_path,
@@ -286,7 +274,6 @@ emit({"bodies": sent("img_mkt")})
 
 
 @slow
-@gap("no group order: a request names one routing policy, conflicting params are never merged")
 def test_s8_member_of_sales_and_hr_takes_the_param_of_the_first_group_in_order(tmp_path):
     out = wanted(
         tmp_path,
@@ -321,7 +308,6 @@ BUDGET_ACCESS = {
 
 
 @slow
-@gap("no budgets at all (user, group, final): only the x402 payment budget exists")
 def test_s9_pool_not_final_lets_members_run_on_their_own_budget_final_blocks(tmp_path):
     out = wanted(
         tmp_path,
@@ -337,7 +323,6 @@ def test_s9_pool_not_final_lets_members_run_on_their_own_budget_final_blocks(tmp
 
 
 @slow
-@gap("no cost allow/deny: nothing refuses an endpoint by price ceiling per principal")
 def test_rule7_price_ceiling_excludes_the_dearer_credential_for_a_group(tmp_path):
     endpoints = {
         **ENDPOINTS,

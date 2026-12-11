@@ -36,6 +36,7 @@ from litellm import UnsupportedParamsError, aembedding
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from routellm import telemetry
+from routellm.access_gate import attach_credential_hidden_params, check_addressed_model
 from routellm.attempts import Attempts
 from routellm.audit import note as audit_note
 from routellm.auth import current_principal
@@ -237,6 +238,11 @@ async def embed(
     """
     if principal is not None:
         current_principal.set(principal)
+    resolved_access = host._resolve_access(principal) if hasattr(host, "_resolve_access") else None
+    if resolved_access is not None:
+        model_denial = check_addressed_model(resolved_access, request.model)
+        if model_denial is not None:
+            raise PolicyDenied(f"{model_denial}: model {request.model!r} is not allowed")
     tier, name = embedding_target(host, request.model)
     audit_note(entry_tier=tier)
     if is_tokens(request.input) and host.decision is not None:
@@ -256,11 +262,11 @@ async def embed(
 
     if host.policy is not None and (tier is not None or effective is None):
         check_entry_tier(host.policy, tier, effective)
-    denial = host._aux_denial(name, effective, route_policy)
+    denial = host._aux_denial(name, effective, route_policy, access=resolved_access)
     if denial is not None:
         raise PolicyDenied(f"{denial}: {name!r} may not receive this request")
 
-    reqs = SimpleNamespace(data_class=effective, route_policy=route_policy)
+    reqs = SimpleNamespace(data_class=effective, route_policy=route_policy, access=resolved_access)
     labels = attempt_labels(host.endpoints, [])
     parts = request.parts
     if parts is None:
@@ -313,7 +319,8 @@ async def _call_endpoint(
     walk: list[dict[str, Any]] = []
     last_err: Exception | None = None
     tries = Attempts()
-    for ep, key in attempts(host, [name], walk, labels):
+    key_allowed = host._key_allowed(reqs) if hasattr(host, "_key_allowed") else None
+    for ep, key in attempts(host, [name], walk, labels, key_allowed=key_allowed):
         model, api_base, api_key, extra = host._endpoint_call_params(ep, reqs, None, None, key)
         refusal = ollama_embedding_refusal(ep, model, extra.get("custom_llm_provider"))
         if refusal is not None:
@@ -424,6 +431,7 @@ def _attach(host, res, tier, used, key, walk, labels):
     telemetry.routed(path, used, res, host)
     res._hidden_params["routellm_path"] = path
     res._hidden_params["routellm_endpoint"] = used
+    attach_credential_hidden_params(res, host.endpoints, used, key)
     return res
 
 

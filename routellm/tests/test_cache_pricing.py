@@ -184,6 +184,9 @@ def test_the_catalog_record_carries_models_dev_cache_rates(monkeypatch):
     )
 
     class Registry:
+        def __init__(self, *args, **kwargs):
+            pass
+
         async def models(self):
             return [model]
 

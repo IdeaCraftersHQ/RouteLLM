@@ -37,8 +37,8 @@ from routellm.policy import ClassPolicy, Policy, PolicyDenied, PolicyError
 from routellm.routing import sibling_of
 from routellm.traffic import rule_label
 
-#: A refusal reason: `policy:<class>:...` or `gate:<name>:...`.
-_REASON = re.compile(r"(?<!\w)(?:policy|gate):")
+#: A refusal reason: `policy:<class>:...`, `gate:<name>:...`, or `access:...`.
+_REASON = re.compile(r"(?<!\w)(?:policy|gate|access):")
 
 __all__ = [
     "check_class_tiers",

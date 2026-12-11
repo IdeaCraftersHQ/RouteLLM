@@ -170,7 +170,7 @@ class CallMixin:
         started = time.monotonic()
         try:
             res, ttft = await asyncio.wait_for(
-                self._request(name, endpoint, call_kwargs, measure_ttft),
+                self._request(name, endpoint, call_kwargs, measure_ttft, reqs=reqs),
                 timeout=self.config.timeout_ms / 1000,
             )
         except TimeoutError:
@@ -221,10 +221,17 @@ class CallMixin:
             return UNLIMITED
         return limits.try_acquire(name, endpoint)
 
-    async def _request(self, name, endpoint, kwargs, measure_ttft):
+    async def _request(self, name, endpoint, kwargs, measure_ttft, reqs=None):
         """One non-cached, non-retried upstream call; returns (response, ttft)."""
         host = self.host
-        api_base, api_key = endpoint.credentials(host.api_base, host.api_key)
+        chosen_key: str | None = None
+        if endpoint.keys and hasattr(host, "_key_allowed"):
+            key_allowed = host._key_allowed(reqs)
+            if key_allowed is not None:
+                allowed = [k for k in endpoint.keys if key_allowed(name, k)]
+                if allowed:
+                    chosen_key = allowed[0].name
+        api_base, api_key = endpoint.credentials(host.api_base, host.api_key, chosen_key)
         extra = {
             **endpoint.extra,
             **drop_kwargs(endpoint.model, api_base, endpoint.drop_params, endpoint.extra),
@@ -232,6 +239,10 @@ class CallMixin:
         from routellm.controller import outbound_headers
 
         call = {**extra, **kwargs}
+        if isinstance(extra.get("extra_body"), Mapping) and isinstance(
+            kwargs.get("extra_body"), Mapping
+        ):
+            call["extra_body"] = {**extra["extra_body"], **kwargs["extra_body"]}
         call.pop("stream", None)
         call.pop("stream_options", None)
         call.pop("extra_headers", None)

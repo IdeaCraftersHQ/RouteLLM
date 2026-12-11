@@ -284,7 +284,7 @@ def _fetch_catalog() -> list[ModelRecord]:
     aim = _import_aim()
 
     def _work() -> list[Any]:
-        return asyncio.run(aim.Registry().models())
+        return asyncio.run(aim.Registry(overlay="default").models())
 
     # Deliberately not a `with` block: leaving the context manager calls
     # shutdown(wait=True), which blocks until the worker finishes, so a
@@ -569,6 +569,12 @@ def _is_free(record: ModelRecord | None, endpoint: Endpoint | None = None) -> bo
     """
     override = endpoint.price_override if endpoint is not None else None
     if override is not None:
+        price = endpoint.price if endpoint is not None else None
+        if price is not None and any(
+            getattr(price, field, None) not in (None, 0, 0.0)
+            for field in ("per_image", "per_second", "per_1m_chars", "per_page")
+        ):
+            return False
         return override == (0.0, 0.0)
     return (
         record is not None

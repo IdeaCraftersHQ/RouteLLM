@@ -95,6 +95,7 @@ def declare(
     policy: Policy | None,
     classifier_classes: Collection[str] = (),
     floor: str | None = None,
+    access_resolved: Any | None = None,
 ) -> RequestClass:
     """Parse, validate and return a request's declaration.
 
@@ -147,10 +148,18 @@ def declare(
     if policy is None:
         if declared is None:
             return RequestClass(None, operation)
-        if principal is not None and not principal.allows(declared):
+        if access_resolved is not None and not access_resolved.admits_class(declared):
             raise RequestClassRefusal(
                 403, f"data class {declared!r} is not allowed for this caller"
             )
+        if principal is not None and not principal.allows(declared):
+            access_grants = (
+                access_resolved is not None and declared in access_resolved.classes.allow
+            )
+            if not access_grants:
+                raise RequestClassRefusal(
+                    403, f"data class {declared!r} is not allowed for this caller"
+                )
         return RequestClass(declared if declared in classifier_classes else None, operation)
 
     try:
@@ -158,7 +167,28 @@ def declare(
     except PolicyRefusal as exc:
         status = 403 if exc.code == "vault" else 400
         raise RequestClassRefusal(status, str(exc)) from None
-    if not policy.principal_allows(principal.principal if principal else None, name):
+    if access_resolved is not None and not access_resolved.admits_class(name):
+        raise RequestClassRefusal(403, f"data class {name!r} is not allowed for this caller")
+
+    allowed = (
+        policy.principal_allows(principal.principal if principal else None, name)
+        or (
+            principal is not None
+            and any(policy.principal_allows(g, name) for g in principal.groups)
+        )
+        or (
+            access_resolved is not None
+            and name in access_resolved.classes.allow
+            and name not in access_resolved.classes.deny
+        )
+        or (
+            principal is not None
+            and principal.principal not in policy.principals
+            and principal.kind in ("user", "service")
+            and name in principal.allowed_classes
+        )
+    )
+    if not allowed:
         raise RequestClassRefusal(403, f"data class {name!r} is not allowed for this caller")
     return RequestClass(name, operation)
 
@@ -190,7 +220,8 @@ def check_policy_principals(policy: Policy, resolver: Any) -> None:
     known = resolver.principals() if hasattr(resolver, "principals") else None
     if known is None:
         return
-    missing = [p for p in policy.principals if p not in {x.principal for x in known}]
+    known_names = {x.principal for x in known} | {g for x in known for g in x.groups}
+    missing = [p for p in policy.principals if p not in known_names]
     if missing:
         raise PolicyError(
             f"policy {policy.source}: principals {', '.join(map(repr, missing))} "

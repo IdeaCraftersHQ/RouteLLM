@@ -242,10 +242,15 @@ def is_non_public_base(api_base: str) -> bool:
 
 
 _PerMillion = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
+_UNIT_PRICE_FIELDS = ("per_image", "per_second", "per_1m_chars", "per_page")
 
 
 class Price(BaseModel):
-    """An explicit USD price per 1M tokens, input and output both stated.
+    """An explicit USD price per 1M tokens and/or non-token billing units.
+
+    `input` and `output` are both required when no unit rate (`per_image`,
+    `per_second`, `per_1m_chars`, `per_page`) is given; when at least one
+    unit rate is set, `input` and `output` default to `0.0`.
 
     `cache_read` and `cache_write` price the prompt tokens a provider
     reports as cache reads and cache writes; `cache_write_1h` prices the
@@ -256,11 +261,29 @@ class Price(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    input: _PerMillion
-    output: _PerMillion
+    input: _PerMillion | None = None
+    output: _PerMillion | None = None
     cache_read: _PerMillion | None = None
     cache_write: _PerMillion | None = None
     cache_write_1h: _PerMillion | None = None
+    per_image: _PerMillion | None = None
+    per_second: _PerMillion | None = None
+    per_1m_chars: _PerMillion | None = None
+    per_page: _PerMillion | None = None
+
+    @model_validator(mode="after")
+    def _validate_rates(self) -> "Price":
+        has_unit = any(getattr(self, name) is not None for name in _UNIT_PRICE_FIELDS)
+        if not has_unit:
+            missing = [name for name in ("input", "output") if getattr(self, name) is None]
+            if missing:
+                raise ValueError(f"price requires {', '.join(missing)} when no unit rate is set")
+        else:
+            if self.input is None:
+                self.input = 0.0
+            if self.output is None:
+                self.output = 0.0
+        return self
 
 
 class PromptCache(BaseModel):

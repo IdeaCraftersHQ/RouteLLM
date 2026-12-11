@@ -33,6 +33,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from routellm import cache_sweep, telemetry
+from routellm.access import current_access
+from routellm.access_gate import (
+    apply_access_params,
+    check_addressed_model,
+    estimate_request_tokens,
+    record_compare_spend,
+    resolve_request_access,
+)
 from routellm.adapters import mount_adapters
 from routellm.audit import Auditor, build_audit
 from routellm.audit_http import Trail, settle
@@ -73,7 +81,7 @@ from routellm.middleware.intent_model_selector import (
 from routellm.payment import WALLET_KEY_ENV
 from routellm.policy import PolicyDenied, build_policy, check_decision_classes
 from routellm.policy_routing import build_policy_routing, current_attributes
-from routellm.quota import build_quota, compare_usage
+from routellm.quota import build_quota
 from routellm.reload import (
     RESTART_SECTIONS,
     Reloader,
@@ -96,6 +104,7 @@ from routellm.routers import embeddings
 from routellm.routers.routers import ROUTER_CLS
 from routellm.server_config import (
     SERVER_SECTIONS,
+    build_access,
     build_cache_config,
     build_comparison_config,
     build_embedding_endpoint,
@@ -121,6 +130,8 @@ from routellm.warmup import endpoint_models, warm_providers, warm_up
 CONTROLLER = None
 #: The loaded `policy:` file, or None when the config names none.
 POLICY = None
+#: The resolved `access:` hierarchy, or None when unconfigured.
+ACCESS = None
 
 #: `created` for every listed model: the moment this process came up.
 #: The listing is derived from the config, so it never changes while the
@@ -200,6 +211,7 @@ class ServerSettings:
     wallet_key_env: str = WALLET_KEY_ENV
     payment_budget: str | None = None
     max_payment: str | None = None
+    workers: int = field(default=0, compare=False)
 
     def __post_init__(self):
         error = half_pair(self.strong_model, self.weak_model)
@@ -668,6 +680,7 @@ class Runtime:
     auth: PrincipalResolver | None = None
     audit: Auditor | None = None
     quota: Any = None
+    access: Any = None
     embeddings: Any = None
     config: dict = field(default_factory=dict)
     fixed: dict = field(default_factory=dict)
@@ -692,6 +705,7 @@ def _live(state=None) -> Runtime:
         auth=AUTH,
         audit=AUDIT,
         quota=getattr(state, "quota", None) if state is not None else None,
+        access=ACCESS if current is None else current.access,
         embeddings=current.embeddings if current is not None else None,
     )
 
@@ -722,10 +736,12 @@ class RuntimeSnapshot:
             return
         taken = _live(self.state)
         token = _REQUEST_RUNTIME.set(taken)
+        access_token = current_access.set(None)
         try:
             with embeddings.scoped(taken.embeddings):
                 await self.app(scope, receive, send)
         finally:
+            current_access.reset(access_token)
             _REQUEST_RUNTIME.reset(token)
 
 
@@ -781,11 +797,29 @@ def build_runtime(
     policy = build_policy(file_config, loaded.resolve_path)
     # A loaded policy requires an audit trail: no audit, no startup.
     audit = build_audit(file_config, policy, loaded.resolve_path)
-    # None unless a policy principal has `limits`: then no store is opened.
-    quota = build_quota(build_quota_config(file_config), policy, config_origin, loaded.resolve_path)
+    # Hierarchical access layers (`access:`): strictly validated at startup.
+    access = build_access(file_config)
+    # None unless policy limits or `access:` require a store.
+    quota = build_quota(
+        build_quota_config(file_config),
+        policy,
+        config_origin,
+        loaded.resolve_path,
+        access=access,
+        workers=settings.workers,
+    )
     try:
         built = _build_rest(
-            settings, previous, loaded, file_config, config_origin, policy, audit, quota, opened
+            settings,
+            previous,
+            loaded,
+            file_config,
+            config_origin,
+            policy,
+            audit,
+            quota,
+            access,
+            opened,
         )
     except BaseException:
         if quota is not None:
@@ -801,7 +835,16 @@ def build_runtime(
 
 
 def _build_rest(
-    settings, previous, loaded, file_config, config_origin, policy, audit, quota, opened=None
+    settings,
+    previous,
+    loaded,
+    file_config,
+    config_origin,
+    policy,
+    audit,
+    quota,
+    access=None,
+    opened=None,
 ):
     """`build_runtime` from the telemetry section on."""
     fixed = {
@@ -937,6 +980,7 @@ def _build_rest(
         policy=policy,
         egress_gates=build_egress_gates(file_config),
         policy_routing=build_policy_routing(file_config, policy),
+        access=access,
         embedding_endpoint=build_embedding_endpoint(file_config),
         allow_remote_embeddings=settings.allow_remote_embeddings,
         transforms=build_transforms(file_config, config_origin, loaded.resolve_path),
@@ -956,6 +1000,7 @@ def _build_rest(
         auth=auth,
         audit=audit,
         quota=quota,
+        access=access,
         embeddings=embeddings.current(),
         config=file_config,
         fixed=fixed,
@@ -971,8 +1016,14 @@ def _install(app, built: Runtime) -> None:
     One synchronous step on the event loop: no request arriving can see
     part of it. Requests already running keep the runtime they took.
     """
-    global CONTROLLER, POLICY, AUTH, AUDIT
-    CONTROLLER, POLICY, AUTH, AUDIT = built.controller, built.policy, built.auth, built.audit
+    global CONTROLLER, POLICY, AUTH, AUDIT, ACCESS
+    CONTROLLER, POLICY, AUTH, AUDIT, ACCESS = (
+        built.controller,
+        built.policy,
+        built.auth,
+        built.audit,
+        built.access,
+    )
     app.state.quota = built.quota
     app.state.state_store = built.state_store
     app.state.runtime = built
@@ -1077,7 +1128,7 @@ async def lifespan(app):
 
 @asynccontextmanager
 async def _serve(app):
-    global CONTROLLER, args, AUTH, AUDIT
+    global CONTROLLER, args, AUTH, AUDIT, ACCESS
     args = app.state.settings
 
     target = embeddings.Target()
@@ -1117,6 +1168,7 @@ async def _serve(app):
         app.state.cache_sweeper = None
         CONTROLLER = None
         AUTH = None
+        ACCESS = None
         telemetry.shutdown()
         if AUDIT is not None:
             AUDIT.sink.close()
@@ -1478,7 +1530,7 @@ class LoopDetected(Exception):
     """A request that already carries the hop header."""
 
 
-def _declare(request: "ChatCompletionRequest", http_request: Request):
+def _declare(request: "ChatCompletionRequest", http_request: Request, access_resolved=None):
     """The request's validated declaration, attached to its context; or a refusal."""
     rt = runtime(http_request)
     controller = rt.controller
@@ -1493,7 +1545,15 @@ def _declare(request: "ChatCompletionRequest", http_request: Request):
             floor = router.floor(router.attributes(http_request.headers), principal)
         except PolicyDenied as exc:
             raise RequestClassRefusal(exc.status, str(exc)) from None
-    rc = declare(http_request.headers, request.metadata, principal, rt.policy, classifier, floor)
+    rc = declare(
+        http_request.headers,
+        request.metadata,
+        principal,
+        rt.policy,
+        classifier,
+        floor,
+        access_resolved=access_resolved,
+    )
     http_request.state.request_class = rc
     current_request_class.set(rc)
     return rc
@@ -1522,12 +1582,25 @@ def _class_refusal(exc: RequestClassRefusal) -> JSONResponse:
     return JSONResponse(ErrorResponse(message=str(exc)).model_dump(), status_code=exc.status)
 
 
-def _admit(http_request: Request, trail: "Trail | None", request_id: str):
+def _admit(
+    http_request: Request,
+    trail: "Trail | None",
+    request_id: str,
+    *,
+    resolved_access=None,
+    estimated_tokens: int = 0,
+):
     """None when the caller's quota admits the request; else the settled refusal."""
     quota = runtime(http_request).quota
     if quota is None:
         return None
-    refusal = quota.admit(getattr(http_request.state.principal, "principal", None))
+    http_request.state.admit_minute = int(quota.clock() // 60)
+    http_request.state.reserved_tokens = estimated_tokens
+    refusal = quota.admit(
+        http_request.state.principal,
+        resolved_access=resolved_access,
+        estimated_tokens=estimated_tokens,
+    )
     if refusal is None:
         return None
     metrics = http_request.app.state.metrics
@@ -1633,18 +1706,33 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
     # to the endpoints that take it and drops it for the rest.
     hints = {name: forwarded.pop(name) for name in EXTENSION_PARAMS if name in forwarded}
 
+    resolved_access = resolve_request_access(rt.access, http_request.state.principal, http_request)
     try:
-        declared = _declare(request, http_request)
+        declared = _declare(request, http_request, access_resolved=resolved_access)
     except RequestClassRefusal as e:
         return settle(trail, _class_refusal(e), "refused", e.status, "class_refused")
     if trail is not None:
         trail.declared(declared)
+    if (model_denial := check_addressed_model(resolved_access, request.model)) is not None:
+        msg = f"{model_denial}: model {request.model!r} is not allowed"
+        response = JSONResponse(ErrorResponse(message=msg).model_dump(), status_code=403)
+        return settle(trail, response, "refused", 403, "policy_denied")
     try:
         fallbacks = requested_fallbacks(http_request.headers, request.metadata)
     except FallbackInvalid as e:
         return settle(trail, _fallback_refusal(e), "refused", e.status, "fallback_invalid")
-    if (refused := _admit(http_request, trail, request_id)) is not None:
+    est_tokens = estimate_request_tokens(request.messages)
+    if (
+        refused := _admit(
+            http_request,
+            trail,
+            request_id,
+            resolved_access=resolved_access,
+            estimated_tokens=est_tokens,
+        )
+    ) is not None:
         return refused
+    forwarded = apply_access_params(resolved_access, forwarded, forwarded)
 
     language = http_request.headers.get(TRANSCRIBE_LANGUAGE_HEADER)
 
@@ -1732,7 +1820,14 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
     principal = getattr(getattr(http_request.state, "principal", None), "principal", None)
     ledger = http_request.app.state.ledger
     if rt.quota is not None:
-        ledger = rt.quota.charging(ledger)
+        ledger = rt.quota.charging(
+            ledger,
+            principal_obj=http_request.state.principal,
+            resolved_access=resolved_access,
+            reserved_tokens=getattr(http_request.state, "reserved_tokens", 0),
+            admit_minute=getattr(http_request.state, "admit_minute", None),
+            endpoints=controller.endpoints,
+        )
 
     if request.stream:
         done = observe_stream_end(
@@ -1818,8 +1913,9 @@ async def create_comparison(request: CompareRequest, http_request: Request):
         )
         return settle(trail, response, "refused", 400, "compare_stream")
 
+    resolved_access = resolve_request_access(rt.access, http_request.state.principal, http_request)
     try:
-        declared = _declare(request, http_request)
+        declared = _declare(request, http_request, access_resolved=resolved_access)
     except RequestClassRefusal as e:
         return settle(trail, _class_refusal(e), "refused", e.status, "class_refused")
     if trail is not None:
@@ -1828,12 +1924,29 @@ async def create_comparison(request: CompareRequest, http_request: Request):
         trail.record.targets = (
             [request.models] if isinstance(request.models, str) else list(request.models)
         )
-    if (refused := _admit(http_request, trail, request_id)) is not None:
+    if (
+        request.tier is not None
+        and (model_denial := check_addressed_model(resolved_access, request.tier)) is not None
+    ):
+        msg = f"{model_denial}: model {request.tier!r} is not allowed"
+        response = JSONResponse(ErrorResponse(message=msg).model_dump(), status_code=403)
+        return settle(trail, response, "refused", 403, "policy_denied")
+    est_tokens = estimate_request_tokens(request.messages)
+    if (
+        refused := _admit(
+            http_request,
+            trail,
+            request_id,
+            resolved_access=resolved_access,
+            estimated_tokens=est_tokens,
+        )
+    ) is not None:
         return refused
 
     forwarded = request.model_dump(exclude_unset=True, exclude_none=True)
     for handled in ("model", "models", "tier", "measure_ttft", "metadata", *EXTENSION_PARAMS):
         forwarded.pop(handled, None)
+    forwarded = apply_access_params(resolved_access, forwarded, forwarded)
 
     try:
         # The class every target is held to: the strictest of the selected
@@ -1869,8 +1982,15 @@ async def create_comparison(request: CompareRequest, http_request: Request):
         response = JSONResponse({"object": "error", **_error_body(request_id)}, status_code=502)
         return settle(trail, response, "failed", 502, "provider_error")
     if rt.quota is not None:
-        principal = getattr(http_request.state.principal, "principal", None)
-        rt.quota.charge(principal, *compare_usage(body))
+        record_compare_spend(
+            rt.quota,
+            rt.controller.endpoints,
+            http_request.state.principal,
+            body,
+            resolved_access=resolved_access,
+            reserved_tokens=getattr(http_request.state, "reserved_tokens", 0),
+            admit_minute=getattr(http_request.state, "admit_minute", None),
+        )
     return settle(trail, JSONResponse(content=body), "served", 200)
 
 
@@ -1903,20 +2023,43 @@ async def run_embedding(request: EmbeddingRequest, http_request: Request):
     trail = Trail.start(
         rt.audit, http_request, request_id, "embeddings", prompt=embedding_prompt(request.input)
     )
+    resolved_access = resolve_request_access(rt.access, http_request.state.principal, http_request)
     try:
-        declared = _declare(SimpleNamespace(metadata=None), http_request)
+        declared = _declare(
+            SimpleNamespace(metadata=None), http_request, access_resolved=resolved_access
+        )
     except RequestClassRefusal as e:
         return settle(trail, _class_refusal(e), "refused", e.status, "class_refused")
     if trail is not None:
         trail.declared(declared)
         trail.record.cache = "bypass"
-    if (refused := _admit(http_request, trail, request_id)) is not None:
+    if (model_denial := check_addressed_model(resolved_access, request.model)) is not None:
+        msg = f"{model_denial}: model {request.model!r} is not allowed"
+        response = JSONResponse(ErrorResponse(message=msg).model_dump(), status_code=403)
+        return settle(trail, response, "refused", 403, "policy_denied")
+    est_tokens = estimate_request_tokens(request.input)
+    if (
+        refused := _admit(
+            http_request,
+            trail,
+            request_id,
+            resolved_access=resolved_access,
+            estimated_tokens=est_tokens,
+        )
+    ) is not None:
         return refused
 
-    principal = getattr(http_request.state.principal, "principal", None)
+    principal = getattr(getattr(http_request.state, "principal", None), "principal", None)
     ledger = http_request.app.state.ledger
     if rt.quota is not None:
-        ledger = rt.quota.charging(ledger)
+        ledger = rt.quota.charging(
+            ledger,
+            principal_obj=http_request.state.principal,
+            resolved_access=resolved_access,
+            reserved_tokens=getattr(http_request.state, "reserved_tokens", 0),
+            admit_minute=getattr(http_request.state, "admit_minute", None),
+            endpoints=rt.controller.endpoints,
+        )
     try:
         res = await embed(
             rt.controller,

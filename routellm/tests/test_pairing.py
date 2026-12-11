@@ -510,6 +510,9 @@ def test_fetch_gives_up_at_the_timeout_without_waiting_for_the_worker(monkeypatc
     started = threading.Event()
 
     class _HangingRegistry:
+        def __init__(self, *args, **kwargs):
+            pass
+
         async def models(self, filter=None):
             started.set()
             time.sleep(10)

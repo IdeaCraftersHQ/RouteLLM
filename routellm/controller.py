@@ -22,6 +22,14 @@ from tqdm import tqdm
 
 from routellm import request_fallbacks, telemetry, transcription, video
 from routellm import requirements as requirements_module
+from routellm.access import AccessResolver, current_access
+from routellm.access_gate import (
+    apply_access_params,
+    attach_credential_hidden_params,
+    check_addressed_model,
+    endpoint_access_denial,
+    make_key_allowed,
+)
 from routellm.attempts import Attempts
 from routellm.audit import note as audit_note
 from routellm.auth import Principal, current_principal
@@ -229,6 +237,7 @@ class Controller:
         policy: Policy | None = None,
         egress_gates: EgressGates | None = None,
         policy_routing: PolicyRouter | None = None,
+        access: AccessResolver | None = None,
         embedding_endpoint: str | None = None,
         allow_remote_embeddings: bool = False,
         transforms: list | None = None,
@@ -462,6 +471,7 @@ class Controller:
         self.policy_routing = policy_routing
         if policy_routing is not None:
             policy_routing.check(self.endpoints, policy, getattr(decision, "config", None))
+        self.access = access
 
         # Egress gates: model ids checked now, class and policy per request.
         self.egress_gates = egress_gates
@@ -775,8 +785,27 @@ class Controller:
         )
         return sel.effective, sel.policy
 
+    def _resolve_access(self, principal: Any | None):
+        """Return the active `ResolvedAccess` for `principal`, or None when `access:` is off."""
+        resolved = current_access.get()
+        if resolved is not None:
+            return resolved
+        if self.access is not None:
+            return self.access.resolve(principal)
+        return None
+
+    def _key_allowed(self, reqs):
+        """Return a `target_walk` `key_allowed` predicate for `reqs.access`, or None."""
+        return make_key_allowed(
+            getattr(reqs, "access", None), self.endpoints, self._catalog_records
+        )
+
     def _aux_denial(
-        self, name: str, data_class: str | None, route_policy: str | None = None
+        self,
+        name: str,
+        data_class: str | None,
+        route_policy: str | None = None,
+        access: Any | None = None,
     ) -> str | None:
         """Return why an auxiliary call carrying request content may not go to `name`, or None.
 
@@ -788,21 +817,27 @@ class Controller:
         main call only; an auxiliary call would carry the raw content,
         so for such a class it stays on the host.
         """
-        denial = self._egress_denial(name, data_class, route_policy)
+        eff_access = access if access is not None else current_access.get()
+        denial = self._egress_denial(name, data_class, route_policy, access=eff_access)
         if denial is None and self.policy is not None:
             denial = redact_aux_denial(self.policy, self.endpoints, name, data_class)
         return denial
 
     def _egress_denial(
-        self, name: str, data_class: str | None, route_policy: str | None = None
+        self,
+        name: str,
+        data_class: str | None,
+        route_policy: str | None = None,
+        access: Any | None = None,
     ) -> str | None:
         """Return why a call carrying request content may not go to `name`, or None.
 
         `policy:<class>:<reach|jur>` when the class may not reach it
         (only under a loaded policy and with a class), then
-        `gate:<name>:<why>` when an egress gate refuses it. A request
-        routed by a named route policy (`route_policy`) is also held to
-        that policy's tag denials and its allowed set at the gates.
+        `gate:<name>:<why>` when an egress gate refuses it, then
+        `access:<dim>` when the caller's resolved access layer refuses it.
+        A request routed by a named route policy (`route_policy`) is also
+        held to that policy's tag denials and its allowed set at the gates.
         """
         if self.policy is not None and data_class is not None:
             denial = class_denial(self.policy, self.endpoints, name, data_class)
@@ -815,7 +850,13 @@ class Controller:
                 return denial
             allowed = self.policy_routing.policies[route_policy]
         if self.egress_gates is not None:
-            return self.egress_gates.denial(self.endpoints, name, data_class, route_policy=allowed)
+            denial = self.egress_gates.denial(
+                self.endpoints, name, data_class, route_policy=allowed
+            )
+            if denial is not None:
+                return denial
+        if access is not None:
+            return endpoint_access_denial(access, self.endpoints, self._catalog_records, name)
         return None
 
     def _semantic_cache_allowed(
@@ -1206,7 +1247,10 @@ class Controller:
         request is never judged on a class that is not final.
         """
         return self._egress_denial(
-            name, getattr(reqs, "data_class", None), getattr(reqs, "route_policy", None)
+            name,
+            getattr(reqs, "data_class", None),
+            getattr(reqs, "route_policy", None),
+            access=getattr(reqs, "access", None),
         )
 
     def _can_serve(self, name: str, reqs) -> str | None:
@@ -1658,7 +1702,8 @@ class Controller:
             if seg.fallback is not None:
                 labels = functools.partial(_fallback_labels, labels, seg.fallback)
             keyed = prefer if seg.fallback is None else None
-            for name, key in attempts(self, fresh, walk, labels, keyed):
+            key_allowed = self._key_allowed(route[1])
+            for name, key in attempts(self, fresh, walk, labels, keyed, key_allowed=key_allowed):
                 yield name, key, seg, labels
             if not pending:
                 return
@@ -1725,6 +1770,7 @@ class Controller:
         last_err: Exception | None,
         denied: list[str] | None = None,
         walk: list[dict[str, Any]] | None = None,
+        key_allowed=None,
     ) -> None:
         """Raise what ends a walk that reached no answer.
 
@@ -1738,7 +1784,8 @@ class Controller:
         cooling = {
             n: u
             for n in names
-            if (u := endpoint_cooling(self.resilience, self.endpoints, n)) is not None
+            if (u := endpoint_cooling(self.resilience, self.endpoints, n, key_allowed=key_allowed))
+            is not None
         }
         if cooling and len(cooling) == len(set(names)):
             raise EndpointsCooling(cooling, self.resilience.clock())
@@ -1820,6 +1867,7 @@ class Controller:
         try:
             res._hidden_params["routellm_path"] = final
             res._hidden_params["routellm_endpoint"] = used
+            attach_credential_hidden_params(res, self.endpoints, used, key)
         except (AttributeError, TypeError):
             logger.warning("response carries no _hidden_params; path not attached")
 
@@ -1927,7 +1975,11 @@ class Controller:
 
     def _balancer_filter(self, reqs):
         """Return the target check a balancer applies, None when the class gates nothing."""
-        if self.policy is None and self.egress_gates is None:
+        if (
+            self.policy is None
+            and self.egress_gates is None
+            and getattr(reqs, "access", None) is None
+        ):
             return None
         return lambda target: self._policy_reason(target, reqs) is None
 
@@ -1977,13 +2029,16 @@ class Controller:
         if self.session_affinity is None:
             return None
         principal = current_principal.get()
+        key_allowed = self._key_allowed(reqs)
         return self.session_affinity.begin(
             session,
             principal.principal if principal is not None else None,
             self._request_class(declared_class, decision, effective),
             enabled=sticky,
             can_serve=lambda name: self._can_serve(name, reqs),
-            is_blocked=lambda name: endpoint_blocked(self.resilience, self.endpoints, name),
+            is_blocked=lambda name: endpoint_blocked(
+                self.resilience, self.endpoints, name, key_allowed=key_allowed
+            ),
         )
 
     def batch_calculate_win_rate(self, prompts, router: str, max_workers: int | None = None):
@@ -2401,8 +2456,14 @@ class Controller:
         """
         if principal is not None:
             current_principal.set(principal)
+        resolved_access = self._resolve_access(principal)
         tier = None
         request_name = kwargs.get("model")
+        if resolved_access is not None:
+            model_denial = check_addressed_model(resolved_access, request_name)
+            if model_denial is not None:
+                raise PolicyDenied(f"{model_denial}: model {request_name!r} is not allowed")
+            kwargs = apply_access_params(resolved_access, kwargs, kwargs)
         if request_name is not None:
             tier, router, threshold = self._parse_model_name(request_name)
         else:
@@ -2437,6 +2498,8 @@ class Controller:
             request_name,
             self.endpoints.audio_tokens_per_second,
         )
+        if resolved_access is not None:
+            reqs = dataclasses.replace(reqs, access=resolved_access)
         session_id = kwargs.get("user") or str(uuid.uuid4())
 
         # 0. Decide: label the request before anything routes it.
@@ -2523,7 +2586,8 @@ class Controller:
         last_err = None
         walk: list[dict[str, Any]] = []
         labels = attempt_labels(self.endpoints, path)
-        for model_name, key in attempts(self, models_to_try, walk, labels):
+        key_allowed = self._key_allowed(reqs)
+        for model_name, key in attempts(self, models_to_try, walk, labels, key_allowed=key_allowed):
             # 3. Resolve the endpoint, then apply load balancing
             model, curr_api_base, curr_api_key, extra = self._endpoint_call_params(
                 model_name, reqs, key=key
@@ -2539,6 +2603,10 @@ class Controller:
 
             def _call(call_src=call_src):
                 kwargs_copy = {**extra, **call_src}
+                if isinstance(extra.get("extra_body"), dict) and isinstance(
+                    call_src.get("extra_body"), dict
+                ):
+                    kwargs_copy["extra_body"] = {**extra["extra_body"], **call_src["extra_body"]}
                 kwargs_copy["model"] = model
                 log_dropped(model_name, model, curr_api_base, kwargs_copy)
                 kwargs_copy.pop("extra_headers", None)
@@ -2632,7 +2700,7 @@ class Controller:
                 last_err = e
                 continue
 
-        self._raise_exhausted(models_to_try, last_err, denied)
+        self._raise_exhausted(models_to_try, last_err, denied, key_allowed=key_allowed)
 
     def _stream_ended(
         self,
@@ -2744,11 +2812,17 @@ class Controller:
     ):
         if principal is not None:
             current_principal.set(principal)
+        resolved_access = self._resolve_access(principal)
         # Fallbacks the caller named: permission, shape and names first,
         # before anything reads the request (`routellm.request_fallbacks`).
         fallbacks = request_fallbacks.admit(fallbacks, principal, self.policy, self.endpoints)
         tier = None
         request_name = kwargs.get("model")
+        if resolved_access is not None:
+            model_denial = check_addressed_model(resolved_access, request_name)
+            if model_denial is not None:
+                raise PolicyDenied(f"{model_denial}: model {request_name!r} is not allowed")
+            kwargs = apply_access_params(resolved_access, kwargs, kwargs)
         if request_name is not None:
             tier, router, threshold = self._parse_model_name(request_name)
         else:
@@ -2785,6 +2859,8 @@ class Controller:
             request_name,
             self.endpoints.audio_tokens_per_second,
         )
+        if resolved_access is not None:
+            reqs = dataclasses.replace(reqs, access=resolved_access)
         session_id = kwargs.get("user") or str(uuid.uuid4())
 
         # 0. Decide: label the request before anything routes it. Awaited,
@@ -2958,6 +3034,10 @@ class Controller:
 
             async def _call(extra_headers=None, call_src=call_src):
                 kwargs_copy = {**extra, **call_src}
+                if isinstance(extra.get("extra_body"), dict) and isinstance(
+                    call_src.get("extra_body"), dict
+                ):
+                    kwargs_copy["extra_body"] = {**extra["extra_body"], **call_src["extra_body"]}
                 kwargs_copy["model"] = model
                 if streaming:
                     ask_for_usage(kwargs_copy, model, curr_api_base)
@@ -3188,6 +3268,8 @@ class Controller:
                     lease.release()
 
         audit_note(walk=walk)
-        self._raise_exhausted(tried or models_to_try, last_err, denied, walk)
+        self._raise_exhausted(
+            tried or models_to_try, last_err, denied, walk, key_allowed=self._key_allowed(reqs)
+        )
         if unsupported:
             raise RoutingError(unsupported_message(unsupported))

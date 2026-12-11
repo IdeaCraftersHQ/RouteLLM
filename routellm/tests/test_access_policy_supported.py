@@ -215,7 +215,7 @@ emit({"group": sent("fin_group"), "user": sent("fin_user"), "status": r.status_c
 # --- S6 / S11: credentials of one provider ------------------------------------------------------
 
 CRED_POLICIES = {
-    "default": {"tiers": ["general", "or_pair"], "deny_tags": ["cred:or_evals"]},
+    "default": {"tiers": ["general", "or_pair"], "deny_tags": ["cred:evals"]},
     "engineering": {"tiers": ["general", "or_pair"]},
 }
 

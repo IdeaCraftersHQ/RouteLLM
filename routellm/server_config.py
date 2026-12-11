@@ -21,6 +21,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from routellm.access import build_access
 from routellm.caching import CacheConfig
 from routellm.comparison import ComparisonConfig
 from routellm.config import ConfigError, require_shape
@@ -39,6 +40,8 @@ SERVER_SECTIONS = (
     "comparison",
     "traces",
     "auth",
+    "access",
+    "credentials",
     "embeddings",
     "transforms",
     "redact",
@@ -50,6 +53,22 @@ SERVER_SECTIONS = (
     "traffic",
     "canary",
 )
+
+__all__ = [
+    "SERVER_SECTIONS",
+    "build_access",
+    "build_cache_config",
+    "build_comparison_config",
+    "build_embedding_endpoint",
+    "build_metrics_config",
+    "build_quality_manager",
+    "build_quota_config",
+    "build_resilience_config",
+    "build_session_affinity_config",
+    "build_state_config",
+    "build_telemetry_config",
+    "build_transforms",
+]
 
 
 class _StrictCache(CacheConfig):
