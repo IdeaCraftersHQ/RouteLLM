@@ -94,10 +94,19 @@ _FIELDS = (
     "modalities_in",
 )
 
-#: Every field `merge` carries. `embeddings` is merged but never reported
-#: unknown: an endpoint that does not say it embeds is a chat model, and
-#: listing the gap on every one of them would be noise.
-_MERGED = (*_FIELDS, "embeddings")
+#: Every field `merge` carries. Non-chat modality flags (`embeddings`,
+#: `image_generation`, `audio_transcription`, `audio_speech`, `ocr`) are
+#: merged but never reported unknown: an endpoint that omits them is
+#: assumed to be a chat model, and listing the gap on every one of them
+#: would be noise.
+_MERGED = (
+    *_FIELDS,
+    "embeddings",
+    "image_generation",
+    "audio_transcription",
+    "audio_speech",
+    "ocr",
+)
 
 
 class Capabilities(BaseModel):
@@ -145,6 +154,10 @@ class Capabilities(BaseModel):
     max_output: int | None = None
     modalities_in: list[str] | None = None
     embeddings: bool | None = None
+    image_generation: bool | None = None
+    audio_transcription: bool | None = None
+    audio_speech: bool | None = None
+    ocr: bool | None = None
 
     @model_validator(mode="after")
     def _audio_from_modalities(self) -> "Capabilities":
@@ -665,6 +678,10 @@ def union(parts: list[Capabilities]) -> Capabilities:
         "reasoning",
         "open_weights",
         "embeddings",
+        "image_generation",
+        "audio_transcription",
+        "audio_speech",
+        "ocr",
     ):
         known = [getattr(part, name) for part in parts if getattr(part, name) is not None]
         if known:

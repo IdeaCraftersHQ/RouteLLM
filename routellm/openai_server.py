@@ -2386,6 +2386,10 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     for exc, handler in EXCEPTION_HANDLERS.items():
         app.add_exception_handler(exc, handler)
     app.include_router(api)
+    from routellm.non_chat_routes import NON_CHAT_AUDITED_ROUTES, non_chat_router
+
+    AUDITED_ROUTES.update(NON_CHAT_AUDITED_ROUTES)
+    app.include_router(non_chat_router)
     # Every module of `routellm/adapters/` mounts its dialect's routes here.
     mount_adapters(app, sys.modules[__name__])
     return app
