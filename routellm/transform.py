@@ -4,12 +4,13 @@ A transform sees the messages of one upstream call, returns the messages
 to send, and keeps a `state` it needs to undo the rewrite on what comes
 back. The controller runs the chain at the one point every upstream call
 passes through: after the candidate is chosen (primary, fallback, sibling,
-pool member, shadow or compare target alike) and before the call, on every
-attempt. Nothing is sent that a transform has not seen, and a transform
+pool member, shadow or compare target alike) and before the call, once per
+candidate, outside the resilience layer, so a retry of the same candidate
+resends the call already transformed. Nothing is sent that a transform has not seen, and a transform
 that raises ends the request (`TransformError`): the untransformed
 messages are never sent as a fallback.
 
-Order on a request (per attempt)::
+Order on a request (per candidate)::
 
     forward(messages)  ->  upstream call  ->  cache write, trace write
                                          ->  inverse(response)  ->  client
