@@ -157,6 +157,7 @@ def run(
     expect_ok=True,
     keys_extra=None,
     groups=None,
+    kinds=None,
 ):
     """Boot the app with this world and run `body`; return its emitted JSON.
 
@@ -170,6 +171,7 @@ def run(
         + "".join(
             f'  - key_sha256: "{sha(k)}"\n    principal: {p}\n'
             + (f"    groups: {json.dumps(groups[p])}\n" if p in (groups or {}) else "")
+            + (f"    kind: {kinds[p]}\n" if p in (kinds or {}) else "")
             for p, k in KEYS.items()
         )
         + f"""  - key_sha256: "{sha(PROXY_KEY)}"
@@ -234,7 +236,7 @@ def _cloud(provider, cred, env, **extra):
 #: the credential's secret is the env var the endpoint reads.
 ENDPOINTS = {
     "gen_local": _local(model="openai/gen-local"),
-    "ocr_local": _local(model="openai/ocr-local"),
+    "ocr_local": _local(model="mistral/ocr-local"),
     "ocr_cloud": _cloud("openai", "main", "CRED_OPENAI_MAIN"),
     "img_mkt": _cloud("openai", "marketing", "CRED_OPENAI_MARKETING"),
     "img_main": _cloud("openai", "main", "CRED_OPENAI_MAIN"),
@@ -269,3 +271,136 @@ TIERS = {
 }
 LOCAL_TIERS = ["default", "auto", "general", "ocr", "fin_grp", "fin_usr"]
 CLOUD_TIERS = ["ocr_ext", "img_sales", "img_hr", "img_pair", "or_pair", "or_main_t"]
+
+
+# --- the `access:` world: real credentials, unit prices, media capabilities ---------------------
+
+#: Declared credentials (top-level `credentials:`); the env var holds each secret.
+CREDENTIALS = {
+    "openai/marketing": {"api_key_env": "CRED_OPENAI_MARKETING"},
+    "openai/main": {"api_key_env": "CRED_OPENAI_MAIN"},
+    "openrouter/main": {"api_key_env": "CRED_OPENROUTER_MAIN"},
+    "openrouter/evals": {"api_key_env": "CRED_OPENROUTER_EVALS"},
+}
+
+
+def _loc(model, **extra):
+    return endpoint(["local", "jur:ca", "provider:local"], model=model, **extra)
+
+
+def _cld(model, **extra):
+    return {"model": model, "tags": ["cloud", "jur:us"], **extra}
+
+
+#: One fake upstream behind each name. Credentials come from `CREDENTIALS`;
+#: media endpoints carry the capability flag and a unit price.
+NEXT_ENDPOINTS = {
+    "gen_local": _loc("openai/gen-local"),
+    "gen_cloud": _cld("openai/gen-cloud", credential="openai/main"),
+    "ocr_local": _loc("mistral/ocr-local", capabilities={"ocr": True}, price={"per_page": 0.001}),
+    "ocr_cloud": _cld(
+        "mistral/ocr-cloud",
+        credential="openai/main",
+        capabilities={"ocr": True},
+        price={"per_page": 0.005},
+    ),
+    "img_hi": _cld(
+        "openai/img-hi",
+        credential="openai/marketing",
+        capabilities={"image_generation": True},
+        price={"per_image": 0.08},
+    ),
+    "img_med": _cld(
+        "openai/img-med",
+        credential="openai/main",
+        capabilities={"image_generation": True},
+        price={"per_image": 0.04},
+    ),
+    "img_two": _cld(
+        "openai/img-two",
+        credentials=["openai/marketing", "openai/main"],
+        capabilities={"image_generation": True},
+        price={"per_image": 0.04},
+    ),
+    "or_main": _cld("openai/or-main", credential="openrouter/main"),
+    "or_evals": _cld("openai/or-evals", credential="openrouter/evals"),
+    "chat_cheap": _cld(
+        "openai/chat-cheap", credential="openai/main", price={"input": 0.5, "output": 1.0}
+    ),
+    "chat_dear": _cld(
+        "openai/chat-dear", credential="openai/main", price={"input": 5.0, "output": 15.0}
+    ),
+}
+
+NEXT_TIERS = {
+    "default": tier("gen_local"),
+    "general": tier("gen_local"),
+    "ocr_local_t": tier("ocr_local"),
+    "ocr_cloud_t": tier("ocr_cloud"),
+    "chat_cloud": tier("gen_cloud"),
+    "cheap_dear": tier("chat_cheap", "chat_dear"),
+    "or_pair": tier("or_evals", "or_main"),
+}
+
+#: Tiers each class may enter. Class A: local only. Class C: everything.
+NEXT_LOCAL = ["default", "general", "ocr_local_t"]
+NEXT_ALL = [*NEXT_LOCAL, "ocr_cloud_t", "chat_cloud", "cheap_dear", "or_pair"]
+
+#: Principals the class policy knows; each may reach classes A and C.
+NEXT_PRINCIPALS = (*KEYS, "proxy/alice", "proxy/bob")
+
+#: Case-body helpers for the gated media routes (`/v1/images/generations`, `/v1/ocr`).
+MEDIA = """
+IMG = {"created": 1, "data": [{"b64_json": "AAAA"}]}
+OCR = {"model": "m", "pages": [{"index": 0, "markdown": "p"}], "usage_info": {"pages_processed": 1}}
+for n in ("img_hi", "img_med", "img_two"):
+    fakes[n].native = IMG
+for n in ("ocr_local", "ocr_cloud"):
+    fakes[n].native = OCR
+def img(who, model, cls="c", token=None, **b):
+    h = H(token or K[who], **{"X-Data-Class": cls})
+    return client.post("/v1/images/generations", headers=h,
+                       json={"model": model, "prompt": "a cat", **b})
+def ocr(who, model, cls="c", token=None, **b):
+    h = H(token or K[who], **{"X-Data-Class": cls})
+    return client.post("/v1/ocr", headers=h, json={"model": model, "document":
+        {"type": "document_url", "document_url": "http://x.invalid/r.pdf"}, **b})
+def chat_as(token, model, cls="c", body=None):
+    return client.post("/v1/chat/completions", headers=H(token, **{"X-Data-Class": cls}),
+                       json={"model": model, "messages": MESSAGES, **(body or {})})
+"""
+
+
+def access_run(
+    tmp_path,
+    body,
+    access,
+    *,
+    groups=None,
+    kinds=None,
+    config=None,
+    endpoints=None,
+    principals=None,
+    expect_ok=True,
+):
+    """Run `body` against the `next` world with this `access:` section.
+
+    The class policy gives classes A and C to every key principal; `access`
+    narrows from there. `config` adds top-level keys (`auth`, `quota`, ...).
+    """
+    return run(
+        tmp_path,
+        MEDIA + body,
+        endpoints=endpoints or NEXT_ENDPOINTS,
+        tiers=NEXT_TIERS,
+        policy={
+            "classes": classes(a=NEXT_LOCAL, c=NEXT_ALL),
+            "principals": {
+                p: {"classes": ["a", "c"]} for p in (*NEXT_PRINCIPALS, *(principals or ()))
+            },
+        },
+        config={"credentials": CREDENTIALS, "access": access, **(config or {})},
+        groups=groups,
+        kinds=kinds,
+        expect_ok=expect_ok,
+    )
