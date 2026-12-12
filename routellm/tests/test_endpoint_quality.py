@@ -368,6 +368,48 @@ def test_harness_accuracy_is_the_share_of_right_answers():
     assert endpoint_quality._score_endpoint(controller, "cloud_strong", 4) == (0.5, 4)
 
 
+def test_harness_cli_writes_what_it_measured(tmp_path, monkeypatch):
+    """End to end through `main`: the sidecar carries the measurement.
+
+    The one test that ran `main` patches the scorer out, which is how a
+    scorer that passed everything went unnoticed. Here only the
+    completion is faked: one endpoint answers every question right, the
+    other every question wrong.
+    """
+    from routellm.evals import endpoint_quality
+
+    truth = _gsm8k_truth()
+    controllers = {
+        "cloud_strong": _Answering(lambda prompt: f"#### {truth[prompt]}"),
+        "local_server": _Answering(lambda prompt: f"#### {truth[prompt] + 1}"),
+    }
+    monkeypatch.setattr(
+        endpoint_quality, "_build_controller", lambda config, name, path: controllers[name]
+    )
+
+    out = tmp_path / "measured.yaml"
+    config = _write(tmp_path, CONFIG, sidecar=None)
+
+    code = endpoint_quality.main(
+        [
+            "--config",
+            str(config),
+            "--endpoints",
+            "cloud_strong,local_server",
+            "--limit",
+            "4",
+            "--out",
+            str(out),
+        ]
+    )
+
+    assert code == 0
+    assert yaml.safe_load(out.read_text())["endpoints"] == {
+        "cloud_strong": {"quality": 100, "n": 4, "by_area": {}},
+        "local_server": {"quality": 0, "n": 4, "by_area": {}},
+    }
+
+
 def test_matrix_marks_quality_measured_or_manual(tmp_path):
     """The matrix says where each number came from.
 
