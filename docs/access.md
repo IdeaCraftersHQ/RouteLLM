@@ -38,10 +38,14 @@ auth:
 ### Static keys (`auth.keys_file`)
 
 `keys_file` stores SHA-256 digests (`key_sha256`), never clear-text keys. Each
-entry sets `principal`, optional `profile`, `allowed_classes`, `kind`
-(`user` or `service`), and `groups`. An entry may also opt into trusted-proxy
+entry sets `principal`, a mandatory `kind` (`user` or `service`), and optional
+`profile`, `allowed_classes`, and `groups`. An entry without `kind` refuses to
+load; the message names the entry and its principal. `kind` picks the identity
+layer (`access.users` for `user`, `access.services` for `service`); a caller of
+unknown kind takes neither. An entry may also opt into trusted-proxy
 sub-clients via `client_header` and `clients`, producing `<principal>/<client>`
-principals that inherit or override `profile`, `allowed_classes`, and `groups`.
+principals that inherit `kind` and inherit or override `profile`,
+`allowed_classes`, and `groups`.
 
 ### Rotatable service keys (`auth.service_keys_db`)
 
@@ -125,7 +129,9 @@ before weighted selection and cooldown tracking, and completed calls record
   belongs to merge horizontally as peers. If the caller matches no configured
   group, `fallback` applies instead.
 - **Tier 3 (`user` or `service`)**: identity-specific overrides matched by
-  caller `kind` (`users` and `services` cannot share a name).
+  caller `kind` (`users` and `services` cannot share a name). A caller is
+  matched against `users` only when its kind is `user`, against `services` only
+  when it is `service`.
 
 ```yaml
 access:
@@ -179,6 +185,29 @@ budget]`), or inline `budget.final: true` / `rate_limit.final: true`. Valid
 `final` paths are `allow.<dim>`, `deny.<dim>`, `deny.price_over`, `params`,
 `params.<key>`, `budget`, and `rate_limit`.
 
+A single list entry locks itself with the mapping form `{id: <name>, final:
+true}`, mixed freely with plain names. Only that entry is locked; its siblings
+stay overridable by lower layers and peer groups:
+
+```yaml
+access:
+  default:
+    deny:
+      credentials:
+        - {id: openrouter/evals, final: true}   # no lower layer can re-allow it
+        - openrouter/other                      # a group may still allow this one
+  groups:
+    engineering:
+      allow: {credentials: [openrouter/evals, openrouter/other]}
+```
+
+Here `engineering` reaches `openrouter/other` but never `openrouter/evals`. A
+final entry in `deny` beats every lower or peer `allow` of that name; a final
+entry in `allow` survives every lower `deny` of it. `final: false` is the same
+as a plain name. Entry `final` works beside path-level `final`; a dimension
+locked by path locks all its entries. Deny lists accumulate across layers: a
+lower layer's `deny` adds to the upper one, it does not replace it.
+
 ### `group_order` and `params`
 
 `params` injects default request parameters. Standard OpenAI chat parameters
@@ -195,7 +224,8 @@ into `extra_body`.
 
 `deny.price_over` caps endpoint unit pricing across `input`, `output`, `total`,
 `per_image`, `per_second`, `per_1m_chars`, and `per_page`. Endpoints marked
-`free: true` always pass; unpriced endpoints are denied when a ceiling is set.
+`free: true` always pass; unpriced endpoints are denied when a ceiling is set
+(fail-closed).
 Across peer groups, `final` ceilings take `min` and non-final ceilings take
 `max` when all peer groups constrain the field. Vertical `final` ceilings clamp
 lower tiers via `min`.
@@ -205,9 +235,36 @@ lower tiers via `min`.
 - `budget` accepts any combination of `usd`, `requests`, and `tokens` over
   `period: month` (default) or `day`, plus `final: true|false`. Group budgets
   act as shared pools (see [quotas.md](quotas.md#group-pools-and-access-budgets)).
+- **`usd` needs a price.** A budget with `usd` and no `requests` cannot count a
+  request the gateway cannot price. Under such a budget (the caller's own, or
+  any group pool it belongs to) an endpoint with no `price`, no catalog price,
+  and no `free: true` is refused: `403`, reason `access:budget_unpriced`, and a
+  tier skips such leaves like a price ceiling does. A request already recorded
+  with no usage (an upstream that reported none) makes the next admission
+  `429` (`quota_budget` or `quota_group_budget`) for the rest of the period.
+  Add `requests` to the same budget and unpriced traffic counts against it
+  instead (see [quotas.md](quotas.md#unpriced-endpoints-and-the-cache)).
 - `rate_limit` sets `rpm` and/or `tpm`, enforced atomically in SQLite across
   worker processes. Across peer groups, non-final limits take `max` and `final`
   limits take `min`; vertical `final` limits clamp via `min`.
+
+## Startup checks
+
+Names that look like configuration but match nothing refuse startup, so a typo
+never leaves a policy silently absent:
+
+- **Top-level sections.** Every top-level key must be a section the server or
+  registry reads (`endpoints`, `tiers`, `access`, `auth`, `quota`, ...) or the
+  name of a registered router, whose mapping is that router's own settings
+  (`mf:`, an extension's entry-point name). Anything else (`acces:`) is refused,
+  naming the key, its file, and the nearest known section.
+- **`group_order`.** Every entry must be a key of `access.groups`.
+- **Group membership.** With `access:` on, every group a static key (or one of
+  its `clients`), `auth.oidc.group_ids` (the mapped names) or
+  `auth.oidc.user_groups` names must be a key of `access.groups`. A group with
+  no layer would otherwise drop its members to `fallback` as if unlisted. An
+  empty layer (`groups: {support: {}}`) declares a group that only carries
+  membership (reports, pools). Without `access:` group names are not checked.
 
 ## Class ceiling dominance
 

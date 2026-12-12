@@ -30,6 +30,8 @@ mf:
 #   keys:
 #     - key_sha256: "<printf %s "$KEY" | shasum -a 256>"
 #       principal: team-a              # name audit and cache key on
+#       kind: user                     # required: user | service (picks the
+#                                      # `access.users` or `access.services` layer)
 #       profile: default               # optional
 #       allowed_classes: [public]      # data classes this caller may send;
 #                                      # unused when a `policy:` is loaded (its
@@ -43,6 +45,7 @@ mf:
 #
 #     - key_sha256: "<sha256 of the proxy's key>"
 #       principal: gateway
+#       kind: service                  # clients inherit it
 #       client_header: X-Route-Client
 #       clients:
 #         web: {profile: web, allowed_classes: [public]}
