@@ -172,6 +172,12 @@ def test_prompt_text_joins_list_content_and_passes_a_string_through():
     assert isinstance(joined, str)
 
 
+def test_prompt_text_is_public_and_keeps_its_private_name():
+    assert requirements.prompt_text is requirements._prompt_text
+    assert "prompt_text" in requirements.__all__
+    assert requirements.prompt_text(_text("plain")) == "plain"
+
+
 def test_unknown_model_name_still_counts():
     reqs = derive(_text("hello there"), {}, "zzz/not-a-model")
 

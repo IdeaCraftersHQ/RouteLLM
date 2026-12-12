@@ -1054,3 +1054,143 @@ def test_real_fallback_is_still_labelled(registry, tmp_path, lo_router, monkeypa
     out = controller.completion(model="default", messages=[{"role": "user", "content": "easy"}])
 
     assert out._hidden_params["routellm_path"][-1]["fallback_from"] == "premium"
+
+
+# ---------------------------------------------------------------------------
+# Per-instance router classes and offline catalog
+# ---------------------------------------------------------------------------
+
+TWO_ROUTER_CONFIG = {
+    "endpoints": CONFIG["endpoints"],
+    "tiers": {
+        "premium": {**CONFIG["tiers"]["premium"], "router": "hi"},
+        "default": {
+            "router": "lo",
+            "threshold": 0.12,
+            "strong": "premium",
+            "weak": "local_fast",
+        },
+    },
+}
+
+
+class _Mine(Router):
+    def calculate_strong_win_rate(self, prompt):
+        return 0.5
+
+
+def _two_router_controller(tmp_path, **kwargs):
+    return _controller(
+        EndpointRegistry.from_config(TWO_ROUTER_CONFIG),
+        tmp_path,
+        routers=[],
+        default_router="lo",
+        **kwargs,
+    )
+
+
+def test_router_classes_are_used_for_their_names_and_the_registry_for_the_rest(
+    tmp_path, hi_router, lo_router
+):
+    controller = _two_router_controller(tmp_path, router_classes={"hi": _Mine})
+    assert type(controller.routers["hi"]) is _Mine
+    assert isinstance(controller.routers["lo"], lo_router)
+
+
+def test_router_classes_may_name_a_router_the_registry_lacks(tmp_path, lo_router):
+    controller = _two_router_controller(tmp_path, router_classes={"hi": _Mine})
+    assert type(controller.routers["hi"]) is _Mine
+
+
+def test_an_unknown_tier_router_is_still_refused_with_router_classes(tmp_path, lo_router):
+    config = {
+        **TWO_ROUTER_CONFIG,
+        "tiers": {
+            "premium": {**CONFIG["tiers"]["premium"], "router": "nope"},
+            "default": {**TWO_ROUTER_CONFIG["tiers"]["default"]},
+        },
+    }
+    with pytest.raises(ValueError, match="Tier 'premium' names unknown router 'nope'"):
+        _controller(
+            EndpointRegistry.from_config(config),
+            tmp_path,
+            routers=[],
+            default_router="lo",
+            router_classes={"hi": _Mine},
+        )
+
+
+def test_router_classes_leave_the_module_registry_untouched(tmp_path, hi_router, lo_router):
+    table = routellm.controller.ROUTER_CLS
+    before = list(table.items())
+    _two_router_controller(tmp_path, router_classes={"hi": _Mine, "extra": _Mine})
+    assert routellm.controller.ROUTER_CLS is table
+    assert list(table.items()) == before
+
+
+def test_a_default_controller_beside_one_with_router_classes_gets_the_registry(
+    tmp_path, hi_router, lo_router
+):
+    first = _two_router_controller(tmp_path, router_classes={"hi": _Mine})
+    second = _two_router_controller(tmp_path)
+    assert type(first.routers["hi"]) is _Mine
+    assert isinstance(second.routers["hi"], hi_router)
+
+
+def _selector_config():
+    return {
+        "endpoints": {
+            "big": {"model": "gpt-4o", "tags": ["cloud"], "quality": 90},
+            "small": {
+                "model": "ollama_chat/qwen3:8b",
+                "api_base": "http://127.0.0.1:11434/v1",
+                "tags": ["local"],
+                "quality": 10,
+            },
+        },
+        "tiers": {
+            "default": {
+                "router": "hi",
+                "threshold": 0.5,
+                "strong": {"select": "tool_call:true"},
+                "weak": {"select": "tag:local"},
+            }
+        },
+    }
+
+
+@pytest.fixture
+def stale_snapshot(monkeypatch, tmp_path):
+    import time
+
+    from routellm import pairing
+
+    path = tmp_path / "models_dev.json"
+    monkeypatch.setenv(pairing.CATALOG_CACHE_ENV, str(path))
+    records = [pairing.ModelRecord(provider="openai", id="gpt-4o", tool_call=True)]
+    stale = time.time() - (pairing.CATALOG_TTL_SECONDS + 60)
+    pairing.write_snapshot(path, records, fetched_at=stale)
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        raise pairing.CatalogUnavailable("fetched")
+
+    monkeypatch.setattr(pairing, "_fetch_catalog", fetch)
+    return calls
+
+
+def test_a_default_controller_fetches_past_the_time_to_live(tmp_path, hi_router, stale_snapshot):
+    _controller(EndpointRegistry.from_config(_selector_config()), tmp_path)
+    assert stale_snapshot  # selector resolution and the capability index both tried
+
+
+def test_catalog_offline_reads_a_stale_snapshot_and_never_fetches(
+    tmp_path, hi_router, stale_snapshot
+):
+    controller = _controller(
+        EndpointRegistry.from_config(_selector_config()), tmp_path, catalog_offline=True
+    )
+    assert stale_snapshot == []
+    assert controller.endpoints.tiers["default"].strong == "big"
+    assert "big" in controller._catalog_records

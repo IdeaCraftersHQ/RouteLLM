@@ -492,6 +492,79 @@ def test_successful_fetch_writes_the_snapshot(registry, catalog, cache_dir):
 
 
 # ---------------------------------------------------------------------------
+# Offline catalog loading
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fetch_calls(monkeypatch):
+    """Count catalog fetches; each returns the fake records."""
+    calls = []
+
+    def _fetch():
+        calls.append(1)
+        return list(FAKE_CATALOG)
+
+    monkeypatch.setattr(pairing, "_fetch_catalog", _fetch)
+    return calls
+
+
+def _write_stale(cache_dir):
+    stale = time.time() - (pairing.CATALOG_TTL_SECONDS + 60)
+    pairing.write_snapshot(cache_dir, FAKE_CATALOG, fetched_at=stale)
+
+
+def test_default_load_fetches_past_the_time_to_live(cache_dir, fetch_calls):
+    _write_stale(cache_dir)
+    pairing.load_catalog()
+    assert fetch_calls == [1]
+
+
+def test_offline_load_returns_a_stale_snapshot_without_fetching(cache_dir, fetch_calls):
+    _write_stale(cache_dir)
+    assert pairing.load_catalog(offline=True) == list(FAKE_CATALOG)
+    assert fetch_calls == []
+
+
+def test_offline_load_with_no_snapshot_is_unavailable_without_fetching(cache_dir, fetch_calls):
+    with pytest.raises(CatalogUnavailable):
+        pairing.load_catalog(offline=True)
+    assert fetch_calls == []
+
+
+def test_offline_selection_reads_a_stale_snapshot_without_fetching(
+    registry, cache_dir, fetch_calls
+):
+    _write_stale(cache_dir)
+    picked = resolve_pairing(registry, Selector(select="tool_call:true"), offline=True)
+    assert picked == "cloud_strong"
+    assert fetch_calls == []
+
+
+def test_offline_selection_with_no_snapshot_fails_like_a_failed_fetch(
+    registry, cache_dir, fetch_calls
+):
+    with pytest.raises(CatalogUnavailable):
+        resolve_pairing(registry, Selector(select="tool_call:true"), offline=True)
+    assert fetch_calls == []
+
+
+def test_offline_records_come_from_a_stale_snapshot_without_fetching(
+    registry, cache_dir, fetch_calls
+):
+    _write_stale(cache_dir)
+    assert "cloud_strong" in pairing.records_for_registry(registry, offline=True)
+    assert fetch_calls == []
+
+
+def test_offline_records_with_no_snapshot_are_empty_without_fetching(
+    registry, cache_dir, fetch_calls
+):
+    assert pairing.records_for_registry(registry, offline=True) == {}
+    assert fetch_calls == []
+
+
+# ---------------------------------------------------------------------------
 # Provider mapping
 # ---------------------------------------------------------------------------
 

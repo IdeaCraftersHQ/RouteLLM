@@ -377,8 +377,15 @@ def read_snapshot(path: Path) -> tuple[float, list[ModelRecord]] | None:
         return None
 
 
-def load_catalog() -> list[ModelRecord]:
+def load_catalog(*, offline: bool = False) -> list[ModelRecord]:
     """Return the catalog, from a fresh snapshot, the network, or a stale one.
+
+    Parameters
+    ----------
+    offline : bool, optional
+        Never fetch. The snapshot is used as it is, whatever its age; with
+        none on disk the catalog is unavailable, as when a fetch fails and
+        there is no snapshot. Default False.
 
     Returns
     -------
@@ -393,9 +400,12 @@ def load_catalog() -> list[ModelRecord]:
     path = snapshot_path()
     stored = read_snapshot(path)
 
-    if stored is not None and time.time() - stored[0] <= CATALOG_TTL_SECONDS:
-        logger.debug("using fresh models.dev snapshot from %s", path)
+    if stored is not None and (offline or time.time() - stored[0] <= CATALOG_TTL_SECONDS):
+        logger.debug("using models.dev snapshot from %s", path)
         return stored[1]
+
+    if offline:
+        raise CatalogUnavailable("no models.dev snapshot to read, and fetching is off")
 
     try:
         records = _fetch_catalog()
@@ -747,6 +757,8 @@ def rank_candidates(
     registry: EndpointRegistry,
     selector: Selector,
     area: str | None = None,
+    *,
+    offline: bool = False,
 ) -> list[tuple[str, Candidate]]:
     """Return the endpoints matching a selector, best first.
 
@@ -760,6 +772,9 @@ def rank_candidates(
         The area the selector sits in. When given, a `quality_*` order
         reads each endpoint's measured number for that area in
         preference to its overall one.
+    offline : bool, optional
+        Never fetch the catalog; read the snapshot as it is, whatever its
+        age (see `load_catalog`). Default False.
 
     Returns
     -------
@@ -795,7 +810,7 @@ def rank_candidates(
     # degrades to name-ordered rather than aborting startup.
     by_key: dict[tuple[str, str], ModelRecord] = {}
     try:
-        by_key = _index_catalog(load_catalog())
+        by_key = _index_catalog(load_catalog(offline=offline))
     except CatalogUnavailable as exc:
         if filter_ is not None or free is not None:
             raise
@@ -879,6 +894,8 @@ def _blocks_answer(registry: EndpointRegistry, capability_query: CapabilityQuery
 
 def records_for_registry(
     registry: EndpointRegistry,
+    *,
+    offline: bool = False,
 ) -> dict[str, ModelRecord]:
     """Return the catalog record for each endpoint that has one.
 
@@ -890,6 +907,9 @@ def records_for_registry(
     ----------
     registry : EndpointRegistry
         Registry whose endpoints are looked up.
+    offline : bool, optional
+        Never fetch the catalog; read the snapshot as it is, whatever its
+        age (see `load_catalog`). Default False.
 
     Returns
     -------
@@ -897,7 +917,7 @@ def records_for_registry(
         Endpoint name to its models.dev record.
     """
     try:
-        by_key = _index_catalog(load_catalog())
+        by_key = _index_catalog(load_catalog(offline=offline))
     except CatalogUnavailable as exc:
         logger.debug("no models.dev catalog for the capability index: %s", exc)
         return {}
@@ -918,12 +938,15 @@ def resolve_pool(
     registry: EndpointRegistry,
     selector: Selector,
     area: str | None = None,
+    *,
+    offline: bool = False,
 ) -> list[str]:
     """Return the endpoints a selector keeps, best first, at most `pool`.
 
     The first is what `resolve_pairing` returns. Raises as it does.
+    `offline` is as for `rank_candidates`.
     """
-    ranked = rank_candidates(registry, selector, area)
+    ranked = rank_candidates(registry, selector, area, offline=offline)
     if not ranked:
         raise ValueError(
             f"Selector {selector.select!r} matches no configured endpoint. "
@@ -945,6 +968,8 @@ def resolve_pairing(
     registry: EndpointRegistry,
     selector: Selector,
     area: str | None = None,
+    *,
+    offline: bool = False,
 ) -> str:
     """Return the endpoint name a selector picks.
 
@@ -959,6 +984,9 @@ def resolve_pairing(
         The policy to apply.
     area : str, optional
         The area of the tier this selector sits in.
+    offline : bool, optional
+        Never fetch the catalog; read the snapshot as it is, whatever its
+        age (see `load_catalog`). Default False.
 
     Returns
     -------
@@ -972,7 +1000,7 @@ def resolve_pairing(
     CatalogUnavailable
         If `select` carries a catalog term and no catalog can be had.
     """
-    ranked = rank_candidates(registry, selector, area)
+    ranked = rank_candidates(registry, selector, area, offline=offline)
     if not ranked:
         raise ValueError(
             f"Selector {selector.select!r} matches no configured endpoint. "
@@ -1009,7 +1037,7 @@ def describe_candidate(candidate: Candidate) -> str:
     )
 
 
-def resolve_registry_pairings(registry: EndpointRegistry) -> None:
+def resolve_registry_pairings(registry: EndpointRegistry, *, offline: bool = False) -> None:
     """Replace every `Selector` in the registry's tiers with a name.
 
     Runs once, at controller construction, before the registry's tier
@@ -1020,6 +1048,9 @@ def resolve_registry_pairings(registry: EndpointRegistry) -> None:
     ----------
     registry : EndpointRegistry
         Registry whose tiers may carry selectors.
+    offline : bool, optional
+        Never fetch the catalog; read the snapshot as it is, whatever its
+        age (see `load_catalog`). Default False.
 
     Raises
     ------
@@ -1036,7 +1067,7 @@ def resolve_registry_pairings(registry: EndpointRegistry) -> None:
         for side in ("strong", "weak"):
             value = getattr(tier, side)
             if isinstance(value, Selector):
-                pools[side] = resolve_pool(registry, value, area)
+                pools[side] = resolve_pool(registry, value, area, offline=offline)
                 resolved[side] = pools[side][0]
 
         if not resolved:

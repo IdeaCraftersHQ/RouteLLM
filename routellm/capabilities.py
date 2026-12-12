@@ -792,7 +792,7 @@ def side_capabilities(
     return capabilities_for(registry.resolve(name), (records or {}).get(name))
 
 
-def catalog_records(registry) -> dict[str, "ModelRecord"]:
+def catalog_records(registry, *, offline: bool = False) -> dict[str, "ModelRecord"]:
     """Return the catalog record per endpoint, empty when unavailable.
 
     Capabilities are an enrichment over what an endpoint already
@@ -803,6 +803,9 @@ def catalog_records(registry) -> dict[str, "ModelRecord"]:
     ----------
     registry : EndpointRegistry
         Registry whose endpoints are looked up.
+    offline : bool, optional
+        Never fetch the catalog; read the snapshot as it is, whatever its
+        age. With none on disk the result is empty. Default False.
 
     Returns
     -------
@@ -815,7 +818,7 @@ def catalog_records(registry) -> dict[str, "ModelRecord"]:
     try:
         from routellm.pairing import records_for_registry
 
-        return records_for_registry(registry)
+        return records_for_registry(registry, offline=offline)
     except Exception as exc:
         logger.debug("no catalog records for the capability index: %s", exc)
         return {}
