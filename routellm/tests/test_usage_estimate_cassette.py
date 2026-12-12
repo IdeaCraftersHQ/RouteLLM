@@ -5,7 +5,7 @@ messages, tools) and the count the real API answered. Replay is the
 default and needs no key. To record, with a key (see DEVELOPING.md):
 
     XRR_MODE=record ROUTELLM_XRR_UPSTREAM=https://api.anthropic.com \
-      ANTHROPIC_API_KEY=... python -m pytest \
+      ANTHROPIC_API_KEY=... [ANTHROPIC_WORKSPACE_ID=wrkspc_...] python -m pytest \
       routellm/tests/test_usage_estimate_cassette.py -q
 
 The key travels as the `x-api-key` header, which xrr neither matches nor
@@ -24,6 +24,8 @@ from routellm.tests import xrr_upstream as xu
 from routellm.tests.provider_api_world import World, anthropic_host, usd
 
 KEY_ENV = "ANTHROPIC_API_KEY"
+WORKSPACE_ENV = "ANTHROPIC_WORKSPACE_ID"  # only for a key not scoped to a workspace
+MODEL = "claude-haiku-5-5"  # a real model: count_tokens refuses unknown ids
 SYSTEM = "You are terse."
 CALL = {
     "id": "toolu_01",
@@ -59,7 +61,11 @@ def world(xrr_upstream, tmp_path, monkeypatch):
             pytest.fail(f"recording needs {KEY_ENV} set", pytrace=False)
     else:
         monkeypatch.setenv(KEY_ENV, "replay-placeholder")  # replay never contacts the API
-    return World(anthropic_host(xrr_upstream.url, KEY_ENV), tmp_path)
+    # A key not scoped to a workspace needs the workspace id on every call; the
+    # header is not part of the recorded request key, so replay needs none.
+    workspace = os.environ.get(WORKSPACE_ENV)
+    extra = {"extra_headers": {"anthropic-workspace-id": workspace}} if workspace else None
+    return World(anthropic_host(xrr_upstream.url, KEY_ENV, extra=extra, model=MODEL), tmp_path)
 
 
 def _asked(xrr_upstream):
