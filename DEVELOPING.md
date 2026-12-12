@@ -164,6 +164,15 @@ The prompts are short, use temperature 0 and a fixed seed, and the tests
 assert structure (what the gateway carries against what the upstream
 sent, read back from the cassette), never the model's wording.
 
+**Anthropic `count_tokens`.** `test_usage_estimate_cassette.py` replays the
+real API (the `provider_api` estimator). Record with a key, which only the
+proxy forwards as a header that is neither matched nor saved:
+
+```sh
+XRR_MODE=record ROUTELLM_XRR_UPSTREAM=https://api.anthropic.com ANTHROPIC_API_KEY=... \
+  python -m pytest routellm/tests/test_usage_estimate_cassette.py -q
+```
+
 **Review before committing.** Read every new or changed cassette file;
 decode the base64 `message_b64` frames of `sse-*` files. Nothing that
 identifies a machine or a person may be committed: no hostnames, user

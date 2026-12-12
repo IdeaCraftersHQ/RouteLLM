@@ -291,14 +291,14 @@ endpoints:
 |---|---|---|
 | `tiktoken` | OpenAI BPE. The `o200k_base` and `cl100k_base` files ship in the package (`routellm/data/tiktoken`, source and sha256 in its `NOTICE`); no network, no cache directory | `encoding` |
 | `hf` | Hugging Face `tokenizers` from a local file; startup refuses a missing or unreadable path (relative to the config file) | `tokenizer` (required) |
-| `provider_api` | Anthropic `POST /v1/messages/count_tokens` for the prompt, with the endpoint's own credential and `api_base`; the answer is counted locally. Any other provider stops startup. A failure or `timeout_ms` (default 2000) falls back to the local estimator, logged once per endpoint | `encoding` (the local fallback), `timeout_ms` |
+| `provider_api` | Anthropic `POST /v1/messages/count_tokens` for the prompt, with the endpoint's own credential and `api_base`, sent as the request's own shape (`system`, role-preserving `messages`, `tools`; media left out); the answer is counted locally. Any other provider stops startup. The request is charged at once with the local estimate; a background worker (bounded queue, full means dropped and logged) then asks the provider and, when the count differs, adds a correction (token and cost delta, may be negative, no extra request, same principal, endpoint, pools and period; the ledger's `estimators` then list `provider_api`). A failure or `timeout_ms` (default 2000) leaves the local estimate, logged once per endpoint | `encoding` (the local fallback), `timeout_ms` |
 | `chars` | `ceil(len(text) / 4)`; also the fallback when a tokenizer raises at runtime, logged once | none |
 
 Input tokens come from the request's text parts (images and audio count for
-nothing; `provider_api` sends them as one user message), output tokens from the
+nothing; `provider_api` sends the request's text structure, see below), output tokens from the
 answer's text, a stream's text accumulated as it passes. A media route with a
 unit price keeps it; one without text output is charged for its input only.
-The `provider_api` call is synchronous and runs when the answer is charged.
+The `provider_api` call never runs on the request path. Media routes keep the local estimate.
 
 The spend ledger and the `usage` counters record `estimated` (a count of
 requests) and, on the ledger, `estimator` (the name actually used). `report`
