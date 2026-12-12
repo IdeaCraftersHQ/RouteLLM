@@ -1,34 +1,49 @@
 flowchart LR
     subgraph LAN["Office LAN (10.0.0.0/24)"]
-        EmpA["Employee A<br/>OpenAI client"]
-        EmpB["Employee B<br/>IDE plugin"]
+        EmpA["Employee client (OpenAI / Anthropic / Gemini SDKs & CLIs)"]
+        SvcA["Internal service / batch worker"]
     end
 
     subgraph VPN["VPN (10.8.0.0/24)"]
-        EmpC["Remote employee<br/>OpenAI client"]
+        EmpB["Remote employee client"]
     end
 
-    subgraph Host["Bare LAN host (gateway.lan)"]
-        Proxy["Reverse proxy<br/>caddy / nginx<br/>:443 TLS"]
-        RLM["routellm.openai_server<br/>:6060 (loopback)"]
-        Ollama["Ollama<br/>:11434 (loopback)<br/>weak model"]
-        AuthDB[("token store<br/>SQLite<br/>US-0100")]
-        AuditDB[("audit log<br/>SQLite<br/>US-0101")]
-        CacheDB[("cache<br/>US-0002 / US-0003")]
+    subgraph IdP["Corporate IdP"]
+        OIDC["OIDC issuer + JWKS endpoint"]
     end
 
-    subgraph Cloud["Cloud egress"]
-        OAI["OpenAI API<br/>strong model"]
-        Anth["Anthropic API<br/>strong model"]
+    subgraph Host["Gateway host (gateway.lan)"]
+        Proxy["Reverse proxy (Caddy / nginx :443 TLS)"]
+        RLM["routellm.openai_server (127.0.0.1:6060)"]
+        SysCfg["System config (/etc/routellm/config.yaml + policy.yaml + keys.yaml)"]
+        SvcKeys[("service_keys.db (SQLite WAL 0600)")]
+        QuotaDB[("quota.db (SQLite WAL 0600: budgets, RPM/TPM, spend_ledger)")]
+        AuditLog["audit.jsonl (0600 append-only JSONL + HMAC)"]
+        CacheDB[("cache.db (SQLite WAL 0600: principal + class scoped)")]
+        RedactDB[("redact/tokens.db (0600 PII placeholder vault)")]
+        Ollama["Local runtime: Ollama / vLLM (127.0.0.1:11434 weak + embed + decision)"]
+        AdminCLI["routellm.admin & cache_admin CLIs"]
     end
 
-    EmpA -->|HTTPS bearer| Proxy
-    EmpB -->|HTTPS bearer| Proxy
-    EmpC -->|HTTPS bearer over VPN| Proxy
-    Proxy --> RLM
-    RLM --> AuthDB
-    RLM --> AuditDB
+    subgraph Cloud["Cloud egress (policy + egress_gates + credentials)"]
+        OAI["OpenAI API (strong tier)"]
+        Anth["Anthropic API (strong tier)"]
+    end
+
+    EmpA -->|"HTTPS Bearer JWT / static key"| Proxy
+    SvcA -->|"HTTPS Bearer rk-svc-*"| Proxy
+    EmpB -->|"HTTPS Bearer over VPN"| Proxy
+    Proxy -->|"http://127.0.0.1:6060"| RLM
+    RLM -->|"JWKS verify"| OIDC
+    SysCfg -.->|"system-layer pinned"| RLM
+    RLM --> SvcKeys
+    RLM --> QuotaDB
+    RLM --> AuditLog
     RLM --> CacheDB
-    RLM -->|weak: localhost| Ollama
-    RLM -->|strong: egress| OAI
-    RLM -->|strong: egress| Anth
+    RLM --> RedactDB
+    AdminCLI -->|"keys issue / rotate / revoke"| SvcKeys
+    AdminCLI -->|"report --by user/group/provider"| QuotaDB
+    AdminCLI -->|"cache_admin stats / invalidate"| CacheDB
+    RLM -->|"local weak / embed / decision"| Ollama
+    RLM -->|"strong (raw or redacted)"| OAI
+    RLM -->|"strong (raw or redacted)"| Anth

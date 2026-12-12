@@ -1,448 +1,637 @@
 # Business deployment — LAN + VPN
 
-Last run: 2026-04-29 (paper)
-Author: jadb
-
 ## Use case
 
-Single LLM gateway for a business. Office employees on LAN, remote
-employees over VPN. Hybrid egress: local Ollama (weak) + cloud
-provider (strong, e.g. OpenAI / Anthropic). One bearer token per
-employee. Per-tenant cache scoping. Per-request audit row.
+Single LLM gateway on office LAN, reachable over VPN. Multi-dialect HTTP ingress on one port:
+OpenAI (`/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`), Anthropic
+(`/v1/messages`), Gemini, Ollama native (`/api/*`), Bedrock Converse/InvokeModel, Cohere v2,
+`/v1/compare`, and gated media/OCR routes (`/v1/images/*`, `/v1/audio/*`, `/v1/ocr`).
 
 Targets:
 
-- one host on the office LAN, reachable from VPN subnet
-- TLS-only ingress; no plaintext bearer tokens on wire
-- weak path stays on-host (Ollama, loopback) — zero egress for
-  cheap / repetitive prompts
-- strong path egresses to upstream provider only when router or
-  policy says so
-- every request audited (who, model, cache hit/miss, cost)
-
-## Status (paper vs shipped)
-
-| Capability                | Story   | Status   | Blocker for deploy?      |
-|---------------------------|---------|----------|--------------------------|
-| OpenAI-compatible server  | US-0010 | shipped  | no                       |
-| Strong/weak routing (`mf`)| US-0001 | shipped  | no                       |
-| Exact-match cache         | US-0002 | shipped  | no                       |
-| Semantic cache            | US-0003 | shipped  | no                       |
-| Resilience (retry/CB)     | US-0004 | shipped  | no                       |
-| Load balancing            | US-0005 | shipped  | no                       |
-| Per-employee bearer auth  | US-0100 | paper    | YES — single-key today   |
-| Audit log                 | US-0101 | paper    | partial — no per-req row |
-| Class-aware cache hooks   | US-0102 | paper    | no — defaults work       |
-
-Until US-0100 ships: the gateway accepts any caller holding the
-upstream provider key. LAN + VPN deploy is feasible today only with
-a shared key (org-level secret), no per-employee attribution. Treat
-this runbook's auth section as the target shape; current shape =
-shared key + IP allowlist on the proxy.
+- one host on office LAN, reachable from VPN subnet over TLS-only `:443`
+- local loopback runtime (Ollama / vLLM / `colibri`) for weak chat, prompt embeddings, and local
+  data-class classification — zero cloud egress for `local` / `block` traffic
+- cloud egress (OpenAI, Anthropic) only when data-class policy, egress gates, and caller access
+  layers permit
+- per-caller identity: employee OIDC JWTs (`auth.oidc`), static SHA-256 keys (`auth.keys_file`),
+  and rotatable SQLite service tokens (`auth.service_keys_db`)
+- hierarchical access control, group-pool / user budgets, and cross-worker RPM/TPM rate limits
+  (`credentials:`, `access:`, `quota.db`)
+- per-`(principal, effective_class)` response cache isolation (`cache.db`)
+- optional offline PII and secret redaction before cloud egress (`redact:`)
+- fail-closed append-only JSONL audit trail with keyed prompt HMAC and cost (`audit.jsonl`)
 
 ## Prerequisites
 
-- Bare LAN host (Linux). Static IP on office subnet. Hostname
-  resolvable from LAN + VPN (e.g. `gateway.lan`).
-- TLS cert + key for the hostname. Internal CA OK; self-signed
-  workable but pushes cert pinning to clients (see Gotchas).
-- Reverse proxy: caddy (auto-TLS for internal CA) or nginx
-  (manual cert files). Pick caddy unless ops standard says nginx.
-- Ollama installed on the host. Weak model pulled
-  (`ollama pull llama3` or equivalent).
-- Upstream provider keys: `OPENAI_API_KEY`, optionally
-  `ANTHROPIC_API_KEY`. Stored in routellm config / env, never
-  exposed to clients.
-- VPN already terminating into the LAN with a known subnet (e.g.
-  `10.8.0.0/24`). Routable to the gateway host.
-- Python 3.10+ on the host. `pip install routellm`.
-- (US-0100 shipped) `routellm token` CLI available.
+- Linux LAN host, static LAN IP, DNS name resolvable on LAN and VPN (e.g. `gateway.lan`). For
+  container or Compose deployment, see [deploy.md](../deploy.md).
+- TLS cert and key for `gateway.lan`. Internal CA (e.g. `step-ca`) preferred over self-signed.
+- Reverse proxy: Caddy or nginx terminating `:443`, plus host firewall (`ufw` / `nftables`).
+- VPN concentrator routing VPN subnet (e.g. `10.8.0.0/24`) to `:443` with split-horizon DNS.
+- Python 3.11+ (`requires-python = ">=3.11"`).
+- Local model server on loopback (`ollama` at `127.0.0.1:11434`, or OpenAI-compatible vLLM /
+  `colibri`): weak chat model pulled, plus a local embedding model if using `mf` (1536-dim
+  vectors), `sw_ranking`, or `cache.semantic_enabled: true`.
+- Upstream provider keys in `/etc/routellm/secrets.env` (`0600`), never in YAML or client configs.
+- Corporate OIDC issuer + JWKS URL/file for employee JWTs, and/or SHA-256 hashes for static keys.
+- No `routellm` console binary exists; invoke all CLIs via
+  `/opt/routellm/venv/bin/python -m routellm.<module>`.
 
 ## Components
 
-| Component               | Bind          | Purpose                          |
-|-------------------------|---------------|----------------------------------|
-| Reverse proxy           | `0.0.0.0:443` | TLS termination, ingress filter  |
-| `routellm.openai_server`| `127.0.0.1:6060` | OpenAI-compat REST router     |
-| Ollama                  | `127.0.0.1:11434` | weak local model            |
-| Token store (US-0100)   | SQLite (host) | per-employee bearer tokens       |
-| Audit log (US-0101)     | SQLite (host) | per-request rows                 |
-| Cache (US-0002/US-0003) | SQLite (host) | exact + semantic                 |
-| Identity provider       | external/CLI  | issues bearer tokens (US-0100)   |
+| Component | Bind / Path | Purpose |
+|---|---|---|
+| Reverse proxy | `0.0.0.0:443` | TLS termination, LAN+VPN IP allowlist, SSE pass-through |
+| `routellm.openai_server` | `127.0.0.1:6060` | Multi-dialect routing gateway |
+| Local model runtime | `127.0.0.1:11434` | Local weak chat, prompt embeddings, decision classifier |
+| System config + policy | `/etc/routellm/config.yaml`, `policy.yaml`, `keys.yaml`, `audit.key` | System-layer pinned governance, static SHA-256 keys, audit HMAC key |
+| Corporate IdP | `auth.oidc` JWKS | Verifies employee JWT ID tokens and group claims |
+| Service keys DB | `/var/lib/routellm/service_keys.db` (`0600`) | SQLite WAL rotatable service tokens (`routellm.admin keys`) |
+| Quota & spend DB | `/var/lib/routellm/quota.db` (`0600`) | SQLite WAL budgets, RPM/TPM windows, `spend_ledger` (`routellm.admin report`) |
+| Audit log | `/var/log/routellm/audit.jsonl` (`0600`) | Append-only JSONL per-request trail (`prompt_hmac`, `cost_usd`, no content) |
+| Response cache | `/var/lib/routellm/cache.db` (`0600`) | SQLite WAL exact + semantic cache scoped by `(principal, effective_class)` |
+| Redaction vault (opt.) | `/var/lib/routellm/redact/tokens.db` (`0600`) | Offline PII/secret placeholder store (optional AES-GCM encryption) |
 
-Routellm + Ollama bind to loopback. Only the proxy is reachable
-from the network. Segregates blast radius.
+Gateway and local runtime bind to loopback only; only reverse proxy `:443` faces LAN and VPN.
 
 ## Network topology
 
 See [topology-v1.mmd](business-deployment/topology-v1.mmd).
 
-LAN clients hit `https://gateway.lan/`; VPN clients hit the same
-hostname over the VPN tunnel; proxy forwards to loopback router;
-router fans out to Ollama (loopback) or cloud (egress). Token
-store, audit, cache stay on-host SQLite.
+LAN and VPN clients reach `https://gateway.lan/` with bearer tokens (`oidc` JWT, static key, or
+`rk-svc-*` service key). Reverse proxy forwards to loopback `127.0.0.1:6060`. Gateway enforces
+auth, data-class policy, access layers, quotas, and audit, then routes locally to loopback Ollama
+or egresses to cloud providers.
 
 ## Steps
 
-### 1. Install on bare LAN host
+### 1. Install host runtime and gateway
 
+Create service account and owner-only (`0700`) state/log directories:
+
+```sh
+sudo useradd --system --home /opt/routellm --shell /usr/sbin/nologin routellm
+sudo install -d -o root -g routellm -m 0750 /etc/routellm
+sudo install -d -o routellm -g routellm -m 0700 /var/lib/routellm /var/log/routellm
+sudo install -d -o routellm -g routellm -m 0755 /opt/routellm
 ```
-# OS deps
-sudo apt-get install -y python3-venv ca-certificates curl
 
-# Ollama
+Install Ollama and pull local weak chat model (plus local embedding model if running `mf`,
+`sw_ranking`, or semantic cache):
+
+```sh
+sudo apt-get install -y python3.11-venv ca-certificates curl openssl
 curl -fsSL https://ollama.com/install.sh | sh
 sudo systemctl enable --now ollama
-ollama pull llama3
-
-# routellm
-python3 -m venv /opt/routellm/venv
-source /opt/routellm/venv/bin/activate
-pip install --upgrade pip
-pip install routellm
+ollama pull qwen3:8b
+curl -sS http://127.0.0.1:11434/api/tags
 ```
 
-Place `config.yaml` at `/opt/routellm/config.yaml` (see step 5).
+Install gateway into `/opt/routellm/venv` (Python 3.11+). Copy extras verbatim: `serve` installs
+FastAPI/uvicorn/MCP; `ml` installs Torch/Transformers required by `mf`, `bert`, `causal_llm`, and
+`sw_ranking` (omit `ml` for threshold-only or `random` routing). Add `redact,redact-encrypt` for
+PII redaction, `metrics` for `GET /metrics`, `telemetry` for OTLP/HTTP spans, or `pairing` for
+`{select: ...}` tier selectors:
 
-### 2. Set up TLS
-
-Caddy (recommended for internal CA / Let's Encrypt internal):
-
+```sh
+sudo -u routellm python3.11 -m venv /opt/routellm/venv
+sudo -u routellm /opt/routellm/venv/bin/pip install --upgrade pip
+sudo -u routellm /opt/routellm/venv/bin/pip install 'routellm[serve,ml]'
 ```
-# /etc/caddy/Caddyfile
+
+For containerized deployment (`Dockerfile` with `--build-arg EXTRAS=serve,ml`, mounting
+`/etc/routellm/config.yaml:ro`), see [deploy.md](../deploy.md).
+
+### 2. Terminate TLS and restrict ingress
+
+Caddy (`/etc/caddy/Caddyfile`):
+
+```caddy
 gateway.lan {
     tls /etc/ssl/gateway.lan.crt /etc/ssl/gateway.lan.key
+    @denied not remote_ip 10.0.0.0/24 10.8.0.0/24 127.0.0.1/8
+    respond @denied 403
     encode gzip
     reverse_proxy 127.0.0.1:6060
 }
 ```
 
-nginx alternative:
+nginx alternative (`/etc/nginx/conf.d/gateway.conf`):
 
-```
-# /etc/nginx/conf.d/gateway.conf
+```nginx
 server {
     listen 443 ssl http2;
     server_name gateway.lan;
     ssl_certificate     /etc/ssl/gateway.lan.crt;
     ssl_certificate_key /etc/ssl/gateway.lan.key;
+
+    allow 10.0.0.0/24;   # LAN
+    allow 10.8.0.0/24;   # VPN
+    deny all;
+
     location / {
         proxy_pass http://127.0.0.1:6060;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_read_timeout 600s;   # streaming completions
-        proxy_buffering off;        # SSE / chunked
+        proxy_read_timeout 600s;   # long streams
+        proxy_buffering off;       # SSE / eventstream
     }
 }
 ```
 
-Reload proxy. `curl -v https://gateway.lan/health` from the host.
+Match the allowlist in the host firewall (`ufw` / `nftables`) for `:443`, and keep `:6060` and
+`:11434` blocked externally. Configure VPN concentrator to route `10.8.0.0/24` to `:443` and push
+split-horizon DNS for `gateway.lan`.
 
-### 3. Configure reverse-proxy ingress rules
+### 3. Write system policy, audit key, and static keys (`/etc/routellm/`)
 
-LAN + VPN allow-list. Example for nginx (caddy has `@allowed`
-matchers):
+All config sections below enforce strict schemas (`extra="forbid"`). Copy key names and types
+verbatim; unknown keys or wrong types abort startup with exit code `3`.
 
-```
-allow 10.0.0.0/24;     # LAN
-allow 10.8.0.0/24;     # VPN
-deny all;
-```
+Generate the audit HMAC key (`0600`, owned by `routellm`):
 
-Belt + braces with a host firewall (ufw / firewalld) restricting
-`:443` to LAN+VPN ranges. Block `:6060` and `:11434` at the host
-firewall (loopback-only is enforced by bind, not just firewall).
-
-### 4. Set up Ollama (weak path)
-
-Already running from step 1. Verify:
-
-```
-curl http://127.0.0.1:11434/api/tags
-ollama list
+```sh
+sudo sh -c 'umask 077 && openssl rand -hex 32 > /etc/routellm/audit.key'
+sudo chown routellm:routellm /etc/routellm/audit.key
 ```
 
-Pin model name in routellm config (next step) as
-`ollama_chat/<model>`.
-
-### 5. Configure routellm
-
-`/opt/routellm/config.yaml` — minimum viable strong+weak pair:
+Write `/etc/routellm/policy.yaml` (use exact schema; classes ordered least to most restrictive):
 
 ```yaml
-mf:
-  checkpoint_path: routellm/mf_gpt4_augmented
+default_class: public
+classes:
+  public:
+    treatment: raw
+    reach: [local, vpn, cloud]
+    jur: [us, ca]
+    tiers: [default, premium]
+    cache: exact
+  internal:
+    treatment: block
+    reach: [local]
+    jur: [ca]
+    tiers: [private]
+    cache: none
+  sealed:
+    treatment: vault
+principals:
+  engineering: {classes: [public, internal]}
+  ops: {classes: [public, internal]}
+```
 
-# Cache (US-0002 / US-0003)
-cache:
-  backend: sqlite
-  path: /var/lib/routellm/cache.db
-  exact: true
-  semantic: true
-  ttl_seconds: 86400
+Write `/etc/routellm/keys.yaml` (`0600`, owned by `routellm`, use exact schema). Store SHA-256
+digests only (`printf %s "$TOKEN" | shasum -a 256`); clear-text keys fail startup. Every entry
+requires `kind: user` or `kind: service`. Omit `allowed_classes` here when `policy:` is loaded so
+`policy.yaml` and `access:` remain the single source of class grants:
 
-# Resilience (US-0004)
-resilience:
-  retry: { max_attempts: 3, backoff_ms: 250 }
-  circuit_breaker: { failure_threshold: 5, reset_seconds: 60 }
-  fallback_to_weak_on_strong_failure: true
-  request_timeout_seconds: 60
+```yaml
+keys:
+  - key_sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    principal: alice
+    kind: user
+    groups: [engineering]
+  - key_sha256: "486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7"
+    principal: bob
+    kind: user
+    groups: [ops]
+```
 
-# Auth (US-0100 — paper; section enforced once shipped)
+Replace the sample digests with real SHA-256 hashes before production use. For a trusted internal
+proxy forwarding multiple apps on one key, add `client_header: X-Route-Client` and `clients:
+{web: {groups: [engineering]}}` to emit `<principal>/<client>` principals (`403` if unlisted).
+
+### 4. Write system gateway config (`/etc/routellm/config.yaml`)
+
+`policy:` is honoured **only** from `/etc/routellm/config.yaml` (override path via
+`ROUTELLM_SYSTEM_CONFIG`). Loading `policy:` enables `governance` + `strict_registry` and pins
+`policy`, `governance`, `strict_registry`, `tag_namespaces`, `egress_gates`, `auth`, `access`,
+`credentials`, `decision`, `audit`, `quota`, `transcriber`, `video`, `endpoints.*.tags`, and
+`endpoints.*.allow_public_base` to the system layer. Any user, project, env, or `--config` layer
+setting them fails startup (`exit 3`).
+
+Write `/etc/routellm/config.yaml` (use exact schema; every endpoint carries reach + `jur:` tags,
+and local endpoints set `free: true` so `usd`-only budgets admit them):
+
+```yaml
+policy: policy.yaml
+
+credentials:
+  openai/prod:
+    api_key_env: OPENAI_API_KEY
+  anthropic/prod:
+    api_key_env: ANTHROPIC_API_KEY
+
 auth:
-  enabled: false       # flip to true post-US-0100
-  store: sqlite
-  store_path: /var/lib/routellm/tokens.db
+  keys_file: keys.yaml
+  service_keys_db: /var/lib/routellm/service_keys.db
+  # Uncomment for employee OIDC JWT verification (eyJ... routes to oidc only):
+  # oidc:
+  #   issuer: https://idp.example.internal/
+  #   audience: routellm-gateway
+  #   jwks_url: https://idp.example.internal/.well-known/jwks.json
+  #   jwks_ttl_s: 3600
+  #   algorithms: [RS256, ES256]
+  #   oid_claim: oid
+  #   groups_claim: groups
+  #   group_ids:
+  #     "8c9e-eng-uuid": engineering
+  #     "4a1f-ops-uuid": ops
+  #   on_groups_overflow: deny
+  #   allowed_classes: [public, internal]
 
-# Audit (US-0101 — paper; ditto)
+access:
+  on_missing_usage: estimate
+  usage_estimator:
+    type: tiktoken
+    encoding: o200k_base
+  default:
+    deny:
+      providers: ["*"]
+      price_over: {input: 15.0, output: 60.0}
+    final: [deny.price_over]
+  fallback:
+    allow: {providers: [ollama], classes: [public]}
+    budget: {usd: 5, requests: 500, period: month}
+  groups:
+    engineering:
+      allow:
+        providers: [openai, anthropic, ollama]
+        credentials: [openai/prod, anthropic/prod]
+        classes: [public, internal]
+      budget: {usd: 500, period: month, final: true}
+      rate_limit: {rpm: 120, tpm: 200000}
+    ops:
+      allow:
+        providers: [openai, anthropic, ollama]
+        credentials: [openai/prod, anthropic/prod]
+        classes: [public, internal]
+      budget: {usd: 250, period: month, final: true}
+      rate_limit: {rpm: 60, tpm: 100000}
+  services:
+    ci_bot:
+      allow:
+        providers: [ollama, openai]
+        credentials: [openai/prod]
+        classes: [public]
+      budget: {usd: 100, period: month}
+      rate_limit: {rpm: 60, final: true}
+
+quota:
+  path: /var/lib/routellm/quota.db
+
 audit:
-  enabled: false
-  store: sqlite
-  store_path: /var/lib/routellm/audit.db
+  sink: file
+  path: /var/log/routellm/audit.jsonl
+  hmac_key_file: /etc/routellm/audit.key
+
+cache:
+  enabled: true
+  db_path: /var/lib/routellm/cache.db
+  ttl_seconds: 86400
+  max_entries: 100000
+  max_bytes: 1073741824
+  semantic_enabled: false
+
+resilience:
+  timeout_ms: 60000
+  max_retries: 3
+  retry_on_codes: [429, 500, 502, 503, 504]
+  initial_backoff_ms: 500
+  backoff_factor: 2.0
+  retry_jitter: 0.2
+  cb_enabled: true
+  cb_fail_max: 5
+  cb_fail_rate: 0.5
+  cb_fail_wait_ms: 5000
+  rate_limit_cooldown: true
+
+decision:
+  provider: llm
+  endpoint: ollama_qwen
+  require_tags: [local]
+  data_classes:
+    public: "general non-sensitive prompts"
+    internal: "internal data, PII, or credentials"
+  input: {messages: last_user, max_chars: 4000}
+  timeout_ms: 2000
+  min_confidence: 0.6
+  on_error: most_restrictive
+  recognizers:
+    - name: credentials
+      type: secrets
+      class: internal
+      disable: [generic_assignment]
+
+endpoints:
+  cloud_openai:
+    model: openai/gpt-4o
+    credential: openai/prod
+    tags: [cloud, jur:us]
+  cloud_anthropic:
+    model: anthropic/claude-sonnet-4-5
+    credential: anthropic/prod
+    tags: [cloud, jur:us]
+    price: {input: 3.0, output: 15.0}
+  ollama_qwen:
+    model: ollama_chat/qwen3:8b
+    api_base: http://127.0.0.1:11434
+    tags: [local, jur:ca]
+    free: true
+  embedding:
+    model: openai/text-embedding-local-1536
+    api_base: http://127.0.0.1:11434/v1
+    api_key_env: LOCAL_EMBED_API_KEY
+    tags: [local, jur:ca]
+    free: true
+
+tiers:
+  premium:
+    router: mf
+    threshold: 0.33
+    strong: cloud_anthropic
+    weak: cloud_openai
+  default:
+    router: mf
+    threshold: 0.12
+    strong: premium
+    weak: ollama_qwen
+  private:
+    router: mf
+    threshold: 0.5
+    strong: ollama_qwen
+    weak: ollama_qwen
 ```
 
-Strong/weak pair via CLI flags (or env):
+Notes on `endpoints.embedding` and `auth:`:
 
-```
-export OPENAI_API_KEY=sk-...
-export ANTHROPIC_API_KEY=sk-ant-...     # optional
+- `mf`, `sw_ranking`, and `cache.semantic_enabled: true` embed prompts via `endpoints.embedding`
+  (or `embeddings.endpoint`). Startup refuses to run without one; `--allow-remote-embeddings` is
+  forbidden under `policy:` / `strict_registry`. `mf` requires 1536-dim vectors; use `ollama/<id>`
+  or `openai/<id>` against a local `/v1` server — `ollama_chat/*` is rejected for embeddings.
+- With multiple auth sources enabled, JWTs (`eyJ...` with two dots) route exclusively to `oidc`;
+  opaque bearer tokens check `keys_file` first, then `service_keys_db`.
 
-python -m routellm.openai_server \
-  --routers mf \
-  --strong-model gpt-4-1106-preview \
-  --weak-model  ollama_chat/llama3 \
-  --host 127.0.0.1 \
-  --port 6060
-```
+Write `/etc/routellm/secrets.env` (`0600`, owned by `routellm`):
 
-The config is discovered, not named. On a server, put it in the user
-layer of the account the unit runs as
-(`$XDG_CONFIG_HOME/routellm/config.yaml`, i.e.
-`~/.config/routellm/config.yaml`), or system-wide at
-`/etc/routellm/config.yaml`. Confirm which files are in play before
-starting:
-
-```
-python -m routellm.config paths
+```sh
+OPENAI_API_KEY=<openai-api-key>
+ANTHROPIC_API_KEY=<anthropic-api-key>
+LOCAL_EMBED_API_KEY=unused
 ```
 
-Pass `--config <path>` only for a one-off run; it is merged last over
-whatever was discovered.
+### 5. Inspect config chain and issue service keys
 
-`--host` defaults to `127.0.0.1`, so the port is not reachable from the
-LAN unless you widen it. The server is unauthenticated: pass anything
-other than a loopback address only behind a proxy that authenticates,
-and never expose it directly.
+Confirm only the system layer is active and pinning governance:
 
-Changed: the server previously bound `0.0.0.0`. Pass `--host 0.0.0.0`
-to restore that, only behind an authenticating proxy.
-
-Wrap as a systemd unit (`/etc/systemd/system/routellm.service`)
-with restart-on-failure and an env-file for secrets. Belt and braces
-over the loopback bind: `IPAddressAllow=localhost` with
-`IPAddressDeny=any`.
-
-### 6. Enable per-employee auth — US-0100 (paper, flagged)
-
-Once shipped:
-
-```
-routellm token issue --tenant acme --user alice --expires 90d
-routellm token issue --tenant acme --user bob   --expires 90d
-routellm token list  --tenant acme
-routellm token revoke <token>
+```sh
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.config paths --no-user-config
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.config show --no-user-config
 ```
 
-Flip `auth.enabled: true` in config; restart server. Distribute
-tokens to employees out-of-band (1Password, password manager,
-encrypted email). Never embed in shared scripts.
+Issue, rotate, list, and revoke SQLite service keys (`rk-svc-...`, printed once on issue/rotate;
+only SHA-256 stored in `service_keys.db`):
 
-Until then: place a single shared bearer behind the proxy
-(proxy-enforced `Authorization` header check) as a stopgap. This
-gives no per-employee attribution and is NOT a substitute for
-US-0100; flag as tech debt.
+```sh
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.admin \
+  --no-user-config keys issue ci_bot --allowed-class public --expires-in 90d
 
-### 7. Enable audit log — US-0101 (paper, flagged)
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.admin \
+  --no-user-config keys rotate ci_bot --grace 15m
 
-Once shipped: flip `audit.enabled: true`; restart. Verify rows
-land:
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.admin \
+  --no-user-config keys list --service ci_bot
 
-```
-routellm audit query --tenant acme --since 1h
-routellm audit spend --tenant acme --since 7d
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.admin \
+  --no-user-config keys revoke ci_bot
 ```
 
-Until then: rely on proxy access logs (no model / cache / cost
-fields). Spend reporting impossible without US-0101.
+Distribute issued tokens out-of-band (password manager / secrets vault); never commit to scripts.
 
-### 8. (Optional) Class-aware cache — US-0102 (paper)
+### 6. Run under systemd and live-reload config
 
-Once shipped: install `extensions/policy_routing/`, point
-`cache_policy` hook at the c12n classifier. Per the
-policy table: PII bypass, code exact-match, math global, etc. Default
-config (no hook) = today's behavior — safe to deploy without it.
+Write `/etc/systemd/system/routellm.service`:
 
-### 9. VPN ingress
+```ini
+[Unit]
+Description=RouteLLM multi-dialect gateway
+After=network-online.target ollama.service
+Wants=ollama.service
 
-VPN concentrator routes `10.8.0.0/24` → office subnet. Add
-`10.8.0.0/24` to proxy allow-list (step 3) and host firewall.
-DNS: ensure `gateway.lan` resolves over VPN — split-horizon DNS
-or VPN-pushed search domain.
+[Service]
+Type=simple
+User=routellm
+Group=routellm
+EnvironmentFile=/etc/routellm/secrets.env
+ExecStart=/opt/routellm/venv/bin/python -m routellm.openai_server \
+  --no-user-config --routers mf --host 127.0.0.1 --port 6060
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+IPAddressAllow=localhost
+IPAddressDeny=any
 
-### 10. Smoke test
-
-LAN client:
-
+[Install]
+WantedBy=multi-user.target
 ```
+
+Enable and start:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now routellm
+sudo systemctl status routellm
+```
+
+Invalid config aborts startup with exit code `3`. To reload `/etc/routellm/config.yaml`,
+`policy.yaml`, `keys.yaml`, or `quality_from:` without dropping in-flight streams:
+
+```sh
+sudo systemctl reload routellm
+```
+
+Live reload keeps existing breakers, cooldowns, session bindings, cache, and quota counters, and
+rejects broken configs without replacing the running runtime. Under `--workers N`, signal child
+workers (`pkill -HUP -P <parent_pid>`), **not** the uvicorn supervisor parent (which restarts all
+workers). Full restart (`systemctl restart routellm`) is required after rotating env-var secrets
+or changing `cache:`, `metrics:`, `telemetry:`, or `state:`.
+
+### 7. Optional PII redaction and observability
+
+- **PII / secret redaction to cloud (`redact:`)**: to allow a `treatment: redact` class to reach
+  cloud endpoints as `[[CATEGORY_n]]` placeholders restored locally across stream boundaries,
+  install `'routellm[redact,redact-encrypt]'` plus offline spaCy wheels (`fr_core_news_lg`,
+  `en_core_web_lg`), configure `redact:` (`engine: presidio`, `store: {path:
+  /var/lib/routellm/redact/tokens.db, encryption: aes-gcm, key_file: /etc/routellm/redact.key}`),
+  and generate the mandatory startup verification report via
+  `python -m routellm.redact.harness --config /etc/routellm/config.yaml --out
+  /etc/routellm/redact-report.json`. See [redact.md](../redact.md).
+- **Prometheus metrics (`metrics:`)**: install `'routellm[metrics]'`, set `metrics: {enabled:
+  true}`. Scrapes `GET /metrics` under `Bearer` auth with bounded labels (never principals,
+  sessions, or content). See [metrics.md](../metrics.md).
+- **OpenTelemetry (`telemetry:`)**: install `'routellm[telemetry]'`, set `telemetry: {enabled:
+  true, endpoint: http://127.0.0.1:4318/v1/traces}`. See [tracing.md](../tracing.md).
+- **Session-sticky routing (`session_affinity:`)**: pin multi-turn sessions (`X-RouteLLM-Session`
+  or `metadata.session_id`) to one endpoint or quality floor. See [sessions.md](../sessions.md).
+
+### 8. Audit trail, spend reports, and cache administration
+
+Inspect append-only audit NDJSON (`phase: complete` for non-stream; `phase: decision` before first
+byte + `phase: outcome` at end for streams; `prompt_hmac` + `cost_usd`, zero prompt content):
+
+```sh
+sudo tail -n 5 /var/log/routellm/audit.jsonl \
+  | jq '{ts,principal,effective_class,endpoint,outcome,cost_usd,cache}'
+```
+
+`FileSink` reopens the file on every write so `logrotate` rotates `/var/log/routellm/audit.jsonl`
+with no signal (`create 0600 routellm routellm`). Under `policy:`, an unwritable audit sink fails
+requests closed with HTTP `503`.
+
+Query spend and budget utilization from `/var/lib/routellm/quota.db`:
+
+```sh
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.admin \
+  --no-user-config report --by user
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.admin \
+  --no-user-config report --by group --group engineering
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.admin \
+  --no-user-config report --by provider
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.admin \
+  --no-user-config report --by credential --format json
+```
+
+Inspect or invalidate cached entries safely while the server runs:
+
+```sh
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.cache_admin \
+  --no-user-config stats
+sudo -u routellm /opt/routellm/venv/bin/python -m routellm.cache_admin \
+  --no-user-config invalidate --principal alice --class public
+```
+
+### 9. Smoke test
+
+Health check (no auth required) and routed chat completion from LAN and VPN:
+
+```sh
 curl -sS https://gateway.lan/health
+
+curl -sS -D - https://gateway.lan/v1/chat/completions \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-Data-Class: public" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"default","messages":[{"role":"user","content":"what is 2+2?"}]}'
+```
+
+Inspect `.routellm.path` and `.routellm.cost_usd` in the JSON body, and the `x-routellm-path`
+response header (emitted on every served routed HTTP response: JSON, `stream: true` SSE,
+`/v1/embeddings`, media/OCR, and native dialects; omitted on refusals).
+
+Verify `internal` class stays local (`private` tier):
+
+```sh
 curl -sS https://gateway.lan/v1/chat/completions \
   -H "Authorization: Bearer $TOKEN" \
+  -H "X-Data-Class: internal" \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "router-mf-0.11593",
-    "messages": [{"role":"user","content":"hello"}]
-  }'
+  -d '{"model":"private","messages":[{"role":"user","content":"summarize note"}]}' \
+  | jq '.routellm'
 ```
 
-VPN client (same hostname; tunnel up):
-
-```
-curl -sS https://gateway.lan/v1/chat/completions ...
-```
-
-OpenAI Python client (drop-in, US-0010):
+OpenAI Python client drop-in:
 
 ```python
 from openai import OpenAI
-c = OpenAI(base_url="https://gateway.lan/v1", api_key=TOKEN)
-c.chat.completions.create(model="router-mf-0.11593",
-                          messages=[{"role":"user","content":"hi"}])
+
+client = OpenAI(
+    base_url="https://gateway.lan/v1",
+    api_key=TOKEN,
+    default_headers={"X-Data-Class": "public"},
+)
+resp = client.chat.completions.create(
+    model="default",
+    messages=[{"role": "user", "content": "hi"}],
+)
+```
+
+Anthropic Messages dialect (e.g. Claude Code / Anthropic SDK; accepts `x-api-key` or `Bearer`;
+see [dialects.md](../dialects.md)):
+
+```sh
+ANTHROPIC_BASE_URL=https://gateway.lan \
+ANTHROPIC_AUTH_TOKEN="$TOKEN" \
+  curl -sS https://gateway.lan/v1/messages \
+    -H "x-api-key: $TOKEN" \
+    -H "anthropic-version: 2023-06-01" \
+    -H "X-Data-Class: public" \
+    -H "Content-Type: application/json" \
+    -d '{"model":"default","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}'
 ```
 
 ## Local development
 
-Running the whole gateway on one laptop, against models that live on
-another machine reached over ssh tunnels. Nothing here is required by
-the deployment above; it is how the endpoint/tier config is exercised
-before it reaches a LAN host.
+Single-laptop setup against remote GPU models over SSH tunnels, exercising endpoint/tier configs
+before deploying to a LAN host.
 
 ### Tunnels
 
-Two forwards, both landing on loopback so the endpoint config can name
-`127.0.0.1` and never a remote host:
+Forward remote loopback ports onto local loopback so `local`-tagged endpoints reference `127.0.0.1`:
 
-```
-# Ollama -> 127.0.0.1:11500, from the model host's 127.0.0.1:11434
+```sh
+# Ollama -> 127.0.0.1:11500
 ssh -f -N -L 11500:localhost:11434 <user>@<gpu-host>
 
-# second local OpenAI-compatible server -> 127.0.0.1:11800, from its own 127.0.0.1:8000
+# Second local OpenAI-compatible server (e.g. vLLM / colibri) -> 127.0.0.1:11800
 ssh -f -N -L 11800:localhost:8000 <user>@<gpu-host>
-```
 
-`-f -N` backgrounds the forward without running a remote command.
-Confirm both are up before starting the server:
-
-```
 curl -sS http://127.0.0.1:11500/api/tags
 curl -sS http://127.0.0.1:11800/v1/models
 ```
 
-The second server binds `127.0.0.1:8000` on the remote host, serves
-`/v1/models` and `/v1/chat/completions`, streams over SSE, and takes its
-key from `LOCAL_GLM_API_KEY`. The model id it reports under `/v1/models`
-is what the endpoint's `model:` must carry after the `openai/` prefix —
-a mismatch is rejected by the server, not by routellm. **Verify these
-facts against your server with a smoke request**; treat them as
-provisional until it passes.
+Match the model ID reported under `/v1/models` after the `openai/` prefix on the endpoint config.
 
-### Environment
+### Environment & install
 
-```
-export OPENAI_API_KEY=sk-...       # cloud_strong, and prompt embedding
-export LOCAL_GLM_API_KEY=...       # local_glm
-export TYPESAFE_API_KEY=...        # the jev router
+```sh
+export OPENAI_API_KEY=<openai-api-key>
+export LOCAL_GLM_API_KEY=<local-glm-key>
+export TYPESAFE_API_KEY=<typesafe-key>   # optional, for jev router
+
+pip install -e '.[serve,ml,eval]'
+pip install -e './extensions/typesafe'   # optional: registers jev router
+pip install -e '.[pairing]'              # optional: only if a tier uses select:
 ```
 
-No key is written into the config: each endpoint names the variable it
-reads at call time, so the file loads on a machine holding none of them.
+### Serve & inspect
 
-### Install
+Copy `config.example.yaml` (never read automatically) to the user layer and inspect the chain:
 
-```
-pip install -e '.[serve,eval]'
-pip install -e './extensions/typesafe'    # registers the jev router
-pip install -e '.[pairing]'               # only if a tier side selects
-```
-
-The `pairing` extra pulls its catalog client from a git URL
-(`hop-top-aim` from `hop-top/poly-aim`, see the `pairing` entry in
-`pyproject.toml`) and needs Python 3.11 or newer — that package's own
-`pyproject.toml` declares `requires-python = ">=3.11"`, which
-`python -c "import importlib.metadata as m;
-print(m.metadata('hop-top-aim')['Requires-Python'])"` echoes once it is
-installed. Skip the extra unless a tier uses `select:`.
-
-### Serve
-
-```
-python -m routellm.openai_server --routers mf jev
-```
-
-The config is discovered. For local development it belongs in the user
-layer:
-
-```
+```sh
 mkdir -p ~/.config/routellm
 cp config.example.yaml ~/.config/routellm/config.yaml
+python -m routellm.config paths
+python -m routellm.config show
+python -m routellm.openai_server --routers mf
 ```
 
-That file's `default` tier names `mf` and `0.12`, so neither
-`--strong-model` nor `--weak-model` is needed. `config.example.yaml` in
-the repo is a sample, never read automatically.
+If a config defines no `default` tier, pass both `--strong-model` and `--weak-model` to derive an
+implicit one; passing neither refuses startup (`exit 3`), and passing only one is an argument
+error. When running `mf` without a local `embedding` endpoint in an unpinned dev setup, pass
+`--allow-remote-embeddings`.
 
-`python -m routellm.config paths` lists every location searched and
-which of them were used; `python -m routellm.config show` prints the
-merged result with each top-level key's origin. Pass `--config <path>`
-for a one-off run against a different file.
-
-When a config carries no `default` tier, passing both flags derives an
-implicit one from them instead. Passing neither leaves nothing to route
-into, and the server refuses to start, naming the missing `default`
-tier and the config layers it read. The two flags must be given
-together; one alone is an argument error. The startup log says which
-`default` tier is in effect.
-
-Check what the server answers to:
-
-```
+```sh
 curl -sS http://127.0.0.1:6060/v1/models
-```
-
-Expect one id per tier (`default`, `premium`) plus `router-mf-0.5` and
-`router-jev-0.5` — one per loaded router at `--default-threshold`.
-
-### Smoke
-
-```
-curl -sS http://127.0.0.1:6060/v1/chat/completions \
+curl -sS -D - http://127.0.0.1:6060/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "router-default",
-    "messages": [{"role":"user","content":"what is 2+2?"}]
-  }'
+  -d '{"model":"router-default","messages":[{"role":"user","content":"what is 2+2?"}]}'
 ```
 
-`router-default` is the `default` tier under the `router-` prefix many
-clients expect; bare `default` routes identically.
+`router-default` and bare `default` route identically.
 
-### Reading `routellm.path`
+### Reading `routellm.path` and `x-routellm-path`
 
-A non-streamed response carries the decision path under a top-level
-`routellm` key, which OpenAI clients ignore:
-
-```
-... | jq '.routellm.path'
-```
+Non-streamed JSON responses include `routellm.path` (and `routellm.cost_usd`):
 
 ```json
 [
@@ -452,106 +641,92 @@ A non-streamed response carries the decision path under a top-level
 ]
 ```
 
-One entry per tier level, outermost first. `router_from` and
-`threshold_from` say where that level's values came from — `tier`,
-`parent`, `request`, or `default` — so a surprising route is explained
-without re-running it. `picked` is the endpoint name, and the last
-entry's is what answered unless a `fallback_from` key says the sibling
-did. Both streamed and non-streamed responses also carry the path in
-the `x-routellm-path` HTTP response header (compact JSON list), keeping
-streamed SSE chunks in the shape the client parses.
+Entries run outermost tier first (`router_from` / `threshold_from`: `tier`, `parent`, `request`, or
+`default`). `picked` names the answering endpoint unless `fallback_from` records a sibling fallback.
+Both streamed and non-streamed responses carry the same compact JSON list in the `x-routellm-path`
+HTTP response header so SSE chunks keep standard client framing.
 
 ### Cache keys
 
-Cache, resilience, and trace keys are the routed *name*: the endpoint
-name for a configured endpoint, the raw model string otherwise. Moving
-a deployment onto named endpoints therefore changes every cache key,
-and entries written under the old raw model names go unread. The old
-rows are not wrong, just unreachable; prune them or accept one cold
-period. The key also covers the generation parameters, and a server
-that once forwarded unset sampling defaults no longer does, so rows
-written before that change go unread for the same reason.
+Cache keys hash `cache_namespace(principal, effective_class)`, routed endpoint/model name, full
+message history (including images and tool calls), tools, and set sampling parameters. Streamed
+responses (`stream: true`) and requests rewritten by transforms (`redact:`) bypass the cache.
 
 ## Verification
 
-| Check                                  | Expected                              |
-|----------------------------------------|---------------------------------------|
-| `GET /health` from LAN                 | 200                                   |
-| `GET /health` from VPN                 | 200                                   |
-| `GET /health` from outside LAN+VPN     | refused (proxy 403 / connect timeout) |
-| `POST /v1/chat/completions` no bearer  | 401 (post-US-0100); else upstream     |
-| Same prompt twice, identical token     | 2nd → cache hit, sub-100ms (US-0002)  |
-| Weak-class prompt ("2+2")              | served by Ollama; no cloud egress     |
-| Strong-class prompt (long reasoning)   | egress to OpenAI/Anthropic            |
-| Audit row per request (post-US-0101)   | `routellm audit query` returns 1 row  |
-| Cross-tenant cache leak (post-US-0100) | tenant B's prompt → miss, not A's hit |
+| Check | Expected |
+|---|---|
+| `GET /health` from LAN or VPN | `200 {"status":"online"}` (unauthenticated) |
+| `GET /health` outside LAN+VPN | Refused (`403` at proxy or firewall drop) |
+| `POST /v1/chat/completions` without bearer | `401` (`WWW-Authenticate: Bearer`) |
+| Disallowed class, tier, provider, or unpriced endpoint under USD-only budget | `403` |
+| RPM/TPM or USD/request/token budget exhausted | `429` (`quota_rate` / `quota_budget` / `quota_group_budget` + `Retry-After`) |
+| Identical non-stream prompt twice (same caller + `raw` class, `cache: exact`) | 2nd returns `cache: hit`, `cost_usd: 0.0` |
+| Same prompt from caller B or different data class | `cache: miss` (namespace isolated) |
+| `X-Data-Class: internal` or secret-bearing prompt | Routed locally (`ollama_qwen`) or refused for cloud tier; zero WAN packets |
+| Audit event emitted per request | Row in `/var/log/routellm/audit.jsonl`; `503` if sink unwritable under `policy:` |
+| Spend recorded in ledger | `python -m routellm.admin report --by user` shows requests, tokens, `cost_usd` |
 
-Egress check: `tcpdump -i <wan-iface> host api.openai.com` while
-firing weak-class prompts; expect zero packets.
+Egress verification while sending `internal` or secret-bearing prompts:
+
+```sh
+sudo tcpdump -i <wan-iface> host api.openai.com or host api.anthropic.com
+```
+
+Expect zero packets.
 
 ## Gotchas
 
-- **Cert pinning**: internal-CA certs require pushing the CA root
-  to every client (LAN + VPN laptops, IDE plugins, CI runners).
-  Self-signed → `verify=False` everywhere → token leak risk.
-  Strongly prefer internal CA (smallstep, step-ca) over
-  per-host self-signed.
-- **Cookie-bridge / browser clients**: browser-side OpenAI clients
-  need CORS on the proxy. Add `Access-Control-Allow-Origin` for
-  known LAN dev origins; do NOT use `*` with credentialed
-  bearers.
-- **Streaming responses**: SSE / chunked. nginx default
-  `proxy_buffering on` breaks streaming → set `off`. caddy
-  handles by default.
-- **Key rotation (upstream)**: rotate `OPENAI_API_KEY` /
-  `ANTHROPIC_API_KEY` quarterly. Reload server (systemd
-  reload) — no client restart needed; tokens are gateway-scoped
-  (post-US-0100).
-- **Token rotation (per-employee, post-US-0100)**: revoke before
-  reissue. Race: in-flight requests with old token complete;
-  next request 401s. Document offboarding steps in HR runbook.
-- **Quota by tenant (post-US-0100)**: not in US-0100 scope.
-  Coarse rate-limit at proxy level today (`limit_req` /
-  `rate_limit` per source IP). Real per-tenant quota waits on
-  follow-up story.
-- **Cache cross-tenant leak (post-US-0100)**: default namespace
-  must be `tenant_id`. Verify before opening to second tenant —
-  single-tenant deploys mask the bug. US-0102 hooks let
-  classified-safe prompts opt into a global namespace; do not
-  flip global on by default.
-- **Loopback bind**: `ss -ltnp | grep :6060` must show `127.0.0.1`,
-  which is what `--host` defaults to. A `0.0.0.0` there means the
-  flag was widened: the router is unauthenticated, so on the LAN it
-  is open to anyone who can reach the port. Verify the bind address,
-  and keep the systemd `IPAddressDeny=any` confinement above as the
-  second layer.
-- **VPN MTU**: VPN tunnels often drop MTU to 1380 or lower.
-  Streaming completions can hang at the boundary if proxy /
-  upstream renegotiate large TLS records. Set `proxy-bufsize`
+- **System-layer governance pinning**: `policy:` is honoured only in `/etc/routellm/config.yaml`
+  (`ROUTELLM_SYSTEM_CONFIG`). Any non-system layer setting `policy:` or pinned keys (`auth`,
+  `access`, `credentials`, `audit`, `quota`, `decision`, `egress_gates`, `endpoints.*.tags`,
+  `endpoints.*.allow_public_base`, `transcriber`, `video`) fails startup (`exit 3`). Keep
+  `--no-user-config` on the systemd unit.
+- **`local` tag `api_base` host rule**: endpoints tagged `local` must name loopback, RFC 1918,
+  link-local, `localhost`, or `.local` / `.internal` / `.localhost` in `api_base` (no DNS lookup).
+  `.lan` or bare single-label Docker service names fail startup.
+- **Prompt embedding containment**: `mf` (1536-dim), `sw_ranking`, and `cache.semantic_enabled`
+  require `endpoints.embedding` (or `embeddings.endpoint`). `ollama_chat/*` is rejected for
+  embeddings — use `ollama/<model>` or `openai/<model>` on local `/v1`. `--allow-remote-embeddings`
+  is refused when `policy:` or `strict_registry` is active.
+- **USD-only budgets vs unpriced local endpoints**: under `access:`, a `usd` budget without
+  `requests` refuses unpriced endpoints (`403 access:budget_unpriced`). Mark local models
+  `free: true`, supply explicit `price:`, or add `requests:` to the budget.
+- **Strict file permissions (`0600` / `0700`, no symlinks)**: `audit.jsonl`, `audit.key`,
+  `quota.db`, `service_keys.db`, `cache.db`, and `redact` store must be `0600` regular files inside
+  `0700` directories owned by `routellm`; wider modes or symlinks fail startup (`exit 3`) or fail
+  closed (`503`).
+- **Multi-worker (`--workers N`) state & `SIGHUP`**: `quota.db` and `cache.db` use SQLite WAL on
+  local disk (never NFS) and are shared across workers; breakers, 429 cooldowns, `max_concurrency`,
+  and `session_affinity` are per-process (`state:` is not yet wired to runtime holders). Under
+  `--workers N`, reload with `pkill -HUP -P <parent_pid>`, never the uvicorn supervisor PID; raise
+  `--timeout-worker-healthcheck` (default `30`s) if ML routers load slowly.
+- **Restart-only changes**: rotating env-var secrets or changing `cache:`, `metrics:`,
+  `telemetry:`, or `state:` requires a full process restart (`systemctl restart routellm`).
+- **Internal CA cert distribution**: push internal CA root to LAN/VPN laptops, IDE plugins, and CI
+  runners; avoid `verify=False` workarounds that expose bearer tokens.
+- **Browser clients & streaming**: set explicit `Access-Control-Allow-Origin` on the proxy (never
+  `*` with credentialed requests); set `proxy_buffering off` in nginx so SSE streams flush.
+- **Loopback bind**: verify `ss -ltnp | grep :6060` shows `127.0.0.1` and keep systemd
+  `IPAddressDeny=any`.
+- **VPN MTU**: tunnels with MTU <= 1380 can stall streaming TLS frames; size proxy buffers
   conservatively.
-- **PII in prompts (pre-US-0102)**: without class-aware policy,
-  PII-bearing prompts hit the cache and may egress to cloud.
-  Communicate this to employees; consider regex-based prefilter
-  at the proxy as stopgap.
-- **Audit retention**: SQLite grows unbounded. Add a rotation
-  cron (`routellm audit prune --before <ts>`) once US-0101 ships.
+- **Retention**: rotate `/var/log/routellm/audit.jsonl` via `logrotate` (reopened per write, no
+  signal needed); prune old UTC period rows from `/var/lib/routellm/quota.db` via `sqlite3` as
+  needed.
 
-## References (stories)
+## References
 
-- [US-0001](../stories/US-0001-strong-weak-routing.md) —
-  strong/weak routing (`mf`)
-- [US-0002](../stories/US-0002-exact-match-cache.md) — exact cache
-- [US-0003](../stories/US-0003-semantic-cache.md) — semantic cache
-- [US-0004](../stories/US-0004-resilience.md) — retry/CB/fallback
-- [US-0005](../stories/US-0005-load-balancing.md) — LB
-- [US-0010](../stories/US-0010-openai-compatible-server.md) —
-  OpenAI-compat server (entry point)
-- [US-0105](../stories/US-0105-endpoint-registry-and-tiers.md) —
-  endpoint registry and tiers (the `endpoints:`/`tiers:` config and
-  the `routellm.path` field this runbook reads)
-- [US-0100](../stories/US-0100-multi-tenant-auth.md) —
-  per-employee auth (paper; deploy blocker for attribution)
-- [US-0101](../stories/US-0101-audit-log.md) — audit log
-  (paper; deploy blocker for spend reports)
-- [US-0102](../stories/US-0102-cache-policy-hooks.md) —
-  class-aware cache hooks (paper; non-blocking)
+- [Access control, caller identity, and admin CLI](../access.md)
+- [Per-principal quotas and spend ledger](../quotas.md)
+- [Deploying the server (Docker, Compose, app factory, SIGHUP reload)](../deploy.md)
+- [Response cache and cache_admin](../cache.md)
+- [PII analysis, secrets scanning, and redaction](../redact.md)
+- [Resilience, cooldowns, and fallback walk](../resilience.md)
+- [Dialects and client recipes](../dialects.md)
+- [Dialect adapter framework](../adapters.md)
+- [Endpoint keys and groups](../keys-and-groups.md)
+- [Prometheus metrics](../metrics.md)
+- [OpenTelemetry tracing](../tracing.md)
+- [Session-sticky routing](../sessions.md)
+- [Traces to measured quality](traces-to-quality.md)
