@@ -41,6 +41,16 @@ access to those repositories the first time. Tests for an optional
 feature skip when its extra is not installed; see "Optional test groups"
 for what runs where.
 
+`make test` runs tests in parallel via `pytest-xdist` using
+`PYTEST_ARGS ?= -n auto --dist loadfile`, which keeps each test file's
+module- and session-scoped fixtures on a single worker. Override
+`PYTEST_ARGS` to disable parallelism or pass extra pytest flags:
+
+```sh
+make test PYTEST_ARGS="-n 0"
+make test PYTEST_ARGS="-n 0 -k test_config"
+```
+
 Server tests spawn subprocess servers and open many sockets. The test
 session raises its own soft open-file limit (up to 8192, never above the
 hard limit) at start, so a low default such as 256 in a macOS ssh session
