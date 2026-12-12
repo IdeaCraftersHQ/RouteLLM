@@ -1,11 +1,7 @@
 """Standalone non-chat HTTP routes wired through the unified gateway gate chain.
 
-Registers:
-* `POST /v1/images/generations`
-* `POST /v1/images/edits` (multipart/form-data or JSON)
-* `POST /v1/audio/transcriptions` (multipart/form-data)
-* `POST /v1/audio/speech` (JSON returning audio bytes)
-* `POST /v1/ocr` (JSON)
+Registers `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/transcriptions`,
+`/v1/audio/speech`, and `/v1/ocr`.
 """
 
 from __future__ import annotations
@@ -25,6 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 from routellm.access_gate import (
     check_addressed_model,
     estimate_request_tokens,
+    path_header,
     resolve_request_access,
 )
 from routellm.audit_http import Trail, settle
@@ -178,7 +175,7 @@ def _json_response(outcome: MediaResult) -> JSONResponse:
         "cost_usd": outcome.cost_usd,
         "baseline_cost_usd": None,
     }
-    return JSONResponse(content=body)
+    return JSONResponse(content=body, headers=path_header(outcome.path))
 
 
 async def _read_audio_bytes(res: Any) -> bytes:
@@ -436,7 +433,7 @@ async def create_audio_transcription(http_request: Request):
                 if isinstance(outcome.response, str)
                 else str(getattr(outcome.response, "text", ""))
             )
-            return PlainTextResponse(content=text)
+            return PlainTextResponse(content=text, headers=path_header(outcome.path))
         return _json_response(outcome)
 
     return await _run_gated(
@@ -463,7 +460,11 @@ async def create_audio_speech(request: AudioSpeechRequest, http_request: Request
     async def _resp(outcome: MediaResult, params: dict[str, Any]) -> Response:
         fmt = str(params.get("response_format") or "mp3").lower()
         media_type = _AUDIO_CONTENT_TYPES.get(fmt, "application/octet-stream")
-        return Response(content=await _read_audio_bytes(outcome.response), media_type=media_type)
+        return Response(
+            content=await _read_audio_bytes(outcome.response),
+            media_type=media_type,
+            headers=path_header(outcome.path),
+        )
 
     return await _run_gated(
         http_request,

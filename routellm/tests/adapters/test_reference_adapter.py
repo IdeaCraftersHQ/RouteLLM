@@ -147,5 +147,5 @@ def test_chat_completions_route_is_untouched(harness):
     )
     assert response.status_code == 200
     assert response.json()["choices"][0]["message"]["content"] == "echo: hi"
-    assert "x-routellm-path" not in response.headers
+    assert json.loads(response.headers["x-routellm-path"]) == response.json()["routellm"]["path"]
     assert httpx.post(f"{harness.base}/v1/chat/completions", json={}).json()["object"] == "error"

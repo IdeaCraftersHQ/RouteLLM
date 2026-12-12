@@ -38,6 +38,7 @@ from routellm.access_gate import (
     apply_access_params,
     check_addressed_model,
     estimate_request_tokens,
+    path_header,
     record_compare_spend,
     resolve_request_access,
 )
@@ -1523,7 +1524,9 @@ async def stream_response(response, request_id: str | None = None, done=None) ->
 
 def sse_framing(response, request_id, done, path) -> StreamFrame:
     """The stream framing of `/v1/chat/completions`: server-sent events."""
-    return StreamFrame(stream_response(response, request_id, done), "text/event-stream", {})
+    return StreamFrame(
+        stream_response(response, request_id, done), "text/event-stream", path_header(path)
+    )
 
 
 class LoopDetected(Exception):
@@ -1653,11 +1656,11 @@ async def create_chat_completion(request: ChatCompletionRequest, http_request: R
     `router-<tier>`, or a bare `<tier>`. A tiered request walks the
     tier tree, one router call per level.
 
-    A non-streamed response carries the decision path and the request's
-    cost under a top-level `routellm` key, which OpenAI clients ignore.
-    A streamed response carries the path in the server logs only, since
-    its chunks follow the SSE shape the client parses; its cost goes to
-    the audit trail and the trace when it ends.
+    Both streamed and non-streamed responses carry the decision path in
+    the `x-routellm-path` HTTP header (compact JSON list). A non-streamed
+    response also carries the path and the request's cost under a
+    top-level `routellm` key, which OpenAI clients ignore; a streamed
+    response writes its cost to the audit trail and trace when it ends.
     """
     return await run_chat_completion(request, http_request)
 
@@ -1856,8 +1859,9 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
     body = res.model_dump()
     if path is not None:
         body["routellm"] = {"path": path, **cost}
+    headers = {**path_header(path), **wait_headers}
     return settle(
-        trail, JSONResponse(content=body, headers=wait_headers), "served", 200, res=res, **cost
+        trail, JSONResponse(content=body, headers=headers), "served", 200, res=res, **cost
     )
 
 
@@ -2079,8 +2083,11 @@ async def run_embedding(request: EmbeddingRequest, http_request: Request):
 
     cost = charge_response(rt.controller, res, principal, ledger=ledger)
     body = embedding_body(res, request.encoding_format)
-    body["routellm"] = {"path": res._hidden_params["routellm_path"], **cost}
-    return settle(trail, JSONResponse(content=body), "served", 200, res=res, **cost)
+    path = res._hidden_params["routellm_path"]
+    body["routellm"] = {"path": path, **cost}
+    return settle(
+        trail, JSONResponse(content=body, headers=path_header(path)), "served", 200, res=res, **cost
+    )
 
 
 def _embedding_failure(e: Exception, request_id: str) -> tuple[Any, str, int, str]:
