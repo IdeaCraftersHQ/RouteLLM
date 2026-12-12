@@ -16,7 +16,9 @@ silently kept the default would leave the operator believing a limit is
 in force.
 """
 
+import difflib
 import os
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -54,7 +56,32 @@ SERVER_SECTIONS = (
     "canary",
 )
 
+#: Top-level sections other modules own: the registry (`endpoints`, `tiers`,
+#: `groups`, `areas`, the `governance` family, the media sections), the intent
+#: middleware, the policy and its audit trail, and the quality sidecar.
+CORE_SECTIONS = (
+    "endpoints",
+    "tiers",
+    "groups",
+    "intents",
+    "decision",
+    "quality_from",
+    "quality_from_override",
+    "strict_registry",
+    "policy",
+    "policy_routing",
+    "egress_gates",
+    "audit",
+    "governance",
+    "tag_namespaces",
+    "areas",
+    "transcriber",
+    "video",
+    "audio_tokens_per_second",
+)
+
 __all__ = [
+    "CORE_SECTIONS",
     "SERVER_SECTIONS",
     "build_access",
     "build_cache_config",
@@ -68,6 +95,7 @@ __all__ = [
     "build_state_config",
     "build_telemetry_config",
     "build_transforms",
+    "check_top_level_sections",
 ]
 
 
@@ -81,6 +109,59 @@ class _StrictTraces(FineTuneConfig):
 
 class _StrictResilience(ResilienceConfig):
     model_config = ConfigDict(extra="forbid")
+
+
+def check_top_level_sections(
+    file_config: dict | None, origins: Mapping[str, Any] | None = None
+) -> None:
+    """Refuse a top-level section no part of the server reads.
+
+    A top-level key is either a section the server or the registry owns
+    (`CORE_SECTIONS`, `SERVER_SECTIONS`) or the name of a registered
+    router, whose mapping is that router's own configuration (`mf:`,
+    `sw_ranking:`, an extension's entry-point name; the shipped routers are
+    valid even when their optional dependencies are not installed). Anything else, such
+    as a mistyped `acces:`, would be dropped without a word, leaving the
+    operator believing a policy is in force.
+
+    Parameters
+    ----------
+    file_config : dict, optional
+        The merged config.
+    origins : mapping, optional
+        The file each top-level key came from, named in the message.
+
+    Raises
+    ------
+    ConfigError
+        Naming each unknown key, the file that set it, and the closest
+        known section.
+    """
+    from routellm.controller import GPT_4_AUGMENTED_CONFIG
+    from routellm.routers.routers import ROUTER_CLS
+
+    # The built-in defaults name the shipped routers whether or not their
+    # optional dependencies are installed, so those names stay valid.
+    known = {*CORE_SECTIONS, *SERVER_SECTIONS, *ROUTER_CLS, *GPT_4_AUGMENTED_CONFIG}
+    unknown = sorted(str(k) for k in (file_config or {}) if k not in known)
+    if not unknown:
+        return
+    parts = []
+    for key in unknown:
+        where = (origins or {}).get(key)
+        hint = difflib.get_close_matches(key, sorted(known), n=1)
+        part = f"`{key}:`"
+        if where is not None:
+            part += f" (in {where})"
+        if hint:
+            part += f", did you mean `{hint[0]}:`?"
+        parts.append(part)
+    raise ConfigError(
+        "unknown top-level config section(s): "
+        + "; ".join(parts)
+        + ". A top-level key is a server section or the name of a registered router; "
+        "see config.example.yaml"
+    )
 
 
 def _section(file_config: dict | None, name: str) -> dict[str, Any]:

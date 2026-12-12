@@ -19,6 +19,7 @@ from routellm.access_config import (
     PRICE_CEILING_FIELDS,
     RULE_DIMENSIONS,
     AccessConfig,
+    AccessError,
     BudgetSpec,
     LayerSpec,
     PriceCeiling,
@@ -32,6 +33,7 @@ __all__ = [
     "RuleState",
     "build_access",
     "check_class_ceiling",
+    "check_group_references",
     "current_access",
 ]
 
@@ -476,6 +478,36 @@ def build_access(file_config: dict[str, Any] | None) -> AccessResolver | None:
     if file_config is None or file_config.get("access") is None:
         return None
     return AccessResolver(parse_access(file_config["access"], source="access:"))
+
+
+def check_group_references(resolver: AccessResolver | None, auth: Any | None) -> None:
+    """Refuse a key or OIDC mapping that names a group `access.groups` does not define.
+
+    A group no layer defines configures nothing: its members would fall
+    through to `fallback` as if unlisted. With `access:` on, every group
+    a static key, a trusted-proxy client, `auth.oidc.group_ids` or
+    `auth.oidc.user_groups` names must be a key of `access.groups`
+    (an empty layer, `name: {}`, declares a group that only carries
+    membership). Without `access:` nothing is checked.
+
+    Raises
+    ------
+    AccessError
+        Naming each unknown group and where it is referenced.
+    """
+    if resolver is None or auth is None:
+        return
+    refs_of = getattr(auth, "group_references", None)
+    if refs_of is None:
+        return
+    defined = resolver.config.groups
+    unknown = [(where, g) for where, g in refs_of() if g not in defined]
+    if unknown:
+        listed = "; ".join(f"`{g}` ({where})" for where, g in unknown)
+        known = ", ".join(sorted(defined)) or "none"
+        raise AccessError(
+            f"access: group(s) not defined under access.groups: {listed} (defined: {known})"
+        )
 
 
 def check_class_ceiling(class_policy: Any, endpoint: Any) -> str | None:

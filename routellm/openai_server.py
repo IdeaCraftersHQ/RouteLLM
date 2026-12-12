@@ -33,7 +33,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from routellm import cache_sweep, telemetry
-from routellm.access import current_access
+from routellm.access import check_group_references, current_access
 from routellm.access_gate import (
     apply_access_params,
     check_addressed_model,
@@ -116,6 +116,7 @@ from routellm.server_config import (
     build_state_config,
     build_telemetry_config,
     build_transforms,
+    check_top_level_sections,
 )
 from routellm.session_affinity import opted_out
 from routellm.state import build_state_store
@@ -786,6 +787,7 @@ def build_runtime(
     # instead would leave the CLIs explaining a different ordering than
     # the one the server actually routes on.
     file_config = loaded.data
+    check_top_level_sections(file_config, getattr(loaded, "origins", None))
     # `--strict-registry` is the flag form of `strict_registry: true`;
     # either turns it on, and the flag cannot turn a config's on off.
     if settings.strict_registry:
@@ -911,6 +913,7 @@ def _build_rest(
             )
 
     auth = build_auth(file_config, config_origin, loaded.resolve_path)
+    check_group_references(access, auth)
     if policy is not None:
         check_policy_principals(policy, auth)
     if auth is None and settings.host not in LOOPBACK_HOSTS:

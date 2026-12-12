@@ -195,7 +195,12 @@ def _boot_app(
 
     keys_doc = {
         "keys": [
-            {"key_sha256": _sha(tok), "principal": p, "kind": "user", "groups": [g]}
+            {
+                "key_sha256": _sha(tok),
+                "principal": p,
+                "kind": "user",
+                "groups": [g] if g in ((access or {}).get("groups") or {}) else [],
+            }
             for p, tok, g in (
                 ("alice", KEY_ALICE, "eng"),
                 ("bob", KEY_BOB, "sales"),
