@@ -6,6 +6,8 @@ and the semantic cache that embed, and that both really call the
 configured endpoint (a loopback fake; nothing leaves the host).
 """
 
+import ast
+import importlib.util
 import logging
 import os
 import subprocess
@@ -92,6 +94,87 @@ def test_router_that_embeds_refuses_to_start_without_an_endpoint(embedding_route
     message = str(excinfo.value)
     assert "router 'emb'" in message
     assert "embeddings.endpoint" in message
+
+
+def _real_router_classes():
+    """The shipped router classes, loaded apart from the conftest stub.
+
+    Loading registers the classes, so the registry is restored after; the
+    heavy ML imports are lazy, so loading needs none of them.
+    """
+    from routellm.routers.registry import ROUTER_CLS as registry
+
+    saved = dict(registry)
+    registry.clear()
+    try:
+        path = REPO_ROOT / "routellm" / "routers" / "routers.py"
+        spec = importlib.util.spec_from_file_location("_real_routers_for_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        registry.clear()
+        registry.update(saved)
+    return module
+
+
+def _no_init(cls):
+    """A subclass that keeps the class flags but loads no model."""
+    return type(cls.__name__, (cls,), {"__init__": lambda self, **kw: None})
+
+
+def test_mf_router_refuses_to_start_without_an_endpoint():
+    mf = _no_init(_real_router_classes().MatrixFactorizationRouter)
+
+    with pytest.raises(ValueError) as excinfo:
+        _controller(_registry(), routers=["mf"], router_classes={"mf": mf})
+
+    assert "router 'mf'" in str(excinfo.value)
+    assert "embeddings.endpoint" in str(excinfo.value)
+
+
+def test_causal_llm_router_starts_without_an_endpoint():
+    causal = _no_init(_real_router_classes().CausalLLMRouter)
+
+    controller = _controller(
+        _registry(), routers=["causal_llm"], router_classes={"causal_llm": causal}
+    )
+
+    assert controller.embedding_endpoint is None
+
+
+def test_requires_embedding_matches_embed_use():
+    """A router class sets the flag exactly when its scoring path embeds."""
+    root = REPO_ROOT / "routellm" / "routers"
+    tree = ast.parse((root / "routers.py").read_text())
+    # Router class -> extra module its scoring path delegates to.
+    delegates = {"MatrixFactorizationRouter": root / "matrix_factorization" / "model.py"}
+
+    def calls_embed(node):
+        return any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "embed"
+            for n in ast.walk(node)
+        )
+
+    def sets_flag(cls):
+        return any(
+            isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "requires_embedding" for t in n.targets)
+            and isinstance(n.value, ast.Constant)
+            and n.value.value is True
+            for n in cls.body
+        )
+
+    classes = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.ClassDef) and n.name.endswith("Router") and n.name != "Router"
+    ]
+    assert classes
+    for cls in classes:
+        embeds = calls_embed(cls)
+        if cls.name in delegates:
+            embeds = embeds or calls_embed(ast.parse(delegates[cls.name].read_text()))
+        assert sets_flag(cls) == embeds, cls.name
 
 
 def test_semantic_cache_refuses_to_start_without_an_endpoint(tmp_path):
