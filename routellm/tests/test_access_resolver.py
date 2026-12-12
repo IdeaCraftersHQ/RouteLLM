@@ -226,6 +226,98 @@ def test_group_overrides_default_deny_unless_final():
     assert eng_locked.admits_endpoint("or_evals", **kw) == "access:credential"
 
 
+def test_a_list_entry_locks_itself_with_final_and_leaves_its_siblings_overridable():
+    evals, other = "openrouter/evals", "openrouter/other"
+    res = _res(
+        {
+            "default": {"deny": {"credentials": [{"id": evals, "final": True}, other]}},
+            "groups": {"engineering": {"allow": {"credentials": [evals, other]}}},
+        }
+    )
+    assert res.config.default is not None
+    assert res.config.default.deny.names("credentials") == [evals, other]
+    assert res.config.default.deny.final_names("credentials") == {evals}
+    eng = res.resolve(_p("e", groups=("engineering",)))
+    assert eng.admits_endpoint("a", credential=evals) == "access:credential"
+    assert eng.admits_endpoint("b", credential=other) is None
+    assert res.resolve(_p("w")).admits_endpoint("b", credential=other) == "access:credential"
+
+
+def test_a_final_entry_beats_the_allow_of_a_peer_group_and_a_user_layer():
+    res = _res(
+        {
+            "groups": {
+                "security": {"deny": {"providers": [{"id": "xai", "final": True}, "groq"]}},
+                "eng": {"allow": {"providers": ["xai", "groq"]}},
+            },
+            "users": {"u": {"allow": {"providers": ["xai", "groq"]}}},
+        }
+    )
+    both = res.resolve(_p("w", groups=("security", "eng")))
+    assert both.admits_endpoint("e", provider="xai") == "access:provider"
+    assert both.admits_endpoint("e", provider="groq") is None
+    user = res.resolve(_p("u", groups=("security",)))
+    assert user.admits_endpoint("e", provider="xai") == "access:provider"
+    assert user.admits_endpoint("e", provider="groq") is None
+
+
+def test_a_final_allow_entry_survives_a_lower_deny_and_a_plain_entry_does_not():
+    res = _res(
+        {
+            "default": {"allow": {"models": [{"id": "general", "final": True}, "ocr"]}},
+            "groups": {"g": {"deny": {"models": ["general", "ocr"]}}},
+        }
+    )
+    acc = res.resolve(_p("w", groups=("g",)))
+    assert acc.admits_model("general") and not acc.admits_model("ocr")
+
+
+def test_a_list_entry_with_final_false_is_a_plain_entry():
+    res = _res(
+        {
+            "default": {"deny": {"providers": [{"id": "xai", "final": False}]}},
+            "groups": {"g": {"allow": {"providers": ["xai"]}}},
+        }
+    )
+    assert res.resolve(_p("w", groups=("g",))).admits_endpoint("e", provider="xai") is None
+
+
+def test_path_final_and_entry_final_work_side_by_side():
+    res = _res(
+        {
+            "default": {
+                "deny": {
+                    "providers": ["openai"],
+                    "credentials": [{"id": "c1", "final": True}, "c2"],
+                },
+                "final": ["deny.providers"],
+            },
+            "groups": {"g": {"allow": {"providers": ["openai"], "credentials": ["c1", "c2"]}}},
+        }
+    )
+    acc = res.resolve(_p("w", groups=("g",)))
+    assert acc.admits_endpoint("e", provider="openai") == "access:provider"
+    assert acc.admits_endpoint("e", credential="c1") == "access:credential"
+    assert acc.admits_endpoint("e", credential="c2") is None
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"final": True},
+        {"id": "x", "final": "yes"},
+        {"id": "x", "frozen": True},
+        {"id": " ", "final": True},
+        {"id": 3},
+        ["x"],
+        3,
+    ],
+)
+def test_a_malformed_list_entry_is_refused(entry):
+    with pytest.raises(AccessError):
+        parse_access({"default": {"deny": {"credentials": [entry]}}})
+
+
 def test_single_layer_allow_beats_nonfinal_deny_and_final_deny_beats_allow():
     r1 = _res({"default": {"allow": {"providers": ["openai"]}, "deny": {"providers": ["openai"]}}})
     assert r1.resolve(_p()).admits_endpoint("e", provider="openai") is None

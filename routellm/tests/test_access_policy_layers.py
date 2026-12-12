@@ -454,6 +454,33 @@ def test_s6_a_final_default_deny_holds_against_every_group(tmp_path):
     assert out["eng"] == {"or_main": 1}
 
 
+def test_s6_a_final_list_entry_holds_while_its_siblings_stay_overridable(tmp_path):
+    out = access_run(
+        tmp_path,
+        """
+eng = post("engineering", "or_pair")
+mine = hits()
+reset()
+walkin = post("walkin", "or_pair")
+emit({"eng": eng.status_code, "hits": mine, "walkin": walkin.status_code})
+""",
+        {
+            "default": {
+                "deny": {
+                    "credentials": [{"id": "openrouter/evals", "final": True}, "openrouter/main"]
+                }
+            },
+            "groups": {
+                "engineering": {"allow": {"credentials": ["openrouter/evals", "openrouter/main"]}}
+            },
+        },
+        groups=GROUPED,
+    )
+    # evals stays denied for the group that allows both; main was freed by it.
+    assert (out["eng"], out["hits"]) == (200, {"or_main": 1})
+    assert out["walkin"] == 403
+
+
 def test_s11_one_model_behind_two_credentials_follows_the_allowed_one(tmp_path):
     out = access_run(
         tmp_path,
