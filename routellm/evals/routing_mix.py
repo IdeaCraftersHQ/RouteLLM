@@ -32,7 +32,7 @@ import numpy as np
 
 from routellm.evals.routing_set import mean
 
-__all__ = ["Mix", "Z", "cost_matched_mix"]
+__all__ = ["Mix", "Z", "cost_matched_mix", "paired_wald"]
 
 #: The normal quantile the paired Wald interval uses.
 Z = 1.959964
@@ -62,6 +62,19 @@ class Mix:
             "mix_saving": self.mix_saving,
             "unmatched": self.unmatched,
         }
+
+
+def paired_wald(d: np.ndarray) -> tuple[float, float | None, tuple[float, float] | None]:
+    """Mean, sample sd (ddof 1) and `mean +/- Z sd / sqrt(n)` of paired differences.
+
+    With n < 2 there is no sd and no interval; with sd 0 the interval is the mean.
+    """
+    delta = mean(d)
+    if len(d) < 2:
+        return delta, None, None
+    sd = math.sqrt(math.fsum(((d - delta) ** 2).tolist()) / (len(d) - 1))
+    half = Z * sd / math.sqrt(len(d))
+    return delta, sd, (delta - half, delta + half)
 
 
 def _unmatched(reason: str) -> Mix:
@@ -139,13 +152,7 @@ def cost_matched_mix(
         i, k = chosen
     w = (cost_pi - costs[k]) / (costs[i] - costs[k])
     d = np.asarray(routing_score) - (w * score[:, i] + (1 - w) * score[:, k])
-    n = len(d)
-    delta = mean(d)
-    sd = ci = None
-    if n >= 2:
-        sd = math.sqrt(math.fsum(((d - delta) ** 2).tolist()) / (n - 1))
-        half = Z * sd / math.sqrt(n)
-        ci = (delta - half, delta + half)
+    delta, sd, ci = paired_wald(d)
     return Mix(
         pair=(pool[i], pool[k]),
         w=w,

@@ -19,7 +19,7 @@ pool is the endpoints the routing can reach.
 
 import math
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -67,6 +67,19 @@ class ScoredSet:
     @property
     def routing_cost(self) -> np.ndarray:
         return self.cost[np.arange(self.n), self.choice_index]
+
+    def take(self, rows: np.ndarray) -> "ScoredSet":
+        """The scored prompts at positions `rows`, in that order; coverage fields carry over."""
+        picked = [int(i) for i in rows]
+        return replace(
+            self,
+            prompt_ids=tuple(self.prompt_ids[i] for i in picked),
+            choices=tuple(self.choices[i] for i in picked),
+            choice_index=self.choice_index[picked],
+            score=self.score[picked],
+            cost=self.cost[picked],
+            answer_len=self.answer_len[picked],
+        )
 
     def coverage_json(self) -> dict[str, Any]:
         """`coverage{n, scored, excluded{reason: count}}` plus the ignored endpoints."""

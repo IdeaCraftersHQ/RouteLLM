@@ -112,6 +112,7 @@ def test_the_top_level_keys(work, run):
             "gamma",
             "tiers",
             "picks",
+            "groups",
         ]
     )
     assert "per_prompt" not in blob and "generated_at" not in blob
@@ -143,6 +144,12 @@ all-fail prompts: 1
 picks: big 3 (0.4286)  mid 2 (0.2857)  small 2 (0.2857)
 tier default  n 7  strong(big) 0.4286  routing 0.7143 @ $0.049714/req  best single big 0.7143 @ $0.100000/req  oracle 0.8571 @ $0.020000/req  overpay 0.2857
 tier lower  n 4  strong(mid) 0.5000  routing 0.7500 @ $0.012000/req  best single small 0.5000 @ $0.004000/req  oracle 0.7500 @ $0.008000/req  overpay 0.2500
+group g1  n 3  routing 1.0000 @ $0.041333/req  best single big 1.0000 @ $0.100000/req  oracle 1.0000 @ $0.041333/req
+group g2  n 4  routing 0.5000 @ $0.056000/req  best single small 0.7500 @ $0.004000/req  oracle 0.7500 @ $0.004000/req
+group best single (in-sample):  0.8571 @ $0.045143/req  Delta +0.1429 [-0.1371, +0.4229] vs big  saves $0.054857/req
+group best single (cross-fit):  0.7143 @ $0.022286/req  Delta +0.0000 [-0.4277, +0.4277] vs big  saves $0.077714/req
+group cross-fit vs mix:  big/small w=0.1905  Delta +0.1156 [-0.1252, +0.3565]
+verdict: per-group quality pays: the cross-fitted line ties best single on score at lower dollars
 ability: measured
 caveat: in-sample on the scored set; the mix pair and weight are fitted on it
 """
