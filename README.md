@@ -900,7 +900,7 @@ python -m routellm.evals.endpoint_quality --config c.yaml \
     --endpoints cloud_strong,local_server --limit 50 --out quality.yaml
 ```
 
-It runs the coding benchmark against each named endpoint with `strong_model` and `weak_model` both set to that one endpoint, so no router runs and every call lands where it is meant to. **This spends real tokens on real providers** — `--limit` defaults to 50 prompts per endpoint, so four endpoints is 200 paid completions. Start small.
+It runs the bundled GSM8K benchmark (grade school maths word problems) against each named endpoint with `strong_model` and `weak_model` both set to that one endpoint, so no router runs and every call lands where it is meant to. A reply is correct when its last number matches the question's label, and the share of correct replies, times 100, is the quality. **This spends real tokens on real providers** — `--limit` defaults to 50 prompts per endpoint, so four endpoints is 200 paid completions. Start small.
 
 This whole section is optional and severable: drop it and hand-set `quality:` keeps working exactly as it does today.
 ### Measured quality
