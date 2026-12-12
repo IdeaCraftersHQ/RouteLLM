@@ -1,25 +1,44 @@
 """Tests for the server's model listing and its implicit default tier.
 
-`routellm.openai_server` keeps its controller and other request state
-at module level, so one process serves one app. Each case therefore runs
-its own subprocess, building the app with `create_app` from the flags it
-puts on `sys.argv` and driving the
-app through `TestClient` exactly as `test_tiers.py` does, with litellm's
-`acompletion` patched so nothing leaves the machine.
+Server cases build the app in process via `create_app` from the flags on
+`sys.argv` and drive it through `TestClient`, with litellm's `acompletion`
+patched so nothing leaves the machine. The invalid-flag argparse exit
+check still runs in a subprocess.
 """
 
+import contextlib
+import io
 import json
+import os
+import random
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import yaml
+from fastapi.testclient import TestClient
 
+import routellm.config as config_mod
+import routellm.openai_server as server
+from routellm import controller, telemetry
 from routellm.endpoints import EndpointRegistry
 from routellm.interpolate import interpolate_tree
+from routellm.routers.base import Router
+from routellm.routers.routers import ROUTER_CLS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+_MISSING = object()
+
+
+class _InProcRandomRouter(Router):
+    NO_PARALLEL = True
+
+    def calculate_strong_win_rate(self, prompt):
+        return random.random()
+
 
 _PREAMBLE = """
 import json, sys
@@ -39,17 +58,7 @@ controller.acompletion = AsyncMock(return_value=res)
 
 
 def _spawn(tmp_path, argv, body, env=None, cwd=None):
-    """Run `body` in a subprocess against a server built from `argv`.
-
-    Parameters
-    ----------
-    env : dict, optional
-        Extra environment entries, merged over the isolated base. Used by
-        the discovery cases to point `XDG_CONFIG_HOME` at `tmp_path`.
-    cwd : path-like, optional
-        Working directory. Defaults to the repo root; a discovery case
-        moves it under `tmp_path` so the walk-up finds no marker.
-    """
+    """Run `body` in a subprocess against a server built from `argv`."""
     base = {
         "PYTHONPATH": str(REPO_ROOT),
         "PATH": "/usr/bin:/bin",
@@ -66,10 +75,82 @@ def _spawn(tmp_path, argv, body, env=None, cwd=None):
 
 
 def _run(tmp_path, argv, body, env=None, cwd=None):
-    """Run `body` and return the JSON its last line printed."""
-    result = _spawn(tmp_path, argv, body, env=env, cwd=cwd)
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout.strip().splitlines()[-1])
+    """Run `body` in process against `create_app` and return its last JSON line.
+
+    Parameters
+    ----------
+    env : dict, optional
+        Extra environment entries, merged over the isolated base. Used by
+        the discovery cases to point `XDG_CONFIG_HOME` at `tmp_path`.
+    cwd : path-like, optional
+        Working directory. Defaults to the repo root; a discovery case
+        moves it under `tmp_path` so the walk-up finds no marker.
+    """
+    orig_environ = os.environ.copy()
+    orig_argv = sys.argv[:]
+    orig_cwd = os.getcwd()
+    orig_random = ROUTER_CLS["random"]
+    orig_ctrl_acompletion = controller.acompletion
+    orig_app = getattr(server, "app", _MISSING)
+    orig_server_acompletion = getattr(server, "acompletion", _MISSING)
+    orig_args = server.args
+    orig_telemetry_exporter = telemetry._exporter
+    orig_system_path = config_mod.SYSTEM_PATH
+    try:
+        os.environ["HOME"] = str(tmp_path)
+        for var in ("ROUTELLM_CONFIG", "ROUTELLM_SYSTEM_CONFIG", "ROUTELLM_NO_USER_CONFIG"):
+            os.environ.pop(var, None)
+        os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+        for key, value in (env or {}).items():
+            os.environ[key] = value
+
+        os.chdir(cwd or REPO_ROOT)
+        sys.argv = list(argv)
+        ROUTER_CLS["random"] = _InProcRandomRouter
+        server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+
+        res = MagicMock()
+        res._hidden_params = {}
+        res.model_dump.return_value = {"id": "c1", "choices": []}
+        server.acompletion = AsyncMock(return_value=res)
+        controller.acompletion = AsyncMock(return_value=res)
+
+        buf = io.StringIO()
+        ns = {
+            "json": json,
+            "os": os,
+            "sys": sys,
+            "server": server,
+            "controller": controller,
+            "TestClient": TestClient,
+            "res": res,
+            "AsyncMock": AsyncMock,
+            "MagicMock": MagicMock,
+        }
+        with contextlib.redirect_stdout(buf):
+            exec(compile(textwrap.dedent(body), "<test_openai_server_models>", "exec"), ns)
+
+        return json.loads(buf.getvalue().strip().splitlines()[-1])
+    finally:
+        ROUTER_CLS["random"] = orig_random
+        controller.acompletion = orig_ctrl_acompletion
+        if orig_app is _MISSING:
+            if hasattr(server, "app"):
+                delattr(server, "app")
+        else:
+            server.app = orig_app
+        if orig_server_acompletion is _MISSING:
+            if hasattr(server, "acompletion"):
+                delattr(server, "acompletion")
+        else:
+            server.acompletion = orig_server_acompletion
+        server.args = orig_args
+        telemetry._exporter = orig_telemetry_exporter
+        config_mod.SYSTEM_PATH = orig_system_path
+        sys.argv[:] = orig_argv
+        os.chdir(orig_cwd)
+        os.environ.clear()
+        os.environ.update(orig_environ)
 
 
 @pytest.fixture
@@ -297,7 +378,7 @@ def test_no_flags_and_no_default_tier_refuses_to_start(tmp_path, no_default_conf
     No tier is invented and no model is assumed, so a request could
     reach nothing; startup says what is missing instead.
     """
-    result = _spawn(
+    payload = _run(
         tmp_path,
         ["x", "--config", str(no_default_config), "--routers", "random"],
         """
@@ -310,8 +391,6 @@ else:
     print(json.dumps({"error": None}))
 """,
     )
-    assert result.returncode == 0, result.stderr
-    payload = json.loads(result.stdout.strip().splitlines()[-1])
 
     assert payload["error"] is not None, "server started with nothing to route into"
     assert payload["error"].startswith("Nothing to route into")

@@ -3,104 +3,181 @@
 Agent clients send `parallel_tool_calls` whether or not the routed
 provider takes it, and litellm's `ollama_chat/` transport refuses the
 whole call over it. Every case drives the real app and the real litellm
-against local fakes: an Ollama-shaped upstream for the `ollama_chat/`
-leaf and an OpenAI-shaped one for the `openai/` leaf.
-
-The server keeps its controller and other request state at module
-level, so one process serves one app: each case runs in its own
-subprocess and prints one JSON line.
+in process via `create_app` and `TestClient` against local fakes: an
+Ollama-shaped upstream for the `ollama_chat/` leaf and an OpenAI-shaped
+one for the `openai/` leaf.
 """
 
+import ast
+import contextlib
+import io
 import json
-import subprocess
+import logging
+import os
+import random
 import sys
-from pathlib import Path
+import textwrap
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+import routellm.config as config_mod
+import routellm.openai_server as server
+from routellm import controller, telemetry
 from routellm.endpoints import Endpoint
-from routellm.tests.subproc import SUBPROCESS_TIMEOUT
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-_PREAMBLE = """
-import json, logging, sys
+from routellm.routers.base import Router
+from routellm.routers.routers import ROUTER_CLS
 from routellm.tests.fake_ollama import FakeOllama
 from routellm.tests.fake_upstream import FakeUpstream
-sys.argv = ["x", "--config", {config!r}, "--routers", "random"]
 
-O = FakeOllama("O")      # an ollama_chat/ leaf
-A = FakeUpstream("A")    # an openai/ leaf
-open({config!r}, "w").write(json.dumps({{
-    "endpoints": {{
-        "o": {{"model": "ollama_chat/model-o", "api_base": O.base, {o_extra}}},
-        "a": {{"model": "openai/model-a", "api_base": A.base, "api_key_env": "FAKE_KEY",
-              {a_extra}}},
-    }},
-    "tiers": {{
-        "to_o": {{"router": "random", "threshold": 0.0, "strong": "o", "weak": "a"}},
-        "to_a": {{"router": "random", "threshold": 0.0, "strong": "a", "weak": "o"}},
-        "default": {{"strong": "to_a", "weak": "to_o"}},
-    }},
-}}))
+_MISSING = object()
 
-import routellm.openai_server as server
-server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
-from fastapi.testclient import TestClient
+_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "d",
+            "parameters": {"type": "object", "properties": {"p": {"type": "string"}}},
+        },
+    }
+]
 
-class Capture(logging.Handler):
+
+class _InProcRandomRouter(Router):
+    NO_PARALLEL = True
+
+    def calculate_strong_win_rate(self, prompt):
+        return random.random()
+
+
+class _Capture(logging.Handler):
     def __init__(self):
         super().__init__(logging.DEBUG)
-        self.lines = []
+        self.lines: list[str] = []
+
     def emit(self, record):
         self.lines.append(record.getMessage())
 
-logs = Capture()
-logging.getLogger("routellm").addHandler(logs)
-logging.getLogger("routellm").setLevel(logging.DEBUG)
-
-TOOLS = [{{"type": "function", "function": {{
-    "name": "read_file", "description": "d",
-    "parameters": {{"type": "object", "properties": {{"p": {{"type": "string"}}}}}},
-}}}}]
-
-with TestClient(server.app) as client:
-    server.CONTROLLER.cache.config.enabled = False
-    server.CONTROLLER.resilience.config.max_retries = 0
-    server.CONTROLLER.resilience.config.timeout_ms = 600_000  # starved CPU is not an upstream timeout
-"""
-
 
 def _run(tmp_path, body, o_extra="", a_extra=""):
-    """Run `body` inside the `with` block and return its last JSON line."""
-    indented = "\n".join("    " + line for line in body.strip("\n").splitlines())
-    script = (
-        _PREAMBLE.format(
-            config=str(tmp_path / "config.json"),
-            o_extra=o_extra or '"tags": []',
-            a_extra=a_extra or '"tags": []',
+    """Run `body` in process against `create_app` and return its last JSON line."""
+    orig_environ = os.environ.copy()
+    orig_argv = sys.argv[:]
+    orig_cwd = os.getcwd()
+    orig_random = ROUTER_CLS["random"]
+    orig_ctrl_acompletion = controller.acompletion
+    orig_app = getattr(server, "app", _MISSING)
+    orig_server_acompletion = getattr(server, "acompletion", _MISSING)
+    orig_args = server.args
+    orig_telemetry_exporter = telemetry._exporter
+    orig_system_path = config_mod.SYSTEM_PATH
+    logger = logging.getLogger("routellm")
+    orig_level = logger.level
+
+    ollama = None
+    upstream = None
+    logs = None
+    try:
+        ollama = FakeOllama("O")  # an ollama_chat/ leaf
+        upstream = FakeUpstream("A")  # an openai/ leaf
+
+        o_cfg = {"model": "ollama_chat/model-o", "api_base": ollama.base, "tags": []}
+        if o_extra:
+            o_cfg.update(ast.literal_eval("{" + o_extra + "}"))
+        a_cfg = {
+            "model": "openai/model-a",
+            "api_base": upstream.base,
+            "api_key_env": "FAKE_KEY",
+            "tags": [],
+        }
+        if a_extra:
+            a_cfg.update(ast.literal_eval("{" + a_extra + "}"))
+
+        config_path = tmp_path / "config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "endpoints": {"o": o_cfg, "a": a_cfg},
+                    "tiers": {
+                        "to_o": {"router": "random", "threshold": 0.0, "strong": "o", "weak": "a"},
+                        "to_a": {"router": "random", "threshold": 0.0, "strong": "a", "weak": "o"},
+                        "default": {"strong": "to_a", "weak": "to_o"},
+                    },
+                }
+            )
         )
-        + indented
-        + "\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        env={
-            "PYTHONPATH": ".",
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(tmp_path),
-            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
-            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
-            "FAKE_KEY": "sk-fake",
-        },
-        timeout=SUBPROCESS_TIMEOUT,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    return json.loads(result.stdout.strip().splitlines()[-1])
+
+        os.environ["HOME"] = str(tmp_path)
+        os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+        os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+        os.environ["FAKE_KEY"] = "sk-fake"
+        for var in (
+            "ROUTELLM_CONFIG",
+            "ROUTELLM_SYSTEM_CONFIG",
+            "ROUTELLM_NO_USER_CONFIG",
+            "OPENAI_API_BASE",
+        ):
+            os.environ.pop(var, None)
+
+        sys.argv = ["x", "--config", str(config_path), "--routers", "random"]
+        ROUTER_CLS["random"] = _InProcRandomRouter
+        server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+
+        logs = _Capture()
+        logger.addHandler(logs)
+        logger.setLevel(logging.DEBUG)
+
+        buf = io.StringIO()
+        with TestClient(server.app) as client:
+            server.CONTROLLER.cache.config.enabled = False
+            server.CONTROLLER.resilience.config.max_retries = 0
+            server.CONTROLLER.resilience.config.timeout_ms = 600_000
+            ns = {
+                "json": json,
+                "logging": logging,
+                "os": os,
+                "sys": sys,
+                "O": ollama,
+                "A": upstream,
+                "server": server,
+                "TestClient": TestClient,
+                "logs": logs,
+                "TOOLS": _TOOLS,
+                "client": client,
+            }
+            with contextlib.redirect_stdout(buf):
+                exec(compile(textwrap.dedent(body), "<test_drop_params>", "exec"), ns)
+
+        return json.loads(buf.getvalue().strip().splitlines()[-1])
+    finally:
+        if logs is not None:
+            logger.removeHandler(logs)
+        logger.setLevel(orig_level)
+        for fake in (ollama, upstream):
+            if fake is not None:
+                fake.server.shutdown()
+                fake.server.server_close()
+        ROUTER_CLS["random"] = orig_random
+        controller.acompletion = orig_ctrl_acompletion
+        if orig_app is _MISSING:
+            if hasattr(server, "app"):
+                delattr(server, "app")
+        else:
+            server.app = orig_app
+        if orig_server_acompletion is _MISSING:
+            if hasattr(server, "acompletion"):
+                delattr(server, "acompletion")
+        else:
+            server.acompletion = orig_server_acompletion
+        server.args = orig_args
+        telemetry._exporter = orig_telemetry_exporter
+        config_mod.SYSTEM_PATH = orig_system_path
+        sys.argv[:] = orig_argv
+        os.chdir(orig_cwd)
+        os.environ.clear()
+        os.environ.update(orig_environ)
 
 
 _CALL = """

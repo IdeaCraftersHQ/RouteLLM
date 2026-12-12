@@ -1,63 +1,110 @@
 """Tests for what the server forwards to litellm, and for `--host`.
 
-`routellm.openai_server` keeps its controller and other request state
-at module level, so one process serves one app. Each case therefore runs
-its own subprocess, building the app with `create_app` from the flags it
-puts on `sys.argv` and driving the
-app through `TestClient`, with litellm's `acompletion` patched so
-nothing leaves the machine and the call's kwargs come back as JSON.
+Sampling and stream-forwarding cases build the app in process via
+`create_app` from the flags on `sys.argv` and drive it through
+`TestClient`, with litellm's `acompletion` patched so nothing leaves the
+machine and the call's kwargs come back as JSON. CLI flag/help and
+fresh-import cycle probes still run in subprocesses.
 """
 
+import contextlib
+import io
 import json
+import os
+import random
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-_PREAMBLE = """
-import json, sys
-from unittest.mock import MagicMock
-sys.argv = {argv!r}
-import routellm.openai_server as server
-server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 
-seen = {{}}
+import routellm.config as config_mod
+import routellm.openai_server as server
+from routellm import controller, telemetry
+from routellm.routers.base import Router
+from routellm.routers.routers import ROUTER_CLS
 
-res = MagicMock()
-res._hidden_params = {{}}
-res.model_dump.return_value = {{"id": "c1", "choices": []}}
-
-
-async def _fake_acompletion(**kwargs):
-    seen.update(kwargs)
-    return res
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_MISSING = object()
 
 
-import routellm.controller as controller
-controller.acompletion = _fake_acompletion
-"""
+class _InProcRandomRouter(Router):
+    NO_PARALLEL = True
 
-
-def _spawn(tmp_path, argv, body):
-    """Run `body` in a subprocess against a server built from `argv`."""
-    return subprocess.run(
-        [sys.executable, "-c", _PREAMBLE.format(argv=argv) + body],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        env={"PYTHONPATH": ".", "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
-    )
+    def calculate_strong_win_rate(self, prompt):
+        return random.random()
 
 
 def _run(tmp_path, argv, body):
-    """Run `body` and return the JSON its last line printed."""
-    result = _spawn(tmp_path, argv, body)
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout.strip().splitlines()[-1])
+    """Run `body` in process against `create_app` and return its last JSON line."""
+    orig_environ = os.environ.copy()
+    orig_argv = sys.argv[:]
+    orig_cwd = os.getcwd()
+    orig_random = ROUTER_CLS["random"]
+    orig_ctrl_acompletion = controller.acompletion
+    orig_app = getattr(server, "app", _MISSING)
+    orig_server_acompletion = getattr(server, "acompletion", _MISSING)
+    orig_args = server.args
+    orig_telemetry_exporter = telemetry._exporter
+    orig_system_path = config_mod.SYSTEM_PATH
+    try:
+        os.environ["HOME"] = str(tmp_path)
+        os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+        for var in ("ROUTELLM_CONFIG", "ROUTELLM_SYSTEM_CONFIG", "ROUTELLM_NO_USER_CONFIG"):
+            os.environ.pop(var, None)
+
+        sys.argv = list(argv)
+        ROUTER_CLS["random"] = _InProcRandomRouter
+        server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+
+        seen: dict = {}
+        res = MagicMock()
+        res._hidden_params = {}
+        res.model_dump.return_value = {"id": "c1", "choices": []}
+
+        async def _fake_acompletion(**kwargs):
+            seen.update(kwargs)
+            return res
+
+        controller.acompletion = _fake_acompletion
+
+        buf = io.StringIO()
+        ns = {
+            "json": json,
+            "sys": sys,
+            "server": server,
+            "controller": controller,
+            "TestClient": TestClient,
+            "seen": seen,
+            "res": res,
+        }
+        with contextlib.redirect_stdout(buf):
+            exec(compile(textwrap.dedent(body), "<test_openai_server_params>", "exec"), ns)
+
+        return json.loads(buf.getvalue().strip().splitlines()[-1])
+    finally:
+        ROUTER_CLS["random"] = orig_random
+        controller.acompletion = orig_ctrl_acompletion
+        if orig_app is _MISSING:
+            if hasattr(server, "app"):
+                delattr(server, "app")
+        else:
+            server.app = orig_app
+        if orig_server_acompletion is _MISSING:
+            if hasattr(server, "acompletion"):
+                delattr(server, "acompletion")
+        else:
+            server.acompletion = orig_server_acompletion
+        server.args = orig_args
+        telemetry._exporter = orig_telemetry_exporter
+        config_mod.SYSTEM_PATH = orig_system_path
+        sys.argv[:] = orig_argv
+        os.chdir(orig_cwd)
+        os.environ.clear()
+        os.environ.update(orig_environ)
 
 
 @pytest.fixture
@@ -246,24 +293,25 @@ def test_host_flag_is_accepted_and_defaults_to_loopback():
     """`--host` parses, and omitting it yields `127.0.0.1`."""
     probe = (
         "import json, sys;"
-        "sys.argv = {argv!r};"
         "import routellm.openai_server as server;"
-        "print(json.dumps({{'host': server.parse_args().host}}))"
+        "sys.argv = ['x', '--routers', 'random'];"
+        "default = server.parse_args().host;"
+        "sys.argv = ['x', '--routers', 'random', '--host', '0.0.0.0'];"
+        "explicit = server.parse_args().host;"
+        "print(json.dumps({'default': default, 'explicit': explicit}))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        env={"PYTHONPATH": ".", "PATH": "/usr/bin:/bin"},
     )
 
-    def _host(argv):
-        result = subprocess.run(
-            [sys.executable, "-c", probe.format(argv=argv)],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            env={"PYTHONPATH": ".", "PATH": "/usr/bin:/bin"},
-        )
-        assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout.strip().splitlines()[-1])["host"]
-
-    assert _host(["x", "--routers", "random"]) == "127.0.0.1"
-    assert _host(["x", "--routers", "random", "--host", "0.0.0.0"]) == "0.0.0.0"
+    assert result.returncode == 0, result.stderr
+    parsed = json.loads(result.stdout.strip().splitlines()[-1])
+    assert parsed["default"] == "127.0.0.1"
+    assert parsed["explicit"] == "0.0.0.0"
 
 
 # ---------------------------------------------------------------------------
