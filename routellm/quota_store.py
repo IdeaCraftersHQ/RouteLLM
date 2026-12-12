@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS usage (
     tokens_out INTEGER NOT NULL DEFAULT 0,
     cost_usd REAL NOT NULL DEFAULT 0,
     unpriced INTEGER NOT NULL DEFAULT 0,
+    estimated INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (principal, period));
 CREATE TABLE IF NOT EXISTS group_usage (
     group_name TEXT NOT NULL,
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS group_usage (
     tokens_out INTEGER NOT NULL DEFAULT 0,
     cost_usd REAL NOT NULL DEFAULT 0,
     unpriced INTEGER NOT NULL DEFAULT 0,
+    estimated INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (group_name, period));
 CREATE TABLE IF NOT EXISTS spend_ledger (
     period TEXT NOT NULL,
@@ -59,6 +61,8 @@ CREATE TABLE IF NOT EXISTS spend_ledger (
     tokens_out INTEGER NOT NULL DEFAULT 0,
     cost_usd REAL NOT NULL DEFAULT 0,
     unpriced INTEGER NOT NULL DEFAULT 0,
+    estimated INTEGER NOT NULL DEFAULT 0,
+    estimator TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (period, principal, provider, credential, endpoint));
 CREATE TABLE IF NOT EXISTS rate_window (
     principal TEXT PRIMARY KEY,
@@ -68,32 +72,36 @@ CREATE TABLE IF NOT EXISTS rate_window (
 """
 
 _CHARGE_USER = """
-INSERT INTO usage (principal, period, requests, tokens_in, tokens_out, cost_usd, unpriced)
-VALUES (?, ?, 1, ?, ?, ?, ?)
+INSERT INTO usage (
+    principal, period, requests, tokens_in, tokens_out, cost_usd, unpriced, estimated
+) VALUES (?, ?, 1, ?, ?, ?, ?, ?)
 ON CONFLICT (principal, period) DO UPDATE SET
     requests = requests + 1,
     tokens_in = tokens_in + excluded.tokens_in,
     tokens_out = tokens_out + excluded.tokens_out,
     cost_usd = cost_usd + excluded.cost_usd,
-    unpriced = unpriced + excluded.unpriced
+    unpriced = unpriced + excluded.unpriced,
+    estimated = estimated + excluded.estimated
 """
 
 _CHARGE_GROUP = """
-INSERT INTO group_usage (group_name, period, requests, tokens_in, tokens_out, cost_usd, unpriced)
-VALUES (?, ?, 1, ?, ?, ?, ?)
+INSERT INTO group_usage (
+    group_name, period, requests, tokens_in, tokens_out, cost_usd, unpriced, estimated
+) VALUES (?, ?, 1, ?, ?, ?, ?, ?)
 ON CONFLICT (group_name, period) DO UPDATE SET
     requests = requests + 1,
     tokens_in = tokens_in + excluded.tokens_in,
     tokens_out = tokens_out + excluded.tokens_out,
     cost_usd = cost_usd + excluded.cost_usd,
-    unpriced = unpriced + excluded.unpriced
+    unpriced = unpriced + excluded.unpriced,
+    estimated = estimated + excluded.estimated
 """
 
 _RECORD_SPEND = """
 INSERT INTO spend_ledger (
     period, principal, kind, groups_csv, provider, credential, endpoint,
-    requests, tokens_in, tokens_out, cost_usd, unpriced
-) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+    requests, tokens_in, tokens_out, cost_usd, unpriced, estimated, estimator
+) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (period, principal, provider, credential, endpoint) DO UPDATE SET
     kind = CASE WHEN excluded.kind <> '' THEN excluded.kind ELSE kind END,
     groups_csv = CASE WHEN excluded.groups_csv <> '' THEN excluded.groups_csv ELSE groups_csv END,
@@ -101,7 +109,14 @@ ON CONFLICT (period, principal, provider, credential, endpoint) DO UPDATE SET
     tokens_in = tokens_in + excluded.tokens_in,
     tokens_out = tokens_out + excluded.tokens_out,
     cost_usd = cost_usd + excluded.cost_usd,
-    unpriced = unpriced + excluded.unpriced
+    unpriced = unpriced + excluded.unpriced,
+    estimated = estimated + excluded.estimated,
+    estimator = CASE
+        WHEN excluded.estimator = '' THEN estimator
+        WHEN estimator = '' THEN excluded.estimator
+        WHEN instr(',' || estimator || ',', ',' || excluded.estimator || ',') > 0 THEN estimator
+        ELSE estimator || ',' || excluded.estimator
+    END
 """
 
 # Atomic RPM + TPM gate in one statement: a new minute resets both counters;
@@ -147,7 +162,9 @@ class Usage:
     """Counters for one principal or group in one period.
 
     `cost_usd` sums the priced requests; `unpriced` counts the requests
-    whose cost was unknown and so are not in it.
+    whose cost was unknown and so are not in it; `estimated` counts the
+    requests whose tokens the gateway counted itself (they are in
+    `cost_usd` and the token counts).
     """
 
     requests: int = 0
@@ -155,6 +172,7 @@ class Usage:
     tokens_out: int = 0
     cost_usd: float = 0.0
     unpriced: int = 0
+    estimated: int = 0
 
 
 @dataclass(frozen=True)
@@ -173,6 +191,8 @@ class SpendRow:
     tokens_out: int
     cost_usd: float
     unpriced: int
+    estimated: int = 0
+    estimator: str = ""
 
 
 def _utc(now: float) -> datetime:
@@ -222,6 +242,7 @@ class QuotaStore:
                 self._conn.execute("PRAGMA busy_timeout=30000")
             self._conn.executescript(_SCHEMA)
             self._migrate_rate_window()
+            self._migrate_estimates()
 
     def _migrate_rate_window(self) -> None:
         cols = {row[1] for row in self._conn.execute("PRAGMA table_info(rate_window)").fetchall()}
@@ -229,6 +250,18 @@ class QuotaStore:
             self._conn.execute(
                 "ALTER TABLE rate_window ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0"
             )
+
+    def _migrate_estimates(self) -> None:
+        """Add the estimate counters to a store written before they existed."""
+        for table, column, ddl in (
+            ("usage", "estimated", "INTEGER NOT NULL DEFAULT 0"),
+            ("group_usage", "estimated", "INTEGER NOT NULL DEFAULT 0"),
+            ("spend_ledger", "estimated", "INTEGER NOT NULL DEFAULT 0"),
+            ("spend_ledger", "estimator", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            cols = {row[1] for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if column not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     def _run(self, sql: str, params: tuple) -> list[tuple]:
         with self._lock:
@@ -241,12 +274,22 @@ class QuotaStore:
         tokens_in: int | None,
         tokens_out: int | None,
         cost_usd: float | None,
+        *,
+        estimated: bool = False,
     ) -> None:
         """Add one answered request to `principal`'s counters for `period`."""
         unpriced = int(cost_usd is None)
         self._run(
             _CHARGE_USER,
-            (principal, period, tokens_in or 0, tokens_out or 0, cost_usd or 0.0, unpriced),
+            (
+                principal,
+                period,
+                tokens_in or 0,
+                tokens_out or 0,
+                cost_usd or 0.0,
+                unpriced,
+                int(estimated),
+            ),
         )
 
     def charge_group(
@@ -256,12 +299,22 @@ class QuotaStore:
         tokens_in: int | None,
         tokens_out: int | None,
         cost_usd: float | None,
+        *,
+        estimated: bool = False,
     ) -> None:
         """Add one answered request to `group_name`'s pool counters for `period`."""
         unpriced = int(cost_usd is None)
         self._run(
             _CHARGE_GROUP,
-            (group_name, period, tokens_in or 0, tokens_out or 0, cost_usd or 0.0, unpriced),
+            (
+                group_name,
+                period,
+                tokens_in or 0,
+                tokens_out or 0,
+                cost_usd or 0.0,
+                unpriced,
+                int(estimated),
+            ),
         )
 
     def record_spend(
@@ -277,8 +330,12 @@ class QuotaStore:
         tokens_in: int | None = None,
         tokens_out: int | None = None,
         cost_usd: float | None = None,
+        estimator: str | None = None,
     ) -> None:
-        """Atomically upsert one completed call into `spend_ledger`."""
+        """Atomically upsert one completed call into `spend_ledger`.
+
+        `estimator` is set when the gateway counted the tokens itself.
+        """
         groups_csv = ",".join(sorted({g for g in groups if g}))
         unpriced = int(cost_usd is None)
         self._run(
@@ -295,6 +352,8 @@ class QuotaStore:
                 tokens_out or 0,
                 cost_usd or 0.0,
                 unpriced,
+                int(bool(estimator)),
+                estimator or "",
             ),
         )
 
@@ -354,7 +413,7 @@ class QuotaStore:
     def usage(self, principal: str, period: str) -> Usage:
         """Every counter of `principal` in `period`; zeros when it has none."""
         rows = self._run(
-            "SELECT requests, tokens_in, tokens_out, cost_usd, unpriced FROM usage "
+            "SELECT requests, tokens_in, tokens_out, cost_usd, unpriced, estimated FROM usage "
             "WHERE principal = ? AND period = ?",
             (principal, period),
         )
@@ -363,7 +422,8 @@ class QuotaStore:
     def group_usage(self, group_name: str, period: str) -> Usage:
         """Every counter of `group_name` in `period`; zeros when it has none."""
         rows = self._run(
-            "SELECT requests, tokens_in, tokens_out, cost_usd, unpriced FROM group_usage "
+            "SELECT requests, tokens_in, tokens_out, cost_usd, unpriced, estimated "
+            "FROM group_usage "
             "WHERE group_name = ? AND period = ?",
             (group_name, period),
         )
@@ -373,13 +433,15 @@ class QuotaStore:
         """Return `(principal, period, Usage)` rows, optionally filtered by `period`."""
         if period is None:
             rows = self._run(
-                "SELECT principal, period, requests, tokens_in, tokens_out, cost_usd, unpriced "
+                "SELECT principal, period, requests, tokens_in, tokens_out, "
+                "cost_usd, unpriced, estimated "
                 "FROM usage ORDER BY period, principal",
                 (),
             )
         else:
             rows = self._run(
-                "SELECT principal, period, requests, tokens_in, tokens_out, cost_usd, unpriced "
+                "SELECT principal, period, requests, tokens_in, tokens_out, "
+                "cost_usd, unpriced, estimated "
                 "FROM usage WHERE period = ? ORDER BY principal",
                 (period,),
             )
@@ -389,13 +451,15 @@ class QuotaStore:
         """Return `(group_name, period, Usage)` rows, optionally filtered by `period`."""
         if period is None:
             rows = self._run(
-                "SELECT group_name, period, requests, tokens_in, tokens_out, cost_usd, unpriced "
+                "SELECT group_name, period, requests, tokens_in, tokens_out, "
+                "cost_usd, unpriced, estimated "
                 "FROM group_usage ORDER BY period, group_name",
                 (),
             )
         else:
             rows = self._run(
-                "SELECT group_name, period, requests, tokens_in, tokens_out, cost_usd, unpriced "
+                "SELECT group_name, period, requests, tokens_in, tokens_out, "
+                "cost_usd, unpriced, estimated "
                 "FROM group_usage WHERE period = ? ORDER BY group_name",
                 (period,),
             )
@@ -424,7 +488,7 @@ class QuotaStore:
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = (
             "SELECT period, principal, kind, groups_csv, provider, credential, endpoint, "
-            "requests, tokens_in, tokens_out, cost_usd, unpriced "
+            "requests, tokens_in, tokens_out, cost_usd, unpriced, estimated, estimator "
             f"FROM spend_ledger{where} ORDER BY period, principal, provider, credential, endpoint"
         )
         return [SpendRow(*row) for row in self._run(sql, tuple(params))]

@@ -209,6 +209,7 @@ def _record_usage(
             endpoints=rt.controller.endpoints,
         )
     record_with_facts = getattr(ledger, "record_with_facts", None)
+    extra = {"estimator": outcome.estimator} if outcome.estimator else {}
     if record_with_facts is not None:
         record_with_facts(
             principal_name,
@@ -218,6 +219,7 @@ def _record_usage(
             outcome.cost_usd,
             provider=outcome.provider,
             credential=outcome.credential,
+            **extra,
         )
     else:
         ledger.record(
@@ -226,6 +228,7 @@ def _record_usage(
             outcome.tokens_in,
             outcome.tokens_out,
             outcome.cost_usd,
+            **extra,
         )
 
 

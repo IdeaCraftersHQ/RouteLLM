@@ -25,6 +25,7 @@ from pydantic import (
 )
 
 from routellm.config import ConfigError
+from routellm.usage_estimate import UsageEstimatorSpec
 
 __all__ = [
     "PRICE_CEILING_FIELDS",
@@ -261,8 +262,14 @@ class LayerSpec(_Strict):
 
 
 class AccessConfig(_Strict):
-    """Top-level `access:` configuration."""
+    """Top-level `access:` configuration.
 
+    `on_missing_usage` and `usage_estimator` say what a priced endpoint's
+    answer with no usage costs; see `routellm.usage_estimate`.
+    """
+
+    on_missing_usage: Literal["estimate", "block", "allow"] = "estimate"
+    usage_estimator: UsageEstimatorSpec = Field(default_factory=UsageEstimatorSpec)
     default: LayerSpec | None = None
     fallback: LayerSpec | None = None
     group_order: list[StrictStr] = Field(default_factory=list)

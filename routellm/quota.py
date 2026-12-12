@@ -151,8 +151,10 @@ class _Charging:
         *,
         provider: str | None = None,
         credential: str | None = None,
+        estimator: str | None = None,
     ) -> None:
-        self._ledger.record(principal, endpoint, tokens_in, tokens_out, cost_usd)
+        extra = {"estimator": estimator} if estimator else {}
+        self._ledger.record(principal, endpoint, tokens_in, tokens_out, cost_usd, **extra)
         if not provider and not credential:
             provider, credential = _endpoint_facts(self._endpoints, endpoint)
         who = self._principal_obj if self._principal_obj is not None else principal
@@ -164,6 +166,7 @@ class _Charging:
             endpoint=endpoint,
             provider=provider,
             credential=credential,
+            estimator=estimator,
             resolved_access=self._resolved_access,
             reserved_tokens=self._reserved_tokens,
             admit_minute=self._admit_minute,
@@ -338,8 +341,13 @@ class Quota:
         reserved_tokens: int = 0,
         admit_minute: int | None = None,
         record_spend: bool = True,
+        estimator: str | None = None,
     ) -> None:
         """Record one answered request against user, group pools, spend ledger, and TPM.
+
+        `estimator` is set when the gateway counted the tokens itself
+        because the upstream reported none; the counters and the ledger
+        row note it.
 
         A store failure is logged, never raised: the answer has already
         been produced and is not withheld for it.
@@ -372,12 +380,22 @@ class Quota:
         try:
             for p_name in sorted(user_periods):
                 self.store.charge(
-                    principal_name, period_key(p_name, now), tokens_in, tokens_out, cost_usd
+                    principal_name,
+                    period_key(p_name, now),
+                    tokens_in,
+                    tokens_out,
+                    cost_usd,
+                    estimated=bool(estimator),
                 )
             for g_name, periods in group_periods.items():
                 for p_name in sorted(periods):
                     self.store.charge_group(
-                        g_name, period_key(p_name, now), tokens_in, tokens_out, cost_usd
+                        g_name,
+                        period_key(p_name, now),
+                        tokens_in,
+                        tokens_out,
+                        cost_usd,
+                        estimated=bool(estimator),
                     )
             if record_spend and (self.track_spend or resolved is not None):
                 self.store.record_spend(
@@ -391,6 +409,7 @@ class Quota:
                     tokens_in=tokens_in,
                     tokens_out=tokens_out,
                     cost_usd=cost_usd,
+                    estimator=estimator,
                 )
             rl = resolved.rate_limit if resolved is not None else None
             if rl is not None and rl.tpm is not None:

@@ -352,7 +352,11 @@ class LedgerEntry:
     """Running totals for one (principal, endpoint).
 
     `cost_usd` sums the requests whose cost was known; `unpriced` counts
-    the ones whose cost was None and so are not in that sum.
+    the ones whose cost was None and so are not in that sum. `estimated`
+    counts the requests whose tokens (and so cost) the gateway counted
+    itself because the upstream reported none, `estimators` the names of
+    the estimators it used (`routellm.usage_estimate`); `tokens_in` and
+    `tokens_out` include those estimates.
     """
 
     requests: int = 0
@@ -360,6 +364,8 @@ class LedgerEntry:
     tokens_out: int = 0
     cost_usd: float = 0.0
     unpriced: int = 0
+    estimated: int = 0
+    estimators: tuple[str, ...] = ()
 
 
 class Ledger:
@@ -376,9 +382,16 @@ class Ledger:
         tokens_in: int | None,
         tokens_out: int | None,
         cost_usd: float | None,
+        *,
+        estimator: str | None = None,
     ) -> None:
-        """Add one request to the totals for `(principal, endpoint)`."""
+        """Add one request to the totals for `(principal, endpoint)`.
+
+        `estimator` names what counted the tokens when the upstream
+        reported none (a comma-separated list when two did).
+        """
         key = (principal, endpoint)
+        names = tuple(estimator.split(",")) if estimator else ()
         with self._lock:
             old = self._totals.get(key) or LedgerEntry()
             self._totals[key] = LedgerEntry(
@@ -387,6 +400,8 @@ class Ledger:
                 tokens_out=old.tokens_out + (tokens_out or 0),
                 cost_usd=old.cost_usd + (cost_usd or 0.0),
                 unpriced=old.unpriced + (cost_usd is None),
+                estimated=old.estimated + bool(estimator),
+                estimators=tuple(sorted({*old.estimators, *names})),
             )
 
     def snapshot(self) -> dict[tuple[str | None, str | None], LedgerEntry]:
@@ -399,21 +414,54 @@ class Ledger:
 LEDGER = Ledger()
 
 
-def _charge(host, res, principal, tokens_in, tokens_out, ledger: Ledger, cache: CacheUsage):
+def _charge(
+    host,
+    res,
+    principal,
+    tokens_in,
+    tokens_out,
+    ledger: Ledger,
+    cache: CacheUsage,
+    *,
+    input_text: str | None = None,
+    output_text: str | None = None,
+    served: bool = True,
+):
     hidden = getattr(res, "_hidden_params", None)
     hidden = hidden if isinstance(hidden, dict) else {}
     endpoint = hidden.get("routellm_endpoint")
+    cached = bool(hidden.get("routellm_cached"))
+    estimation = getattr(host, "usage_estimation", None)
+    settled = None
+    if estimation is not None and (tokens_in is None or tokens_out is None):
+        settled = estimation.settle(
+            host,
+            endpoint,
+            tokens_in,
+            tokens_out,
+            input_text=input_text,
+            output_text=output_text if output_text is not None else _answer_text(res, hidden),
+            served=served,
+            cached=cached,
+            cache=cache,
+        )
+    estimator = None
+    if settled is not None:
+        tokens_in, tokens_out, estimator = settled.tokens_in, settled.tokens_out, settled.estimator
     fields = request_cost(
         host,
         endpoint,
         tokens_in,
         tokens_out,
         hidden.get("routellm_path"),
-        cached=bool(hidden.get("routellm_cached")),
+        cached=cached,
         cache=cache,
     )
+    if settled is not None:
+        fields = {**fields, "cost_usd": settled.cost_usd}
     provider = hidden.get("routellm_provider")
     credential = hidden.get("routellm_credential")
+    extra = {"estimator": estimator} if estimator else {}
     record_with_facts = getattr(ledger, "record_with_facts", None)
     if record_with_facts is not None:
         record_with_facts(
@@ -424,19 +472,55 @@ def _charge(host, res, principal, tokens_in, tokens_out, ledger: Ledger, cache: 
             fields["cost_usd"],
             provider=provider,
             credential=credential,
+            **extra,
         )
     else:
-        ledger.record(principal, endpoint, tokens_in, tokens_out, fields["cost_usd"])
-    return fields
+        ledger.record(principal, endpoint, tokens_in, tokens_out, fields["cost_usd"], **extra)
+    return fields, tokens_in, tokens_out
+
+
+def _answer_text(res: Any, hidden: Mapping[str, Any]) -> str | None:
+    """The answer's text: what a stream guard collected, else the response's own."""
+    if "routellm_output_text" in hidden:
+        return hidden["routellm_output_text"]
+    from routellm.usage_estimate import response_text
+
+    return response_text(res)
 
 
 def charge_response(
-    host: Any, res: Any, principal: str | None, *, ledger: Ledger = LEDGER
+    host: Any,
+    res: Any,
+    principal: str | None,
+    *,
+    ledger: Ledger = LEDGER,
+    input_text: str | None = None,
 ) -> dict[str, float | None]:
-    """Price a whole response, record it on `ledger`, return its cost fields."""
+    """Price a whole response, record it on `ledger`, return its cost fields.
+
+    `input_text` is the request's text, what an estimate of the prompt
+    tokens counts when the upstream reported none (`host.usage_estimation`).
+    """
     usage = getattr(res, "usage", None)
     tokens_in, tokens_out = usage_tokens(usage)
-    return _charge(host, res, principal, tokens_in, tokens_out, ledger, cache_usage(usage))
+    if getattr(host, "usage_estimation", None) is not None and (tokens_in, tokens_out) == (0, 0):
+        # litellm fills a missing usage with zeros; an answer with text that cost
+        # nothing is one whose upstream reported none.
+        from routellm.usage_estimate import response_text
+
+        if response_text(res):
+            tokens_in = tokens_out = None
+    fields, _, _ = _charge(
+        host,
+        res,
+        principal,
+        tokens_in,
+        tokens_out,
+        ledger,
+        cache_usage(usage),
+        input_text=input_text,
+    )
+    return fields
 
 
 def stream_charger(
@@ -446,6 +530,7 @@ def stream_charger(
     then: Callable[..., None] | None,
     *,
     ledger: Ledger = LEDGER,
+    input_text: str | None = None,
 ) -> Callable[[str, str | None, Any, Any], None]:
     """Return a stream-end callback that prices the stream, then calls `then`.
 
@@ -453,12 +538,26 @@ def stream_charger(
     counts the stream reported, and `usage=`, the usage object they came
     from, whose cached tokens it prices. `then` gets the four, the
     `cache_tokens` counts, any further keywords, and `cost_usd` and
-    `baseline_cost_usd`; not `usage` itself.
+    `baseline_cost_usd`; not `usage` itself. A stream whose upstream
+    reported no usage is estimated from `input_text` and the answer text
+    the stream guard collected (`host.usage_estimation`); `then` gets the
+    estimated counts.
     """
 
-    def done(outcome, reason, tokens_in, tokens_out, usage=None, **extra) -> None:
+    def done(outcome, reason, tokens_in, tokens_out, usage=None, output_text=None, **extra) -> None:
         cache = cache_usage(usage)
-        fields = _charge(host, res, principal, tokens_in, tokens_out, ledger, cache)
+        fields, tokens_in, tokens_out = _charge(
+            host,
+            res,
+            principal,
+            tokens_in,
+            tokens_out,
+            ledger,
+            cache,
+            input_text=input_text,
+            output_text=output_text,
+            served=outcome == "served",
+        )
         if then is not None:
             then(outcome, reason, tokens_in, tokens_out, **cache_tokens(usage), **extra, **fields)
 
