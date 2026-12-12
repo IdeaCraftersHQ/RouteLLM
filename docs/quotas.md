@@ -1,5 +1,7 @@
 # Per-principal quotas
 
+Read [access.md](access.md) first: quotas count per authenticated caller and per group.
+
 Each authenticated caller (a principal, see [access.md](access.md)) can be
 given request/token rate limits and spend, request, or token budgets, either
 individually or through shared group pools. All limits are enforced before the
@@ -253,3 +255,8 @@ sqlite3 /var/lib/routellm/quota.db "SELECT * FROM rate_window"
 
 To reset a principal's or group's period by hand, delete its `usage` or
 `group_usage` row; the next charge starts it again from zero.
+
+---
+
+**Next:** [metrics.md](metrics.md) to graph spend and refusals;
+[cache.md](cache.md) to stop paying twice for the same answer. · [Docs index](README.md)

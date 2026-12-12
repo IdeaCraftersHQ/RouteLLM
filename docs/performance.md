@@ -8,6 +8,19 @@ in `benchmarks/overhead/results/` (`overhead.json`, `overhead.md`).
 The section "After: router scoring off the event loop" adds later runs,
 with their own raw results.
 
+## Short version
+
+- **About 6–7 ms added per request** at one connection (JSON and streams alike), from the
+  pipeline, not the router.
+- **One process saturates near 470–550 req/s** for JSON and **170–200 req/s** for streams;
+  scale with `--workers` or replicas ([deploy.md](deploy.md#one-process-one-app)).
+- **A cache hit answers in about 1 ms.** Metrics and session affinity are within noise;
+  tracing costs about 1 ms at 8 connections.
+- **Trained routers** (`bert`, `mf`) now score off the event loop, so their latency no longer
+  stacks across connections ([After](#after-router-scoring-off-the-event-loop)).
+
+The rest of the page is how these were measured.
+
 ## What is measured
 
 The harness starts two processes on 127.0.0.1:
@@ -234,7 +247,8 @@ on; with it off, as in every scenario above, it is skipped. Measured
 separately, it cost about 0.27 ms per 16-chunk stream and 3.4 ms per
 256-chunk stream, on a worker thread after the last chunk.
 
-**Trained routers cost their inference, on the event loop.** `mf` adds
+**Trained routers cost their inference, on the event loop** (in this
+run; see [After](#after-router-scoring-off-the-event-loop) for the change). `mf` adds
 about the same as `random` at one connection (its embedding call goes
 to the instant fake, so a real embedding service's latency comes on
 top) but halves throughput (about 225 req/s). `bert` adds about 14 ms
@@ -277,9 +291,10 @@ connections (about 110 ms at 8, 230 ms at 16).
     path; non-stream responses never paid it. This is fixed (the
     rebuild no longer prices or looks the name up, and runs only with
     traces on); the stream numbers above were measured before the fix.
-  - the `random` router prints its score to stdout on every call,
-    before the cache lookup. This affects every scenario that routes
-    with `random`: all but `constant`, `nested`, `mf` and `bert`.
+  - the `random` router printed its score to stdout on every call,
+    before the cache lookup (since removed). This affected every
+    scenario that routes with `random`: all but `constant`, `nested`,
+    `mf` and `bert`.
 - **bert, non-stream, before the fix.** In the first run every
   non-stream `bert` request failed with HTTP 500: the bert router
   returns its score as `numpy.float32`, which the JSON response refused.
@@ -398,6 +413,11 @@ from running the model on the event loop as from the model itself, and
 moving scoring off the loop (a thread or process pool) is a smaller
 change to measure first. Wiring Triton would add a network hop, a
 service to run and a second copy of each model to keep in step with
-the checkpoint the router loads. If bert throughput still matters after
-scoring leaves the event loop, wire it as a router variant that calls
-Triton, add it as a scenario here, and compare.
+the checkpoint the router loads. Scoring has since left the event loop
+(above); if bert throughput still matters, wire Triton as a router
+variant, add it as a scenario here, and compare.
+
+---
+
+**Next:** [state.md](state.md) for what scales across workers; [metrics.md](metrics.md) to
+watch your own numbers. · [Docs index](README.md)

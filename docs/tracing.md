@@ -1,9 +1,10 @@
 # Tracing
 
 Without tracing, the only record of how a request was routed is its
-decision path: in the response body, the server log and the audit
-event. With `telemetry:` enabled, the server also sends OpenTelemetry
-spans for each chat request over OTLP/HTTP, so the route, the router
+decision path: in the `x-routellm-path` response header, the response body,
+the server log and the audit event. With `telemetry:` enabled, the server also
+sends OpenTelemetry spans for each chat and embeddings request over OTLP/HTTP,
+so the route, the router
 scores, every upstream attempt and the fallback that served it show up
 in your tracing backend next to the caller's own spans.
 
@@ -208,3 +209,12 @@ configured; do not configure it alongside this section, or every
 upstream call is reported twice. FastAPI releases that instrument
 themselves do so only from a global tracer provider, which this server
 never sets.
+
+A `telemetry:` change takes effect on restart only: a config reload
+(`SIGHUP`) logs that the section changed and keeps the running exporter
+([deploy.md](deploy.md#reloading-the-config)).
+
+---
+
+**Next:** [performance.md](performance.md) for what each feature costs; [state.md](state.md)
+for what is per process. · [Docs index](README.md)

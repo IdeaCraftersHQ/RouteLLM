@@ -2,7 +2,8 @@
 
 An adapter lets a client that speaks another LLM API (Anthropic Messages,
 OpenAI Responses, Gemini, Ollama, Bedrock, Cohere, ...) use routellm
-unchanged. User-facing setup and field tables: [dialects.md](dialects.md). It translates the request into a `ChatCompletionRequest`, the
+unchanged. User-facing setup and field tables: [dialects.md](dialects.md).
+It translates the request into a `ChatCompletionRequest`, the
 framework runs it through the same pipeline as `/v1/chat/completions`, and
 the adapter translates the answer back.
 
@@ -13,17 +14,20 @@ shared is edited: modules are discovered at startup.
 
 For every route an adapter declares, in order, in process (never over HTTP):
 
-1. `adapter.credential(headers, query)` extracts the caller's key; the same
-   resolver as `/v1/chat/completions` maps it to a principal. A missing or
-   unknown key is a 401 in the dialect's error shape.
-2. Loop refusal (the routing hop header), then the body is read as JSON.
+1. `adapter.credential(headers, query)` extracts the caller's credential; the
+   same `auth:` resolver as `/v1/chat/completions` (`keys_file`,
+   `service_keys_db`, `oidc`) maps it to a principal. A missing or unknown
+   credential is a 401 in the dialect's error shape.
+2. Loop refusal (the routing hop header, on `chat` and `embeddings` routes
+   only), then the body is read as JSON when `route.body == "json"`.
 3. `adapter.decode(call)` returns a `ChatCompletionRequest` (an
    `embeddings` route: `adapter.decode_embedding(call)` returns an
    `EmbeddingRequest`, and step 4 is `run_embedding`, the pipeline of
    `/v1/embeddings`; see below).
-4. `run_chat_completion`: request class, routing, transforms, cache,
-   resilience, audit trail. The model field carries routing parameters
-   exactly as on `/v1/chat/completions`.
+4. `run_chat_completion`: access rules and `params`, request class, quota,
+   routing, transforms, cache, resilience, cost and spend ledger, audit trail.
+   The model field carries routing parameters exactly as on
+   `/v1/chat/completions`.
 5. The answer is re-encoded: `encode` (non-stream), the stream framing, or
    `encode_error`.
 
@@ -69,9 +73,10 @@ class MyDialect(Adapter):
 - `Route(method, path, operation="chat", body="json")`. The path is a
   Starlette path (`{name}`, `{name:path}`); path params are in
   `call.path_params`. `operation="chat"` runs the pipeline;
-  `operation="embeddings"` runs the `/v1/embeddings` pipeline (request
-  class, policy, gates, quota, keys and retries, cost, audit with
-  `route: embeddings`) between `decode_embedding` and `encode_embedding`,
+  `operation="embeddings"` runs the `/v1/embeddings` pipeline (access
+  rules, request class, policy, gates, quota, keys and retries, cost and
+  spend ledger, audit with `route: embeddings`) between `decode_embedding`
+  and `encode_embedding`,
   whose `response` is the OpenAI embeddings body (`data`, `model`,
   `usage`) plus `routellm`; any other
   operation is answered by `handle` (listing models, counting tokens, a
@@ -84,9 +89,11 @@ class MyDialect(Adapter):
   own API that changes the vector and has no `/v1/embeddings` field
   (Cohere `input_type`, Gemini `taskType`) rides on the request as
   `EmbeddingRequest(...).carrying(NativeParams(label, providers,
-  required=..., optional=..., fields=..., needs=...))`, keyed by
+  required=..., optional=..., fields=..., needs=..., only=...))`, keyed by
   litellm's argument name (`routellm.embedding_native`). The pipeline
-  sends them to an upstream whose litellm provider is in `providers`;
+  sends each parameter to an upstream whose litellm provider is in
+  `only.get(key, providers)` (`only` narrows one parameter, e.g. Cohere
+  `max_tokens` to `cohere`);
   for any other upstream a `required` parameter refuses the request (400
   naming the client's field, audited as `routing_error`, nothing sent)
   and an `optional` one is dropped. `needs` lists the parameters a
@@ -99,8 +106,10 @@ class MyDialect(Adapter):
   `MAX_PARTS`): one upstream call per part, one answer or one error for
   the client.
 - `Call` (`call`): `body` (parsed JSON), `headers`, `query_params`,
-  `path_params`, `principal`, `controller`, `request` (the decoded chat
-  request, after `decode`), `route`, and `state`, a dict that is yours to
+  `path_params`, `principal`, `controller`, `request` (the decoded
+  `ChatCompletionRequest` or `EmbeddingRequest`, after `decode` /
+  `decode_embedding`; `None` on custom routes), `route`, and `state`, a dict
+  that is yours to
   carry things from `decode` to the encoders (the model name the client
   used, a mode chosen by the path). `await call.models()` returns the
   `/v1/models` entries.
@@ -116,14 +125,18 @@ class MyDialect(Adapter):
   the adapter reads the usage chunk: the gateway asks the upstream for
   usage on every stream, but hands the usage chunk only to a caller that
   asked for it.
-- `encode` gets the OpenAI completion dict, plus `routellm: {path: [...]}`.
+- `encode` gets the OpenAI completion dict, plus
+  `routellm: {path: [...], cost_usd: ..., baseline_cost_usd: ...}`.
 - `encode_error(status, error, call)`: `error` is OpenAI-style and always
   has `message`, `type`, `code`, `param`, `request_id` (None when unknown).
   `type` is `invalid_request_error`, `authentication_error`,
   `permission_error`, `not_found_error`, `rate_limit_error` or
   `server_error`: map it to the dialect's error type. The HTTP status is
-  kept. It is used for every failure: auth, refusals, routing errors, policy
-  denials, upstream failures, and `Retry-After` is preserved.
+  kept. It is used for every failure `dispatch.serve` catches: auth, loop
+  detection, decode refusals, routing errors, policy, access and quota
+  denials, upstream failures; `Retry-After` is preserved. An OIDC token with
+  overflowing group claims under `on_groups_overflow: deny` is the exception:
+  the app-level handler answers it, in the OpenAI error shape.
 - Return a bare body (JSON-serializable) or `Reply(body, headers=, status=,
   media_type=)` when you need a header (`x-amzn-ErrorType`), a non-JSON body
   or another status.
@@ -235,8 +248,9 @@ inputs)`, `authorize`, `parse` returning `Embedded(vectors, input_tokens)`,
 `parse_error`, `unsupported`) and subclass `EmbeddingSuite`. Cases:
 `embed_one`, `embed_many_in_order`, `embed_usage`, `embed_decision_path_header`,
 `embed_chat_model_refused`, `embed_upstream_error`, `embed_unauthorized`,
-`embed_refuses_unsupported_field`. They run against the harness endpoint `e`
-(`EMBEDDER`), the only one that declares `embeddings: true`. It is an
+`embed_refuses_unsupported_field`. By default (`EmbedDriver.model`) they run
+against the harness endpoint `e` (`EMBEDDER`); the harness also declares `ce`
+(`COHERE_EMBEDDER`, `cohere/embed-v4.0`) for Cohere drivers. `e` is an
 OpenAI-compatible model, so a provider parameter is refused there; test
 its forwarding with an endpoint of that provider on a fake answering in
 the provider's shape (`FakeUpstream.native`), as
@@ -258,3 +272,8 @@ The adapter-free logic (a stub pipeline, no server) is covered in
 adapter: a non-bearer credential, a custom route, NDJSON streaming from
 events, a dialect error shape, refusal of unknown fields. It is test-only
 and loaded through `ROUTELLM_ADAPTER_MODULES`; copy it as a starting point.
+
+---
+
+**Next:** [dialects.md](dialects.md) for the user-facing tables a new dialect adds to;
+[DOCBLOCK_STYLE.md](DOCBLOCK_STYLE.md) for docstrings. · [Docs index](README.md)

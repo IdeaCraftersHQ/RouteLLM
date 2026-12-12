@@ -7,6 +7,32 @@ in its default unauthenticated mode. When a system `policy:` file is loaded,
 `auth`, `access`, `credentials`, and `quota` are pinned to the system config
 layer so project or user configs cannot weaken them.
 
+## Start small
+
+One static key is enough to close the server to anonymous callers:
+
+```yaml
+# config.yaml
+auth:
+  keys_file: keys.yaml
+```
+
+```yaml
+# keys.yaml (mode 0600); digest: printf %s "$KEY" | shasum -a 256
+keys:
+  - key_sha256: "<sha256 of the key>"
+    principal: alice
+    kind: user          # required: user | service
+```
+
+Every route but `/health` now needs `Authorization: Bearer <key>`. Add the rest as needed, in
+this order:
+
+1. More callers: rotatable service keys (`service_keys_db`) or employee OIDC tokens (`oidc`).
+2. Upstream credentials callers may or may not use: `credentials:`.
+3. Per-group allow/deny, parameters, budgets and rate limits: `access:`.
+4. Spend reports and key rotation from the shell: `python -m routellm.admin`.
+
 ## Caller identity (`auth:`)
 
 `auth:` enables bearer authentication on every route except `/health` and
@@ -72,7 +98,8 @@ hosts). Only asymmetric algorithms (`RS256`, `RS384`, `RS512`, `ES256`,
 - **Group overage (`on_groups_overflow`)**: if a token signals group overflow
   (`hasgroups: true` or `_claim_names` naming `groups_claim`) and the caller's
   `oid` is present in `user_groups`, those mapped groups apply. Otherwise
-  `deny` (default) refuses with `403` (audit reason `oidc:groups_overflow`) and
+  `deny` (default) refuses with `403` (error code `auth_groups_overflow`, audit
+  reason `auth:groups_overflow`) and
   `fallback` resolves with empty groups (triggering `access.fallback`).
 
 ### Composite token routing
@@ -413,3 +440,8 @@ Reports sort deterministically by `cost_usd` descending, then key ascending.
 When a config is loaded, `--by user` and `--by group` include configured
 budgeted principals and group pools with zero spend for the requested period
 granularity (`YYYY-MM` for monthly budgets, `YYYY-MM-DD` for daily budgets).
+
+---
+
+**Next:** [quotas.md](quotas.md) for how budgets and rate limits refuse and charge;
+[redact.md](redact.md) for data that must not leave the host. · [Docs index](README.md)
