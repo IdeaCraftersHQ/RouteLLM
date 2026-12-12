@@ -79,13 +79,11 @@ def _merge_rule_peers(layers: list[LayerSpec], dim: str) -> RuleState:
 
     for layer in layers:
         paths = layer.final_paths
-        la, ld = set(getattr(layer.allow, dim)), set(getattr(layer.deny, dim))
+        la, ld = set(layer.allow.names(dim)), set(layer.deny.names(dim))
         raw_allow.update(la)
         raw_deny.update(ld)
-        if allow_key in paths:
-            final_allow.update(la)
-        if deny_key in paths:
-            final_deny.update(ld)
+        final_allow.update(la if allow_key in paths else layer.allow.final_names(dim))
+        final_deny.update(ld if deny_key in paths else layer.deny.final_names(dim))
 
     if _WILDCARD in final_deny:
         return RuleState(
