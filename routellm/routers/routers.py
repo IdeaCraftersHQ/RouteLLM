@@ -44,8 +44,6 @@ class CausalLLMRouter(Router):
     Non-parallelizable: maintains model state during inference.
     """
 
-    requires_embedding = True
-
     def __init__(
         self,
         checkpoint_path,
@@ -362,6 +360,7 @@ class MatrixFactorizationRouter(Router):
     client.
     """
 
+    requires_embedding = True
     CONCURRENT_SCORING = True
 
     def __init__(
