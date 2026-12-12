@@ -240,6 +240,51 @@ def test_group_pool_spillover_no_own_budget_and_final_block(tmp_path):
     q.close()
 
 
+def test_usd_only_budget_refuses_once_a_request_it_cannot_price_was_counted(tmp_path):
+    access = build_access(
+        {
+            "access": {
+                "users": {
+                    "usd_only": {"budget": {"usd": 5.0}},
+                    "with_requests": {"budget": {"usd": 5.0, "requests": 3}},
+                },
+                "groups": {"pool": {"budget": {"usd": 5.0, "final": True}}},
+            }
+        }
+    )
+    clock = _Clock(_at(2026, 12, 10, 12, 0, 0))
+    q = Quota(QuotaStore(tmp_path / "q" / "quota.db"), {}, clock=clock, access=access)
+    usd_only = Principal("usd_only", kind="user")
+    counted = Principal("with_requests", kind="user")
+    pooled = Principal("p", kind="user", groups=("pool",))
+
+    assert q.admit(usd_only) is None
+    q.charge(usd_only, 5, 5, None)  # upstream reported no usage: priced at nothing
+    ref = q.admit(usd_only)
+    assert ref is not None and ref.reason == "quota:budget" and ref.status == 429
+    assert "unpriced" in ref.message and "requests" in ref.message
+
+    # With `requests` alongside, the unpriced request is counted, not refused outright.
+    for _ in range(3):
+        assert q.admit(counted) is None
+        q.charge(counted, 5, 5, None)
+    ref = q.admit(counted)
+    assert ref is not None and ref.reason == "quota:budget" and "3 requests" in ref.message
+
+    # A usd-only final pool refuses its members the same way.
+    q.charge(pooled, 5, 5, None)
+    ref = q.admit(pooled)
+    assert ref is not None and ref.reason == "quota:group_budget"
+
+    # Priced traffic is unaffected.
+    other = Principal("usd_only", kind="user")
+    clock.now = _at(2027, 1, 2, 12, 0, 0)
+    assert q.admit(other) is None
+    q.charge(other, 5, 5, 0.5)
+    assert q.admit(other) is None
+    q.close()
+
+
 def test_build_quota_multi_worker_refusal_and_single_process_memory(tmp_path):
     access_with_budget = build_access(
         {"access": {"default": {"budget": {"requests": 5}, "rate_limit": {"tpm": 500}}}}

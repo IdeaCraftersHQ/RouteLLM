@@ -68,6 +68,11 @@ def _budget_exhausted(spec: Any, usage: Usage) -> str | None:
     """Return a human refusal message when `usage` has reached `spec`, else None."""
     if spec.usd is not None and usage.cost_usd >= spec.usd:
         return f"Budget of {spec.usd:.2f} USD per {spec.period} reached"
+    if spec.usd is not None and spec.requests is None and usage.unpriced > 0:
+        return (
+            f"Budget of {spec.usd:.2f} USD per {spec.period} cannot count "
+            f"{usage.unpriced} unpriced requests; set `requests` on the budget"
+        )
     if spec.requests is not None and usage.requests >= spec.requests:
         return f"Budget of {spec.requests} requests per {spec.period} reached"
     if spec.tokens is not None and (usage.tokens_in + usage.tokens_out) >= spec.tokens:

@@ -494,3 +494,56 @@ def test_current_access_contextvar_roundtrip():
     finally:
         current_access.reset(token)
     assert current_access.get() is None
+
+
+# --- usd budgets and unpriceable traffic --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "layer, groups",
+    [
+        ({"users": {"u": {"budget": {"usd": 5.0}}}}, ()),
+        ({"default": {"budget": {"usd": 5.0, "tokens": 100}}}, ()),
+        ({"groups": {"g": {"budget": {"usd": 5.0, "final": True}}}}, ("g",)),
+        ({"fallback": {"budget": {"usd": 5.0}}}, ()),
+    ],
+)
+def test_a_usd_only_budget_refuses_an_endpoint_that_cannot_be_priced(layer, groups):
+    acc = _res(layer).resolve(_p(kind="user", groups=groups))
+    assert acc.requires_priced_endpoints
+    assert acc.admits_endpoint("e", rates=None) == "access:budget_unpriced"
+    assert acc.admits_endpoint("e", rates=Rates(1.0, 2.0)) is None
+    assert acc.admits_endpoint("e", rates=None, is_free=True) is None
+
+
+@pytest.mark.parametrize(
+    "layer",
+    [
+        {"users": {"u": {"budget": {"usd": 5.0, "requests": 100}}}},
+        {"users": {"u": {"budget": {"requests": 100}}}},
+        {"users": {"u": {"budget": {"tokens": 100}}}},
+        {"users": {"u": {"rate_limit": {"rpm": 5}}}},
+        {},
+    ],
+)
+def test_a_requests_limit_or_no_usd_budget_lets_an_unpriced_endpoint_through(layer):
+    acc = _res(layer).resolve(_p(kind="user"))
+    assert not acc.requires_priced_endpoints
+    assert acc.admits_endpoint("e", rates=None) is None
+
+
+def test_a_group_pool_in_usd_binds_even_when_the_caller_has_a_requests_budget():
+    acc = _res(
+        {
+            "groups": {"g": {"budget": {"usd": 5.0}}},
+            "users": {"u": {"budget": {"requests": 10}}},
+        }
+    ).resolve(_p(kind="user", groups=("g",)))
+    assert acc.admits_endpoint("e", rates=None) == "access:budget_unpriced"
+
+
+def test_the_price_ceiling_still_reports_first_for_an_unpriced_endpoint():
+    acc = _res(
+        {"default": {"budget": {"usd": 5.0}, "deny": {"price_over": {"output": 2.0}}}}
+    ).resolve(_p())
+    assert acc.admits_endpoint("e", rates=None) == "access:price"

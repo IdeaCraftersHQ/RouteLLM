@@ -299,6 +299,16 @@ class ResolvedAccess:
     matched_groups: tuple[str, ...] = ()
     used_fallback: bool = False
 
+    @property
+    def requires_priced_endpoints(self) -> bool:
+        """Whether a budget in effect counts spend only, so unpriceable traffic escapes it.
+
+        A budget with `usd` and no `requests` cannot count a request the
+        gateway cannot price; such a caller is held to priced endpoints.
+        """
+        budgets = (self.own_budget, *(spec for _, spec in self.group_budgets))
+        return any(b is not None and b.usd is not None and b.requests is None for b in budgets)
+
     def admits_class(self, data_class: str) -> bool:
         """Return whether `data_class` is admitted by the access layer."""
         return self.classes.admits(data_class)
@@ -332,6 +342,8 @@ class ResolvedAccess:
             return "access:model"
         if self.price_over is not None and _price_exceeds(self.price_over, rates, is_free=is_free):
             return "access:price"
+        if rates is None and not is_free and self.requires_priced_endpoints:
+            return "access:budget_unpriced"
         return None
 
     def apply_params(
