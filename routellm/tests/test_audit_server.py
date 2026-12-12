@@ -218,7 +218,7 @@ def _run(
     from fastapi.testclient import TestClient
 
     import routellm.openai_server as server
-    from routellm import controller, telemetry
+    from routellm import controller, cost, telemetry
     from routellm.tests.fake_upstream import FakeUpstream
 
     extra, audit_path = _build_extra(
@@ -241,8 +241,15 @@ def _run(
     old_exporter = telemetry._exporter
     old_warm_providers = server.warm_providers
     old_app = getattr(server, "app", _MISSING)
+    old_controller = server.CONTROLLER
     old_policy = server.POLICY
+    old_access = server.ACCESS
+    old_auth = server.AUTH
+    old_audit = server.AUDIT
     old_args = server.args
+    with cost.LEDGER._lock:
+        old_ledger_totals = dict(cost.LEDGER._totals)
+        cost.LEDGER._totals.clear()
 
     up_a = None
     up_b = None
@@ -361,8 +368,15 @@ def _run(
                 delattr(server, "app")
         else:
             server.app = old_app
+        server.CONTROLLER = old_controller
         server.POLICY = old_policy
+        server.ACCESS = old_access
+        server.AUTH = old_auth
+        server.AUDIT = old_audit
         server.args = old_args
+        with cost.LEDGER._lock:
+            cost.LEDGER._totals.clear()
+            cost.LEDGER._totals.update(old_ledger_totals)
         os.chdir(old_cwd)
         sys.argv[:] = old_argv
         os.environ.clear()
@@ -680,3 +694,23 @@ emit({{"mode": oct(os.stat(AUDIT).st_mode & 0o777), "n": len(events())}})
 """,
     )
     assert out == {"mode": "0o600", "n": 1}
+
+
+def test_run_isolates_process_wide_ledger(tmp_path):
+    from routellm.cost import LEDGER
+
+    with LEDGER._lock:
+        saved = dict(LEDGER._totals)
+        LEDGER._totals.clear()
+    try:
+        LEDGER.record("prior-caller", "ep", 1, 1, 0.01)
+        out = _run(
+            tmp_path,
+            'from routellm.cost import LEDGER\nemit({"empty": not LEDGER.snapshot()})\n',
+        )
+        assert out["empty"] is True
+        assert ("prior-caller", "ep") in LEDGER.snapshot()
+    finally:
+        with LEDGER._lock:
+            LEDGER._totals.clear()
+            LEDGER._totals.update(saved)
