@@ -94,6 +94,9 @@ endpoint flips it.
 - [x] `python -m routellm.evals.endpoint_quality` writes that sidecar
       with `source: evals`, and `--capabilities` marks each score
       `(measured)` or `(manual)`
+- [x] the harness scores each reply against the GSM8K test split's
+      label with the benchmark's own answer extraction; a wrong reply,
+      or one with no number in it, counts as wrong
 
 ## E2E Tests
 
@@ -191,6 +194,15 @@ endpoint flips it.
 - `routellm/tests/test_endpoint_quality.py::test_load_sidecar_reads_the_documented_shape`
 - `routellm/tests/test_endpoint_quality.py::test_harness_writes_the_sidecar_shape`
 - `routellm/tests/test_endpoint_quality.py::test_harness_rejects_an_endpoint_the_config_does_not_carry`
+- `routellm/tests/test_endpoint_quality.py::test_harness_counts_a_wrong_answer_as_wrong`
+- `routellm/tests/test_endpoint_quality.py::test_harness_counts_a_reply_without_a_number_as_wrong`
+- `routellm/tests/test_endpoint_quality.py::test_harness_counts_a_right_answer_as_right`
+- `routellm/tests/test_endpoint_quality.py::test_harness_accuracy_is_the_share_of_right_answers`
+- `routellm/tests/test_endpoint_quality.py::test_harness_cli_writes_what_it_measured`
+- `routellm/tests/test_gsm8k_scoring.py::test_the_answer_is_the_last_number_in_the_reply`
+- `routellm/tests/test_gsm8k_scoring.py::test_a_reply_without_a_number_has_no_answer`
+- `routellm/tests/test_gsm8k_scoring.py::test_every_bundled_prompt_has_a_label`
+- `routellm/tests/test_gsm8k_scoring.py::test_rescoring_the_bundled_replies_gives_the_bundled_column_back`
 - `routellm/tests/test_endpoint_quality.py::test_matrix_marks_quality_measured_or_manual`
 - `routellm/tests/test_endpoint_quality.py::test_the_explain_cli_resolves_quality_from_against_the_config`
 - `routellm/tests/test_endpoint_quality.py::test_the_explain_cli_without_the_matrix_also_resolves_it`
