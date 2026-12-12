@@ -9,6 +9,7 @@ test is `test_the_startup_warm_up_leaves_nothing_for_the_first_call_to_load`
 in `test_ttft_cutoff.py`.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -190,6 +191,63 @@ def test_each_family_is_warmed_at_most_once_per_process(fresh):
     warmup.warm_providers([("ollama_chat/a", None), ("ollama_chat/b", "http://127.0.0.1:9")])
     warmup.warm_providers([("ollama_chat/c", None), ("ollama/d", None)])
     assert fresh == ["ollama_chat", "ollama"]
+
+
+def test_warm_up_runs_openai_path_at_most_once_per_process(fresh, monkeypatch):
+    import litellm
+
+    openai_calls = []
+
+    async def fake_acompletion(**kwargs):
+        openai_calls.append(kwargs["model"])
+
+        async def _chunks():
+            if False:
+                yield None
+
+        return _chunks()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    first = asyncio.run(warmup.warm_up([("ollama_chat/a", None)]))
+    assert isinstance(first, float) and first >= 0
+    assert openai_calls == ["openai/warm-up"]
+    assert fresh == ["ollama_chat"]
+
+    second = asyncio.run(warmup.warm_up([("ollama/b", None)]))
+    assert isinstance(second, float) and second >= 0
+    assert openai_calls == ["openai/warm-up"]
+    assert fresh == ["ollama_chat", "ollama"]
+
+    monkeypatch.setattr(warmup, "_warmed", set())
+    third = asyncio.run(warmup.warm_up())
+    assert isinstance(third, float) and third >= 0
+    assert openai_calls == ["openai/warm-up", "openai/warm-up"]
+
+
+def test_warm_up_does_not_retry_failed_openai_path_in_same_process(fresh, monkeypatch, caplog):
+    import litellm
+
+    openai_calls = []
+
+    async def boom(**kwargs):
+        openai_calls.append(kwargs["model"])
+        raise RuntimeError("openai warm-up boom")
+
+    monkeypatch.setattr(litellm, "acompletion", boom)
+    caplog.set_level(logging.WARNING, logger="routellm.warmup")
+
+    first = asyncio.run(warmup.warm_up([("ollama_chat/a", None)]))
+    assert first is None
+    assert openai_calls == ["openai/warm-up"]
+    assert fresh == ["ollama_chat"]
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+    second = asyncio.run(warmup.warm_up([("ollama/b", None)]))
+    assert isinstance(second, float) and second >= 0
+    assert openai_calls == ["openai/warm-up"]
+    assert fresh == ["ollama_chat", "ollama"]
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
 
 
 def test_an_unknown_family_is_skipped_silently(fresh, caplog):
