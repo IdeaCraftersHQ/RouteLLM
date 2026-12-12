@@ -194,6 +194,48 @@ emit({"sales": sales, "hr": hr, "code": last.json().get("code")})
     assert out["code"] == "quota_group_budget"
 
 
+# --- budget backstop: a usd budget cannot let unpriceable traffic through ----------------------------
+
+
+def test_a_usd_only_budget_refuses_an_endpoint_that_states_no_price(tmp_path):
+    out = access_run(
+        tmp_path,
+        """
+local = post("sales", "general")
+priced = post("sales", "cheap_dear")
+emit({"local": local.status_code, "body": local.json(), "priced": priced.status_code,
+      "hits": hits()})
+""",
+        {"groups": {"sales": {"budget": {"usd": 0.01, "final": True}}}},
+        groups=GROUPED,
+    )
+    assert out["local"] == 403 and out["priced"] == 200
+    assert out["hits"] == {"chat_cheap": 1}  # the unpriced local model never saw the request
+    assert "access:budget_unpriced" in json.dumps(out["body"])
+
+
+def test_a_requests_limit_beside_usd_counts_the_unpriced_traffic(tmp_path):
+    out = access_run(
+        tmp_path,
+        'emit({"c": [post("sales", "general").status_code for _ in range(4)]})',
+        {"groups": {"sales": {"budget": {"usd": 0.01, "requests": 2, "final": True}}}},
+        groups=GROUPED,
+    )
+    assert out["c"] == [200, 200, 429, 429]
+
+
+def test_a_free_endpoint_is_not_held_to_a_usd_only_budget(tmp_path):
+    endpoints = {**NEXT_ENDPOINTS, "gen_local": {**NEXT_ENDPOINTS["gen_local"], "free": True}}
+    out = access_run(
+        tmp_path,
+        'emit({"c": [post("sales", "general").status_code for _ in range(3)]})',
+        {"groups": {"sales": {"budget": {"usd": 0.01}}}},
+        groups=GROUPED,
+        endpoints=endpoints,
+    )
+    assert out["c"] == [200, 200, 200]
+
+
 # --- S4: one principal, several groups ---------------------------------------------------------------
 
 INTERN_SALES = {

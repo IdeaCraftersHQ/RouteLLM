@@ -265,17 +265,6 @@ def test_pin_a_free_endpoint_passes_any_price_ceiling(tmp_path):
 
 
 @slow
-def test_pin_a_usd_pool_never_stops_traffic_the_endpoint_cannot_price(tmp_path):
-    out = access_run(
-        tmp_path,
-        'emit({"c": [post("sales", "general").status_code for _ in range(6)]})',
-        {"groups": {"sales": {"budget": {"usd": 0.01, "final": True}}}},
-        groups=GROUPED,
-    )
-    assert out["c"] == [200] * 6
-
-
-@slow
 def test_pin_with_no_own_budget_an_exhausted_non_final_pool_blocks_its_members(tmp_path):
     out = access_run(
         tmp_path,
