@@ -31,6 +31,16 @@ dependencies = [
 	# CI runs both ends (.github/workflows/tests.yml); move the two
 	# together.
 	'litellm>=1.106.4,<1.107',
+	# Direct, though litellm already pulls both in: `routellm.usage_estimate`
+	# imports them to count tokens when an upstream reports none, and a
+	# litellm release that dropped either would otherwise break that at
+	# runtime. Tested range: the lower bound the version the suite ran
+	# against, the upper bound the first minor not yet vetted. tiktoken 0.14.0
+	# (MIT, openai/tiktoken, 2026-08-17) and tokenizers 0.23.3 (Apache-2.0,
+	# huggingface/tokenizers, 2026-10-09), both older than the 14-day
+	# release-age policy.
+	'tiktoken>=0.14.0,<0.15',
+	'tokenizers>=0.23.3,<0.24',
 	'x402[evm]>=2.0.0'
 ]
 
