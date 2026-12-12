@@ -141,7 +141,7 @@ class Harness:
                 if httpx.get(f"{self.base}/health", timeout=2).status_code == 200:
                     return
             except httpx.HTTPError:
-                time.sleep(0.3)
+                time.sleep(0.02)
         self.close()
         raise RuntimeError(f"server did not come up:\n{self.tail()}")
 

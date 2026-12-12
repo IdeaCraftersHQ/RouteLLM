@@ -14,6 +14,12 @@ themselves (see `test_config_discovery.py` and `test_config_cli.py`);
 those keep working unchanged.
 """
 
+import contextlib
+import os
+import shutil
+import stat
+from pathlib import Path
+
 import pytest
 
 import routellm.config as cfg
@@ -85,19 +91,72 @@ def pytest_runtest_setup(item):
         optional.check(group)
 
 
-@pytest.fixture(autouse=True)
-def _isolate_ambient_config(tmp_path_factory, monkeypatch):
-    """Point HOME, XDG_CONFIG_HOME and SYSTEM_PATH at empty temp dirs.
+def _make_writable(path: Path) -> None:
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return
+    if stat.S_ISLNK(mode):
+        return
+    needed = 0o700 if stat.S_ISDIR(mode) else 0o600
+    if (mode & needed) != needed:
+        with contextlib.suppress(OSError):
+            os.chmod(path, mode | needed)
 
-    Autouse, so a test never reads the developer's real config by
-    accident. `ROUTELLM_CONFIG` is cleared for the same reason.
-    """
+
+def _remove_entry(entry: os.DirEntry[str]) -> None:
+    path = Path(entry.path)
+    if entry.is_dir(follow_symlinks=False):
+        _make_writable(path)
+        for root, dirs, files in os.walk(path):
+            root_path = Path(root)
+            for name in dirs:
+                _make_writable(root_path / name)
+            for name in files:
+                _make_writable(root_path / name)
+        shutil.rmtree(path)
+    else:
+        _make_writable(path)
+        path.unlink(missing_ok=True)
+
+
+def _reset_ambient_dir(directory: Path) -> None:
+    try:
+        mode = os.lstat(directory).st_mode
+    except FileNotFoundError:
+        directory.mkdir(parents=True, exist_ok=True)
+        return
+    if not stat.S_ISDIR(mode):
+        directory.unlink()
+        directory.mkdir(parents=True, exist_ok=True)
+        return
+    if (mode & 0o700) != 0o700:
+        os.chmod(directory, mode | 0o700)
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            _remove_entry(entry)
+
+
+@pytest.fixture(scope="session")
+def _ambient_dirs(tmp_path_factory):
+    """Session-scoped empty directories for ambient config isolation."""
     base = tmp_path_factory.mktemp("ambient")
     home = base / "home"
     xdg = base / "xdgconf"
     system = base / "etc" / "routellm" / "config.yaml"
     for directory in (home, xdg, system.parent):
         directory.mkdir(parents=True, exist_ok=True)
+    return home, xdg, system
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ambient_config(_ambient_dirs, monkeypatch):
+    """Point HOME, XDG_CONFIG_HOME and SYSTEM_PATH at empty temp dirs.
+
+    Autouse, so a test never reads the developer's real config by
+    accident. `ROUTELLM_CONFIG` is cleared for the same reason.
+    """
+    home, xdg, system = _ambient_dirs
 
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
@@ -109,7 +168,11 @@ def _isolate_ambient_config(tmp_path_factory, monkeypatch):
     # the monkeypatch above reaches in-process callers only; a
     # subprocess still stats the real /etc path, which is absent on
     # every machine this runs on and is skipped as a missing layer.
-    yield
+    try:
+        yield
+    finally:
+        for directory in (home, xdg, system.parent):
+            _reset_ambient_dir(directory)
 
 
 @pytest.fixture

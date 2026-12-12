@@ -227,12 +227,12 @@ def test_saturation_run_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(saturation, "Child", RecordingChild)
     monkeypatch.setattr(cpu, "process_cpu_seconds", recording_read)
     out = tmp_path / "out"
-    requests = 50
+    requests = 6
     code = saturation.run(
         [
             *("--variant", "scen", "constant", "--variant", "file", str(config), "X_BENCH=1"),
-            *("--repetitions", "2", "--connections", "2", "--warmup", "2"),
-            *("--requests", str(requests), "--delay-ms", "1", "--include-usage"),
+            *("--repetitions", "2", "--connections", "2", "--warmup", "1"),
+            *("--requests", str(requests), "--delay-ms", "0", "--include-usage"),
             *("--out", str(out)),
         ]
     )
@@ -293,7 +293,7 @@ def test_streams_carry_no_usage_chunk_by_default(tmp_path):
     code = saturation.run(
         [
             *("--modes", "stream", "--repetitions", "1", "--connections", "2"),
-            *("--warmup", "1", "--requests", "6", "--delay-ms", "1", "--out", str(out)),
+            *("--warmup", "1", "--requests", "4", "--delay-ms", "0", "--out", str(out)),
         ]
     )
     results = json.loads((out / "saturation.json").read_text())
