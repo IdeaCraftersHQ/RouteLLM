@@ -1,25 +1,45 @@
 """Audit events through the real app: one per request, never any content.
 
-The server keeps its controller and other request state at module
-level, so one process serves one app: each case runs in a subprocess
-against local fake upstreams and prints one JSON line.
+Cases run in process through `create_app` and `TestClient` against local
+fake upstreams, restoring module and process state after every call.
+Fresh-interpreter import-isolation tests use `_run_subproc`.
 """
 
 import hashlib
 import hmac
 import json
+import os
+import random
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from routellm.routers.base import Router
+from routellm.routers.routers import ROUTER_CLS
 from routellm.tests.audit_fixture import HMAC_KEY, audit_section
 from routellm.tests.subproc import SUBPROCESS_TIMEOUT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KEY_A, KEY_B = "sk-test-aaaa", "sk-test-bbbb"
 CANARY = "CANARY-7f3a91"
+
+_MISSING = object()
+
+
+class _InProcRandomRouter(Router):
+    """Real `Router` subclass for in-process runs, bypassing conftest's stub."""
+
+    NO_PARALLEL = True
+
+    def calculate_strong_win_rate(self, prompt):
+        return random.random()
+
+    def __str__(self):
+        return "random"
+
 
 _PREAMBLE = """
 import json, os, sys
@@ -76,18 +96,15 @@ def prompt_hmac(text):
     return hmac.new(HMAC_KEY.encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
-def _run(
+def _build_extra(
     tmp_path,
-    body,
     *,
     policy=True,
     auth=True,
     audit=True,
     policy_extra=None,
     config_extra=None,
-    expect_ok=True,
     keys_text=None,
-    ep_extra=None,
 ):
     extra = {}
     if auth:
@@ -129,6 +146,31 @@ keys:
         extra["audit"] = audit_section(tmp_path)
     extra["cache"] = {"enabled": True, "db_path": str(tmp_path / "cache.db")}
     extra.update(config_extra or {})
+    return extra, audit_path
+
+
+def _run_subproc(
+    tmp_path,
+    body,
+    *,
+    policy=True,
+    auth=True,
+    audit=True,
+    policy_extra=None,
+    config_extra=None,
+    expect_ok=True,
+    keys_text=None,
+    ep_extra=None,
+):
+    extra, audit_path = _build_extra(
+        tmp_path,
+        policy=policy,
+        auth=auth,
+        audit=audit,
+        policy_extra=policy_extra,
+        config_extra=config_extra,
+        keys_text=keys_text,
+    )
     preamble = _PREAMBLE.format(
         config=str(tmp_path / "config.json"),
         extra=extra,
@@ -157,6 +199,174 @@ keys:
     assert result.returncode == 0, result.stderr[-3000:]
     line = next(ln for ln in reversed(result.stdout.splitlines()) if "@@RESULT@@" in ln)
     return json.loads(line.split("@@RESULT@@", 1)[1])
+
+
+def _run(
+    tmp_path,
+    body,
+    *,
+    policy=True,
+    auth=True,
+    audit=True,
+    policy_extra=None,
+    config_extra=None,
+    expect_ok=True,
+    keys_text=None,
+    ep_extra=None,
+    setup="",
+):
+    from fastapi.testclient import TestClient
+
+    import routellm.openai_server as server
+    from routellm import controller, telemetry
+    from routellm.tests.fake_upstream import FakeUpstream
+
+    extra, audit_path = _build_extra(
+        tmp_path,
+        policy=policy,
+        auth=auth,
+        audit=audit,
+        policy_extra=policy_extra,
+        config_extra=config_extra,
+        keys_text=keys_text,
+    )
+    config_path = tmp_path / "config.json"
+
+    old_env = os.environ.copy()
+    old_argv = list(sys.argv)
+    old_cwd = os.getcwd()
+    old_random_router = ROUTER_CLS.get("random", _MISSING)
+    old_acompletion = controller.acompletion
+    old_assemble_stream = controller.assemble_stream
+    old_exporter = telemetry._exporter
+    old_warm_providers = server.warm_providers
+    old_app = getattr(server, "app", _MISSING)
+    old_policy = server.POLICY
+    old_args = server.args
+
+    up_a = None
+    up_b = None
+    try:
+        os.environ["HOME"] = str(tmp_path)
+        os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+        os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+        os.environ["FAKE_KEY"] = "sk-fake"
+        os.environ["ROUTELLM_SYSTEM_CONFIG"] = str(config_path)
+        os.environ.pop("ROUTELLM_CONFIG", None)
+        sys.argv = ["x", "--routers", "random"]
+        os.chdir(REPO_ROOT)
+        ROUTER_CLS["random"] = _InProcRandomRouter
+
+        up_a, up_b = FakeUpstream("A"), FakeUpstream("B")
+        ep_map = ep_extra or {}
+
+        def ep(name, up):
+            return {
+                "model": "openai/model-" + name,
+                "api_base": up.base,
+                "api_key_env": "FAKE_KEY",
+                "tags": ["local", "jur:ca"],
+                "extra": {"max_retries": 0},
+                **ep_map.get(name, {}),
+            }
+
+        cfg = {
+            "endpoints": {"a": ep("a", up_a), "b": ep("b", up_b)},
+            "tiers": {
+                "default": {"router": "random", "threshold": 0.0, "strong": "a", "weak": "b"},
+                "extra": {"router": "random", "threshold": 0.0, "strong": "a", "weak": "b"},
+            },
+            "comparison": {"enabled": True, "compare_allowed_models": ["a", "b"]},
+        }
+        cfg.update(extra)
+        config_path.write_text(json.dumps(cfg))
+
+        audit_str = str(audit_path)
+        prompt = f"{CANARY} please summarise"
+        messages = [{"role": "user", "content": prompt}]
+        req_body = {"model": "default", "messages": messages, "user": f"{CANARY}-user"}
+        emitted = []
+
+        def H(key, **h):
+            return {"Authorization": "Bearer " + key, **h}
+
+        def events():
+            try:
+                return [json.loads(x) for x in Path(audit_str).read_text().splitlines()]
+            except FileNotFoundError:
+                return []
+
+        def emit(obj):
+            emitted.append(json.loads(json.dumps(obj)))
+
+        ns = {
+            "__name__": "__main__",
+            "json": json,
+            "os": os,
+            "sys": sys,
+            "FakeUpstream": FakeUpstream,
+            "A": up_a,
+            "B": up_b,
+            "EP_EXTRA": ep_map,
+            "server": server,
+            "TestClient": TestClient,
+            "AUDIT": audit_str,
+            "PROMPT": prompt,
+            "MESSAGES": messages,
+            "BODY": req_body,
+            "H": H,
+            "events": events,
+            "emit": emit,
+        }
+
+        try:
+            if setup:
+                exec(compile(setup, "<audit-harness-setup>", "exec"), ns)
+            server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+            with TestClient(server.app, raise_server_exceptions=False) as client:
+                server.CONTROLLER.resilience.config.max_retries = 0
+                server.CONTROLLER.resilience.config.timeout_ms = 600_000
+                ns["client"] = client
+                exec(compile(body, "<audit-harness-body>", "exec"), ns)
+        except BaseException as exc:
+            if not expect_ok:
+                return SimpleNamespace(
+                    returncode=1,
+                    stdout="",
+                    stderr=f"{type(exc).__name__}: {exc}",
+                )
+            raise
+
+        if not expect_ok:
+            stdout = "".join(f"@@RESULT@@{json.dumps(item)}\n" for item in emitted)
+            return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+        assert emitted, "test body never called emit()"
+        return emitted[-1]
+    finally:
+        for up in (up_a, up_b):
+            if up is not None:
+                up.server.shutdown()
+                up.server.server_close()
+        telemetry.shutdown()
+        if old_random_router is _MISSING:
+            ROUTER_CLS.pop("random", None)
+        else:
+            ROUTER_CLS["random"] = old_random_router
+        controller.acompletion = old_acompletion
+        controller.assemble_stream = old_assemble_stream
+        telemetry._exporter = old_exporter
+        server.warm_providers = old_warm_providers
+        if old_app is _MISSING:
+            if hasattr(server, "app"):
+                delattr(server, "app")
+        else:
+            server.app = old_app
+        server.POLICY = old_policy
+        server.args = old_args
+        os.chdir(old_cwd)
+        sys.argv[:] = old_argv
+        os.environ.clear()
+        os.environ.update(old_env)
 
 
 def by_status(out):
