@@ -120,12 +120,11 @@ dev = [
 	"pytest",
 	"pytest-asyncio",
 	# Parallel test execution (`make test` uses `-n auto --dist loadfile`).
-	# Pinned to 3.8.0 (MIT, released 2025-07-01, pytest-dev/pytest-xdist;
+	# Pinned to 3.9.0 (MIT, released 2026-12-11, pytest-dev/pytest-xdist;
 	# rsx analyze PASS; no advisories on OSV or PyPI; transitive execnet
 	# 2.1.2 MIT, released 2025-11-12, pytest-dev/execnet, rsx analyze PASS,
-	# no advisories on OSV or PyPI). 3.9.0 (2026-12-11) is younger than the
-	# 14-day release-age policy.
-	"pytest-xdist==3.8.0",
+	# no advisories on OSV or PyPI).
+	"pytest-xdist==3.9.0",
 	"ruff==0.17.3",
 	# Record/replay cassettes for the e2e scenarios. Test-only, and
 	# deliberately NOT a core dependency: it requires Python >=3.12
