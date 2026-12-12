@@ -30,6 +30,7 @@ from typing import Any
 import yaml
 
 from routellm.config import ConfigError, load_config
+from routellm.evals import routing_scores
 from routellm.evals.outcomes import OutcomeError, OutcomeSet, parse_outcomes
 from routellm.evals.routing_import import add_import_parser, run_import
 from routellm.evals.routing_render import dump_json, render_text
@@ -107,6 +108,7 @@ def _parser() -> argparse.ArgumentParser:
     rep.add_argument("--gate", choices=("beats-mix",), default=None, help="exit 1 if it does not")
     rep.add_argument("--stamp", action="store_true", help="add a timestamp to the report")
     add_import_parser(sub)
+    routing_scores.add_parser(sub)
     return parser
 
 
@@ -265,7 +267,13 @@ def main(argv: list[str] | None = None) -> int:
     """Run the CLI and return its exit code."""
     args = _parser().parse_args(argv)
     try:
-        return run_import(args) if args.command == "import" else _report(args)
+        if args.command == "import":
+            return run_import(args)
+        if args.command == "score-routers":
+            outcomes, _ = _read_outcomes(args.outcomes)
+            config = config_from_loaded(load_config(explicit=args.config))
+            return routing_scores.run(args, outcomes, config)
+        return _report(args)
     except (_Refused, ConfigError, OutcomeError, ReplayError, ValueError, OSError) as exc:
         print(f"error: {_one_line(exc)}", file=sys.stderr)
         return 2
