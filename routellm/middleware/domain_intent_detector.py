@@ -15,7 +15,6 @@ import logging
 import os
 
 import numpy as np
-from sklearn.metrics.pairwise import cosine_similarity
 
 from routellm.middleware.intent_calls import PROVIDER_ERRORS, unavailable
 from routellm.middleware.intent_model_selector import IntentModelMapping
@@ -287,6 +286,8 @@ class DomainIntentDetector:
                 self._update_intent_embeddings(intent)
             if any(v.shape[0] != width for vs in self.intent_embeddings.values() for v in vs):
                 raise _unavailable("embedding width changed")
+
+        from sklearn.metrics.pairwise import cosine_similarity
 
         intent_scores = {}
         for intent, embeddings in self.intent_embeddings.items():

@@ -63,6 +63,7 @@ def test_server_routes_a_random_router_request_without_the_ml_stack(tmp_path):
     body = f"""
 import json, sys
 from unittest.mock import MagicMock
+BLOCKED = BLOCKED + ("pandas", "sklearn", "scipy")
 sys.argv = ["x", "--config", {str(config)!r}, "--routers", "random"]
 import routellm.openai_server as server
 server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
@@ -111,6 +112,22 @@ print(sorted(ROUTER_CLS))
     assert result.returncode == 0, result.stderr
     for name in ("bert", "causal_llm", "mf", "random", "sw_ranking"):
         assert name in result.stdout
+
+
+def test_routers_and_server_do_not_load_pandas_sklearn_or_scipy(tmp_path):
+    body = """
+import json, sys
+DATA_STACK = ("pandas", "sklearn", "scipy")
+BLOCKED = BLOCKED + DATA_STACK
+import routellm.routers.routers
+import routellm.openai_server
+loaded = sorted(m for m in sys.modules if m.split(".")[0] in BLOCKED)
+print(json.dumps({"loaded": loaded}))
+"""
+    result = _spawn(tmp_path, body)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload["loaded"] == []
 
 
 @pytest.mark.parametrize(

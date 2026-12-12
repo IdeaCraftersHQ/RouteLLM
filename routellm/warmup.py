@@ -219,35 +219,41 @@ def warm_providers(models: Iterable[tuple[str, str | None]]) -> float:
 async def warm_up(models: Iterable[tuple[str, str | None]] = ()) -> float | None:
     """Run one in-process streamed completion through litellm, then warm `models`' families.
 
-    `models` are the configured endpoints' `(model, api_base)`; their
-    families are warmed in a worker thread by `warm_providers`.
-    Returns the seconds it took, or None when the OpenAI-path call
-    failed. A failure is logged and never raised: warming is an
-    optimisation, and a server without it still serves.
+    Each family, including OpenAI's path, is warmed at most once per
+    process (failed or not). `models` are the configured endpoints'
+    `(model, api_base)`; their families are warmed in a worker thread by
+    `warm_providers`. Returns the seconds it took, or None when the
+    OpenAI-path call failed. A failure is logged and never raised:
+    warming is an optimisation, and a server without it still serves.
     """
     started = time.monotonic()
     ok = True
-    try:
-        import httpx
-        from litellm import acompletion
-        from openai import AsyncOpenAI
+    with _lock:
+        warm_openai = "openai" not in _warmed
+        if warm_openai:
+            _warmed.add("openai")
+    if warm_openai:
+        try:
+            import httpx
+            from litellm import acompletion
+            from openai import AsyncOpenAI
 
-        transport = httpx.MockTransport(_answer)
-        async with httpx.AsyncClient(transport=transport) as http:
-            client = AsyncOpenAI(api_key="warm-up", base_url=_BASE, http_client=http)
-            stream = await acompletion(
-                model="openai/warm-up",
-                messages=_MESSAGES,
-                stream=True,
-                client=client,
-                api_key="warm-up",
-                api_base=_BASE,
-            )
-            async for _ in stream:
-                pass
-    except Exception as exc:
-        logger.warning("litellm warm-up failed; the first request pays it: %s", exc)
-        ok = False
+            transport = httpx.MockTransport(_answer)
+            async with httpx.AsyncClient(transport=transport) as http:
+                client = AsyncOpenAI(api_key="warm-up", base_url=_BASE, http_client=http)
+                stream = await acompletion(
+                    model="openai/warm-up",
+                    messages=_MESSAGES,
+                    stream=True,
+                    client=client,
+                    api_key="warm-up",
+                    api_base=_BASE,
+                )
+                async for _ in stream:
+                    pass
+        except Exception as exc:
+            logger.warning("litellm warm-up failed; the first request pays it: %s", exc)
+            ok = False
     models = list(models)
     if models:
         await asyncio.to_thread(warm_providers, models)
