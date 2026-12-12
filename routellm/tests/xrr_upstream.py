@@ -87,8 +87,17 @@ def _ollama_show(body: dict) -> dict:
     }
 
 
+def _count_tokens(body: dict) -> dict:
+    """Only the count: nothing else of the answer is kept."""
+    return {"input_tokens": body["input_tokens"]}
+
+
 #: Recorded answers rewritten before they are kept, by request path.
-SCRUB_ANSWERS = {"/api/show": _ollama_show}
+SCRUB_ANSWERS = {"/api/show": _ollama_show, "/v1/messages/count_tokens": _count_tokens}
+
+#: Response headers kept for these paths (the rest, request ids and the
+#: like, are dropped when recording).
+KEEP_HEADERS = {"/v1/messages/count_tokens": ("Content-Type",)}
 
 
 # -- the binary ---------------------------------------------------------------
@@ -300,6 +309,12 @@ class XrrUpstream:
             doc = yaml.safe_load(resp.read_text(encoding="utf-8"))
             body = json.loads(doc["payload"]["body"])
             doc["payload"]["body"] = json.dumps(scrub(body), separators=(",", ":"))
+            keep = KEEP_HEADERS.get(path)
+            if keep is not None:
+                headers = doc["payload"].get("headers") or {}
+                doc["payload"]["headers"] = {
+                    k: v for k, v in headers.items() if k.lower() in {h.lower() for h in keep}
+                }
             resp.write_text(
                 yaml.safe_dump(doc, sort_keys=False, width=1 << 20, allow_unicode=True),
                 encoding="utf-8",

@@ -404,6 +404,35 @@ class Ledger:
                 estimators=tuple(sorted({*old.estimators, *names})),
             )
 
+    def record_correction(
+        self,
+        principal: str | None,
+        endpoint: str | None,
+        tokens_in: int,
+        cost_usd: float,
+        *,
+        estimator: str,
+        **_: Any,
+    ) -> None:
+        """Adjust `(principal, endpoint)` by a delta: no request, no `estimated` count.
+
+        The exact prompt count of an estimate already recorded, which the
+        estimator named here (`provider_api`) learned later. Both deltas
+        may be negative.
+        """
+        key = (principal, endpoint)
+        with self._lock:
+            old = self._totals.get(key) or LedgerEntry()
+            self._totals[key] = LedgerEntry(
+                requests=old.requests,
+                tokens_in=old.tokens_in + tokens_in,
+                tokens_out=old.tokens_out,
+                cost_usd=old.cost_usd + cost_usd,
+                unpriced=old.unpriced,
+                estimated=old.estimated,
+                estimators=tuple(sorted({*old.estimators, estimator})),
+            )
+
     def snapshot(self) -> dict[tuple[str | None, str | None], LedgerEntry]:
         """Return a copy of the totals, keyed by `(principal, endpoint)`."""
         with self._lock:
@@ -426,6 +455,7 @@ def _charge(
     input_text: str | None = None,
     output_text: str | None = None,
     served: bool = True,
+    input_body: Mapping[str, Any] | None = None,
 ):
     hidden = getattr(res, "_hidden_params", None)
     hidden = hidden if isinstance(hidden, dict) else {}
@@ -444,6 +474,7 @@ def _charge(
             served=served,
             cached=cached,
             cache=cache,
+            input_body=input_body,
         )
     estimator = None
     if settled is not None:
@@ -463,8 +494,9 @@ def _charge(
     credential = hidden.get("routellm_credential")
     extra = {"estimator": estimator} if estimator else {}
     record_with_facts = getattr(ledger, "record_with_facts", None)
+    at = None
     if record_with_facts is not None:
-        record_with_facts(
+        at = record_with_facts(
             principal,
             endpoint,
             tokens_in,
@@ -476,6 +508,23 @@ def _charge(
         )
     else:
         ledger.record(principal, endpoint, tokens_in, tokens_out, fields["cost_usd"], **extra)
+    if settled is not None and settled.pending is not None:
+        correct = getattr(ledger, "record_correction", None)
+
+        def apply(delta_in: int, delta_cost: float, name: str) -> None:
+            correct(
+                principal,
+                endpoint,
+                delta_in,
+                delta_cost,
+                estimator=name,
+                provider=provider,
+                credential=credential,
+                at=at,
+            )
+
+        if correct is not None:
+            estimation.refine(settled, host, apply)
     return fields, tokens_in, tokens_out
 
 
@@ -495,6 +544,7 @@ def charge_response(
     *,
     ledger: Ledger = LEDGER,
     input_text: str | None = None,
+    input_body: Mapping[str, Any] | None = None,
 ) -> dict[str, float | None]:
     """Price a whole response, record it on `ledger`, return its cost fields.
 
@@ -519,6 +569,7 @@ def charge_response(
         ledger,
         cache_usage(usage),
         input_text=input_text,
+        input_body=input_body,
     )
     return fields
 
@@ -531,6 +582,7 @@ def stream_charger(
     *,
     ledger: Ledger = LEDGER,
     input_text: str | None = None,
+    input_body: Mapping[str, Any] | None = None,
 ) -> Callable[[str, str | None, Any, Any], None]:
     """Return a stream-end callback that prices the stream, then calls `then`.
 
@@ -557,6 +609,7 @@ def stream_charger(
             input_text=input_text,
             output_text=output_text,
             served=outcome == "served",
+            input_body=input_body,
         )
         if then is not None:
             then(outcome, reason, tokens_in, tokens_out, **cache_tokens(usage), **extra, **fields)

@@ -270,123 +270,14 @@ def test_hf_tokenizer_path_resolves_against_the_config_layer(tmp_path):
     assert seen == [("usage_estimator.tokenizer", "tokenizer.json")]
 
 
-class _FakeAnthropic:
-    """A loopback `count_tokens` endpoint: records each call, answers `reply` or `status`."""
-
-    def __init__(self, reply=77, status=200, delay=0.0):
-        import json
-        import threading
-        import time
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        self.calls, outer = [], self
-        self.reply, self.status, self.delay = reply, status, delay
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-                outer.calls.append((self.path, dict(self.headers), body))
-                time.sleep(outer.delay)
-                data = json.dumps({"input_tokens": outer.reply}).encode()
-                self.send_response(outer.status)
-                self.send_header("content-length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def close(self):
-        self.server.shutdown()
-
-
-@pytest.fixture
-def anthropic(monkeypatch):
-    monkeypatch.setenv("FAKE_ANTHROPIC_KEY", "sk-ant-fake")
-    fake = _FakeAnthropic()
-    yield fake
-    fake.close()
-
-
-def _anthropic_host(fake, **spec):
-    endpoints = EndpointRegistry.from_config(
-        {
-            "endpoints": {
-                "a": {
-                    "model": "anthropic/claude-test",
-                    "api_base": fake.base,
-                    "api_key_env": "FAKE_ANTHROPIC_KEY",
-                    "price": {"input": 1.0, "output": 2.0},
-                }
-            },
-            "tiers": {"default": {"router": "random", "strong": "a", "weak": "a"}},
-        }
-    )
-    host = SimpleNamespace(endpoints=endpoints, _catalog_records={}, default_model_pair=None)
-    host.usage_estimation = UsageEstimation.build(
-        "estimate", UsageEstimatorSpec(type="provider_api", **spec), endpoints
-    )
-    return host
-
-
-def test_provider_api_uses_the_exact_count_the_provider_returns(anthropic):
-    anthropic.reply = 77
-    _, entry = _charge(_anthropic_host(anthropic), "a")
-    assert entry.tokens_in == 77  # not the 5 tiktoken would say
-    assert entry.tokens_out == 2  # the answer is counted locally
-    assert entry.estimators == ("provider_api", "tiktoken")
-    (path, _headers, body) = anthropic.calls[0]
-    assert path == "/v1/messages/count_tokens"
-    assert body["model"] == "claude-test"
-    assert body["messages"] == [{"role": "user", "content": "Say hi to the world"}]
-
-
-def test_provider_api_sends_the_endpoints_own_credential(anthropic):
-    _charge(_anthropic_host(anthropic), "a")
-    headers = {k.lower(): v for k, v in anthropic.calls[0][1].items()}
-    assert headers["x-api-key"] == "sk-ant-fake"
-    assert headers["anthropic-version"] == "2023-06-01"
-
-
-@pytest.mark.parametrize("status", [500, 429])
-def test_provider_api_falls_back_to_the_local_count_on_an_error(anthropic, caplog, status):
-    anthropic.status = status
-    host = _anthropic_host(anthropic)
-    with caplog.at_level(logging.WARNING, logger="routellm.usage_estimate"):
-        _, first = _charge(host, "a")
-        _, second = _charge(host, "a")
-    assert first.tokens_in == 5 and first.estimators == ("tiktoken",)
-    assert second.tokens_in == 5
-    assert len([r for r in caplog.records if "provider_api" in r.getMessage()]) == 1
-
-
-def test_provider_api_falls_back_when_the_call_times_out(anthropic):
-    anthropic.delay = 1.0
-    _, entry = _charge(_anthropic_host(anthropic, timeout_ms=100), "a")
-    assert entry.tokens_in == 5 and entry.estimators == ("tiktoken",)
-
-
-def test_provider_api_falls_back_when_the_credential_is_unset(anthropic, monkeypatch):
-    host = _anthropic_host(anthropic)
-    monkeypatch.delenv("FAKE_ANTHROPIC_KEY")
-    _, entry = _charge(host, "a")
-    assert entry.tokens_in == 5 and anthropic.calls == []
-
-
-def test_provider_api_refuses_startup_for_another_provider(anthropic):
+def test_provider_api_refuses_startup_for_another_provider():
     spec = UsageEstimatorSpec(type="provider_api")
     endpoints = _registry({"b": {"usage_estimator": {"type": "provider_api"}}})
     with pytest.raises(ConfigError, match=r"anthropic.*'b'.*'openai'"):
         UsageEstimation.build("estimate", spec, endpoints)
 
 
-def test_provider_api_as_the_default_counts_only_for_anthropic_endpoints(anthropic):
-    host = _anthropic_host(anthropic)
-    assert host.usage_estimation.policy == "estimate"  # builds with the other-provider rule
+def test_provider_api_as_the_default_counts_only_for_anthropic_endpoints():
     spec = UsageEstimatorSpec(type="provider_api")
     UsageEstimation.build("estimate", spec, _registry())  # openai endpoints count locally
 

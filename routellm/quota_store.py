@@ -74,9 +74,9 @@ CREATE TABLE IF NOT EXISTS rate_window (
 _CHARGE_USER = """
 INSERT INTO usage (
     principal, period, requests, tokens_in, tokens_out, cost_usd, unpriced, estimated
-) VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (principal, period) DO UPDATE SET
-    requests = requests + 1,
+    requests = requests + excluded.requests,
     tokens_in = tokens_in + excluded.tokens_in,
     tokens_out = tokens_out + excluded.tokens_out,
     cost_usd = cost_usd + excluded.cost_usd,
@@ -87,9 +87,9 @@ ON CONFLICT (principal, period) DO UPDATE SET
 _CHARGE_GROUP = """
 INSERT INTO group_usage (
     group_name, period, requests, tokens_in, tokens_out, cost_usd, unpriced, estimated
-) VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (group_name, period) DO UPDATE SET
-    requests = requests + 1,
+    requests = requests + excluded.requests,
     tokens_in = tokens_in + excluded.tokens_in,
     tokens_out = tokens_out + excluded.tokens_out,
     cost_usd = cost_usd + excluded.cost_usd,
@@ -101,11 +101,11 @@ _RECORD_SPEND = """
 INSERT INTO spend_ledger (
     period, principal, kind, groups_csv, provider, credential, endpoint,
     requests, tokens_in, tokens_out, cost_usd, unpriced, estimated, estimator
-) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (period, principal, provider, credential, endpoint) DO UPDATE SET
     kind = CASE WHEN excluded.kind <> '' THEN excluded.kind ELSE kind END,
     groups_csv = CASE WHEN excluded.groups_csv <> '' THEN excluded.groups_csv ELSE groups_csv END,
-    requests = requests + 1,
+    requests = requests + excluded.requests,
     tokens_in = tokens_in + excluded.tokens_in,
     tokens_out = tokens_out + excluded.tokens_out,
     cost_usd = cost_usd + excluded.cost_usd,
@@ -276,14 +276,16 @@ class QuotaStore:
         cost_usd: float | None,
         *,
         estimated: bool = False,
+        requests: int = 1,
     ) -> None:
-        """Add one answered request to `principal`'s counters for `period`."""
+        """Add one answered request (`requests=0`: a correction) to `principal`'s counters."""
         unpriced = int(cost_usd is None)
         self._run(
             _CHARGE_USER,
             (
                 principal,
                 period,
+                requests,
                 tokens_in or 0,
                 tokens_out or 0,
                 cost_usd or 0.0,
@@ -301,14 +303,16 @@ class QuotaStore:
         cost_usd: float | None,
         *,
         estimated: bool = False,
+        requests: int = 1,
     ) -> None:
-        """Add one answered request to `group_name`'s pool counters for `period`."""
+        """Add one answered request (`requests=0`: a correction) to `group_name`'s pool."""
         unpriced = int(cost_usd is None)
         self._run(
             _CHARGE_GROUP,
             (
                 group_name,
                 period,
+                requests,
                 tokens_in or 0,
                 tokens_out or 0,
                 cost_usd or 0.0,
@@ -331,10 +335,15 @@ class QuotaStore:
         tokens_out: int | None = None,
         cost_usd: float | None = None,
         estimator: str | None = None,
+        requests: int = 1,
+        estimated: bool | None = None,
     ) -> None:
         """Atomically upsert one completed call into `spend_ledger`.
 
-        `estimator` is set when the gateway counted the tokens itself.
+        `estimator` is set when the gateway counted the tokens itself;
+        `estimated` (default: whether `estimator` is set) says whether the
+        call counts as estimated. A correction passes `requests=0` and
+        `estimated=False`.
         """
         groups_csv = ",".join(sorted({g for g in groups if g}))
         unpriced = int(cost_usd is None)
@@ -348,11 +357,12 @@ class QuotaStore:
                 provider or "",
                 credential or "",
                 endpoint or "",
+                requests,
                 tokens_in or 0,
                 tokens_out or 0,
                 cost_usd or 0.0,
                 unpriced,
-                int(bool(estimator)),
+                int(bool(estimator) if estimated is None else estimated),
                 estimator or "",
             ),
         )

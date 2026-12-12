@@ -158,6 +158,7 @@ class _Charging:
         if not provider and not credential:
             provider, credential = _endpoint_facts(self._endpoints, endpoint)
         who = self._principal_obj if self._principal_obj is not None else principal
+        at = self._quota.clock()
         self._quota.charge(
             who,
             tokens_in,
@@ -170,6 +171,41 @@ class _Charging:
             resolved_access=self._resolved_access,
             reserved_tokens=self._reserved_tokens,
             admit_minute=self._admit_minute,
+            at=at,
+        )
+        return at
+
+    def record_correction(
+        self,
+        principal,
+        endpoint,
+        tokens_in,
+        cost_usd,
+        *,
+        estimator: str,
+        provider: str | None = None,
+        credential: str | None = None,
+        at: float | None = None,
+    ) -> None:
+        """Adjust an estimate recorded at `at`: the same pools and periods, no request."""
+        self._ledger.record_correction(
+            principal, endpoint, tokens_in, cost_usd, estimator=estimator
+        )
+        if not provider and not credential:
+            provider, credential = _endpoint_facts(self._endpoints, endpoint)
+        who = self._principal_obj if self._principal_obj is not None else principal
+        self._quota.charge(
+            who,
+            tokens_in,
+            0,
+            cost_usd,
+            endpoint=endpoint,
+            provider=provider,
+            credential=credential,
+            estimator=estimator,
+            resolved_access=self._resolved_access,
+            at=at,
+            correction=True,
         )
 
     def snapshot(self):
@@ -342,12 +378,19 @@ class Quota:
         admit_minute: int | None = None,
         record_spend: bool = True,
         estimator: str | None = None,
+        at: float | None = None,
+        correction: bool = False,
     ) -> None:
         """Record one answered request against user, group pools, spend ledger, and TPM.
 
         `estimator` is set when the gateway counted the tokens itself
         because the upstream reported none; the counters and the ledger
         row note it.
+
+        `at` pins the instant that picks each budget period (a correction
+        lands in the period of the entry it adjusts). `correction` adds
+        the deltas only: no request, not counted estimated, no TPM
+        reconcile.
 
         A store failure is logged, never raised: the answer has already
         been produced and is not withheld for it.
@@ -360,7 +403,7 @@ class Quota:
         if limits is None and resolved is None and not self.track_spend:
             return
 
-        now = self.clock()
+        now = self.clock() if at is None else at
         user_periods: set[str] = set()
         if limits is not None:
             user_periods.add(limits.budget_period)
@@ -385,7 +428,8 @@ class Quota:
                     tokens_in,
                     tokens_out,
                     cost_usd,
-                    estimated=bool(estimator),
+                    estimated=bool(estimator) and not correction,
+                    requests=0 if correction else 1,
                 )
             for g_name, periods in group_periods.items():
                 for p_name in sorted(periods):
@@ -395,7 +439,8 @@ class Quota:
                         tokens_in,
                         tokens_out,
                         cost_usd,
-                        estimated=bool(estimator),
+                        estimated=bool(estimator) and not correction,
+                        requests=0 if correction else 1,
                     )
             if record_spend and (self.track_spend or resolved is not None):
                 self.store.record_spend(
@@ -410,9 +455,11 @@ class Quota:
                     tokens_out=tokens_out,
                     cost_usd=cost_usd,
                     estimator=estimator,
+                    requests=0 if correction else 1,
+                    estimated=bool(estimator) and not correction,
                 )
             rl = resolved.rate_limit if resolved is not None else None
-            if rl is not None and rl.tpm is not None:
+            if rl is not None and rl.tpm is not None and not correction:
                 actual = (tokens_in or 0) + (tokens_out or 0)
                 now_minute = int(now // 60)
                 if admit_minute is not None and admit_minute == now_minute:
