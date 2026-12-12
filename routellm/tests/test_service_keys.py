@@ -128,6 +128,7 @@ def test_static_keys_reject_invalid_group_names(tmp_path, bad_groups):
 keys:
   - key_sha256: "{_sha("k1")}"
     principal: u1
+    kind: user
     groups: {bad_groups}
 """
     )
@@ -142,6 +143,7 @@ def test_static_keys_reject_invalid_client_group_names_and_bad_kind(tmp_path):
 keys:
   - key_sha256: "{_sha("k1")}"
     principal: proxy
+    kind: user
     client_header: X-Client
     clients:
       web:

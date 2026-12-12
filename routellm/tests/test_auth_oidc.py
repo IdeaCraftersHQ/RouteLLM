@@ -390,8 +390,10 @@ def test_composite_routes_jwt_only_to_oidc_without_fallthrough(tmp_path):
 keys:
   - key_sha256: "{hashlib.sha256(bad_jwt.encode()).hexdigest()}"
     principal: should-never-match
+    kind: user
   - key_sha256: "{hashlib.sha256(static_key.encode()).hexdigest()}"
     principal: static-user
+    kind: user
 """
     )
 

@@ -62,7 +62,9 @@ class Harness:
         import hashlib
 
         digest = hashlib.sha256(KEY.encode()).hexdigest()
-        keys.write_text(f'keys:\n  - key_sha256: "{digest}"\n    principal: harness\n')
+        keys.write_text(
+            f'keys:\n  - key_sha256: "{digest}"\n    principal: harness\n    kind: user\n'
+        )
         config = workdir / "config.json"
 
         def ep(name, up):

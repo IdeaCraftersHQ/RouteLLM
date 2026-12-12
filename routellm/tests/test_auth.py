@@ -38,10 +38,12 @@ def good_keys(path: Path) -> Path:
 keys:
   - key_sha256: "{sha(KEY_A)}"
     principal: team-a
+    kind: user
     profile: default
     allowed_classes: [public, internal]
   - key_sha256: "{sha(KEY_B)}"
     principal: team-b
+    kind: user
 """,
     )
 
@@ -52,7 +54,7 @@ keys:
 def test_known_key_resolves_to_its_principal(tmp_path):
     resolver = auth.load_keys_file(good_keys(tmp_path / "k.yaml"))
     p = resolver.resolve(KEY_A)
-    assert p == auth.Principal("team-a", "default", ("public", "internal"))
+    assert p == auth.Principal("team-a", "default", ("public", "internal"), kind="user")
     assert p.allows("public") and not p.allows("secret")
     assert resolver.resolve(KEY_B).allowed_classes == ()
 
@@ -83,7 +85,7 @@ def test_key_compare_is_constant_time(tmp_path, monkeypatch):
 def test_clear_text_key_in_file_is_a_startup_error(tmp_path, field):
     path = write_keys(
         tmp_path / "k.yaml",
-        f"keys:\n  - {field}: {KEY_A}\n    key_sha256: {sha(KEY_A)}\n    principal: x\n",
+        f"keys:\n  - {field}: {KEY_A}\n    key_sha256: {sha(KEY_A)}\n    principal: x\n    kind: user\n",
     )
     with pytest.raises(ConfigError) as exc:
         auth.load_keys_file(path)
@@ -92,7 +94,9 @@ def test_clear_text_key_in_file_is_a_startup_error(tmp_path, field):
 
 
 def test_clear_text_in_hash_field_is_a_startup_error(tmp_path):
-    path = write_keys(tmp_path / "k.yaml", f"keys:\n  - key_sha256: {KEY_A}\n    principal: x\n")
+    path = write_keys(
+        tmp_path / "k.yaml", f"keys:\n  - key_sha256: {KEY_A}\n    principal: x\n    kind: user\n"
+    )
     with pytest.raises(ConfigError) as exc:
         auth.load_keys_file(path)
     assert KEY_A not in str(exc.value)
@@ -104,9 +108,9 @@ def test_clear_text_in_hash_field_is_a_startup_error(tmp_path):
         "keys: []\n",
         "",
         "keys:\n  - principal: x\n",
-        f"keys:\n  - key_sha256: {sha('a')}\n    principal: x\n    extra: 1\n",
-        f"keys:\n  - {{key_sha256: {sha('a')}, principal: x}}\n"
-        f"  - {{key_sha256: {sha('a')}, principal: y}}\n",
+        f"keys:\n  - key_sha256: {sha('a')}\n    principal: x\n    kind: user\n    extra: 1\n",
+        f"keys:\n  - {{key_sha256: {sha('a')}, principal: x, kind: user}}\n"
+        f"  - {{key_sha256: {sha('a')}, principal: y, kind: user}}\n",
     ],
 )
 def test_malformed_keys_files_are_refused(tmp_path, body):
@@ -352,3 +356,34 @@ def test_clear_text_key_file_stops_startup_without_echoing_it(tmp_path):
     assert result.returncode != 0
     assert "clear-text" in result.stderr
     assert KEY_A not in result.stderr + result.stdout
+
+
+def test_a_key_without_kind_is_refused_naming_its_principal(tmp_path):
+    for missing in ("", "    kind:\n"):
+        path = write_keys(
+            tmp_path / "k.yaml",
+            f"keys:\n  - key_sha256: {sha(KEY_A)}\n    principal: ci-bot\n{missing}",
+        )
+        with pytest.raises(ConfigError, match=r"entry 0 \(principal `ci-bot`\) has no `kind`"):
+            auth.load_keys_file(path)
+
+
+def test_a_key_without_kind_is_refused_even_when_other_entries_state_one(tmp_path):
+    path = write_keys(
+        tmp_path / "k.yaml",
+        f"keys:\n  - key_sha256: {sha(KEY_A)}\n    principal: a\n    kind: user\n"
+        f"  - key_sha256: {sha(KEY_B)}\n    principal: b\n",
+    )
+    with pytest.raises(ConfigError, match=r"entry 1 \(principal `b`\)"):
+        auth.load_keys_file(path)
+
+
+def test_each_static_key_carries_the_kind_it_states(tmp_path):
+    path = write_keys(
+        tmp_path / "k.yaml",
+        f"keys:\n  - key_sha256: {sha(KEY_A)}\n    principal: a\n    kind: user\n"
+        f"  - key_sha256: {sha(KEY_B)}\n    principal: b\n    kind: service\n",
+    )
+    resolver = auth.load_keys_file(path)
+    assert resolver.resolve(KEY_A).kind == "user"
+    assert resolver.resolve(KEY_B).kind == "service"

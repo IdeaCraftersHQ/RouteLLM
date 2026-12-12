@@ -168,7 +168,7 @@ class _Entry(BaseModel):
     principal: str
     profile: str | None = None
     allowed_classes: list[str] = Field(default_factory=list)
-    kind: Literal["user", "service"] | None = None
+    kind: Literal["user", "service"]
     groups: list[str] = Field(default_factory=list)
     client_header: str | None = None
     clients: dict[str, _Client] | None = None
@@ -255,8 +255,10 @@ def load_keys_file(path: Path) -> StaticKeyResolver:
     ------
     ConfigError
         If the file is unreadable or malformed, an entry carries a
-        clear-text key, a hash is not 64 hex chars, or two entries share
-        a hash. Messages name the entry's position, never its content.
+        clear-text key, an entry has no `kind` (`user` or `service`), a hash
+        is not 64 hex chars, or two entries share a hash. Messages name the
+        entry's position and, for a missing `kind`, its principal; never
+        its content.
     """
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -277,6 +279,13 @@ def load_keys_file(path: Path) -> StaticKeyResolver:
                 raise ConfigError(
                     f"auth.keys_file {path}: entry {i} has a clear-text "
                     f"`{bad[0]}`; store only `key_sha256` (sha256 of the key)"
+                )
+            if item.get("kind") is None:
+                who = item.get("principal")
+                named = f" (principal `{who}`)" if isinstance(who, str) and who else ""
+                raise ConfigError(
+                    f"auth.keys_file {path}: entry {i}{named} has no `kind`; "
+                    "set `kind: user` or `kind: service`"
                 )
     try:
         parsed = _KeysFile(**raw)

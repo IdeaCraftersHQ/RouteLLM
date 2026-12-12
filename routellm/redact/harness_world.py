@@ -169,7 +169,7 @@ def _world_config(work: Path, redact: dict) -> dict:
     os.chmod(keyfile, 0o600)
     (work / "keys.yaml").write_text(
         f'keys:\n  - key_sha256: "{hashlib.sha256(KEY.encode()).hexdigest()}"\n'
-        "    principal: harness\n"
+        "    principal: harness\n    kind: user\n"
     )
     (work / "policy.json").write_text(
         json.dumps(

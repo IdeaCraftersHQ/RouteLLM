@@ -25,6 +25,7 @@ from routellm.tests.access_policy_world import (
     access_run,
     classes,
     run,
+    sha,
 )
 
 pytestmark = pytest.mark.slow
@@ -83,6 +84,18 @@ emit({"status": r.status_code, "hits": hits()})
         kinds={"svc-receipts": "user"},
     )
     assert out["status"] == 403 and out["hits"] == {}
+
+
+def test_s1_a_key_without_a_kind_stops_startup_and_names_its_principal(tmp_path):
+    result = access_run(
+        tmp_path,
+        "emit({})",
+        OCR_ONLY_FOR_SERVICE,
+        keys_extra=f'  - key_sha256: "{sha("sk-nokind")}"\n    principal: nokind-bot\n',
+        expect_ok=False,
+    )
+    assert result.returncode != 0
+    assert "nokind-bot" in result.stderr and "kind" in result.stderr
 
 
 def test_s1_service_key_from_the_rotatable_store_takes_its_service_layer(tmp_path):

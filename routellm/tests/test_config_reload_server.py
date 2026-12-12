@@ -50,7 +50,9 @@ def write(path: Path, data) -> None:
 
 
 def keys_text(*pairs) -> str:
-    rows = "".join(f'  - key_sha256: "{sha(k)}"\n    principal: {p}\n' for k, p in pairs)
+    rows = "".join(
+        f'  - key_sha256: "{sha(k)}"\n    principal: {p}\n    kind: user\n' for k, p in pairs
+    )
     return "keys:\n" + rows
 
 

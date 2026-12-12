@@ -397,9 +397,7 @@ class AccessResolver:
             return self.config.services.get(name)
         if kind == "user":
             return self.config.users.get(name)
-        if name in self.config.services:
-            return self.config.services[name]
-        return self.config.users.get(name)
+        return None
 
     def resolve(self, principal: Any | None) -> ResolvedAccess:
         """Resolve the 3-tier access view for `principal` (or anonymous when None)."""
