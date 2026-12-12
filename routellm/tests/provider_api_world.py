@@ -52,17 +52,18 @@ class SlowAnthropic:
         self.server.shutdown()
 
 
-def anthropic_host(base, key_env, **spec):
+def anthropic_host(base, key_env, *, extra=None, model="claude-test", **spec):
+    endpoint = {
+        "model": f"anthropic/{model}",
+        "api_base": base,
+        "api_key_env": key_env,
+        "price": PRICE,
+    }
+    if extra:
+        endpoint["extra"] = extra
     endpoints = EndpointRegistry.from_config(
         {
-            "endpoints": {
-                "a": {
-                    "model": "anthropic/claude-test",
-                    "api_base": base,
-                    "api_key_env": key_env,
-                    "price": PRICE,
-                }
-            },
+            "endpoints": {"a": endpoint},
             "tiers": {"default": {"router": "random", "strong": "a", "weak": "a"}},
         }
     )

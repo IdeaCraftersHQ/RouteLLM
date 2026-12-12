@@ -137,6 +137,23 @@ def test_the_endpoints_own_credential_goes_with_the_call(stub, tmp_path):
     assert headers["anthropic-version"] == "2023-06-01"
 
 
+def test_the_endpoints_extra_headers_go_with_the_call_but_never_replace_the_credential(
+    stub, tmp_path
+):
+    host = anthropic_host(
+        stub.base,
+        "FAKE_ANTHROPIC_KEY",
+        extra={"extra_headers": {"anthropic-workspace-id": "wrkspc_test", "x-api-key": "nope"}},
+    )
+    world = World(host, tmp_path)
+    world.charge()
+    world.drain()
+    (_, headers, _) = stub.calls[0]
+    headers = {k.lower(): v for k, v in headers.items()}
+    assert headers["anthropic-workspace-id"] == "wrkspc_test"
+    assert headers["x-api-key"] == "sk-ant-fake"
+
+
 def test_the_payload_has_the_requests_system_roles_and_tools(stub, tmp_path):
     from routellm.tests.test_usage_estimate_cassette import MESSAGES, TOOLS
 

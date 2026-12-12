@@ -276,13 +276,21 @@ class AnthropicCountTokens:
         base = base.removesuffix("/v1")
         model = self.endpoint.model.split("/", 1)[-1]
         payload = count_tokens_payload(model, body, text)
-        response = httpx.post(
-            f"{base}/v1/messages/count_tokens",
-            headers={
+        # The endpoint's own extra headers go too (e.g. `anthropic-workspace-id`,
+        # which a key not scoped to a workspace needs); they never replace the
+        # credential or the protocol headers.
+        configured = (self.endpoint.extra or {}).get("extra_headers") or {}
+        headers = {str(k): str(v) for k, v in configured.items()}
+        headers.update(
+            {
                 "x-api-key": key or "",
                 "anthropic-version": ANTHROPIC_VERSION,
                 "content-type": "application/json",
-            },
+            }
+        )
+        response = httpx.post(
+            f"{base}/v1/messages/count_tokens",
+            headers=headers,
             json=payload,
             timeout=self.timeout,
         )
