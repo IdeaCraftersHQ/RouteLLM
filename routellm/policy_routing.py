@@ -29,7 +29,7 @@ policy_routing:
 
 Matchers: `class` (the effective class), `intent` (the decision step's
 label; never matches when none ran), `modality` (`text`, `image`,
-`audio`) and any configured attribute name. A list value is any-of.
+`audio`, `video`) and any configured attribute name. A list value is any-of.
 
 A policy never widens a class: the tier it picks still passes the
 class's entry-tier check and every per-leaf check, and a rule whose tier
