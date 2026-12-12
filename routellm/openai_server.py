@@ -1848,6 +1848,7 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
                 trail.stream_done(res) if trail is not None else None,
                 ledger=ledger,
                 input_text=request_text(request.messages),
+                input_body={"messages": request.messages, "tools": request.tools},
             )
         )
         frame = (framing or sse_framing)(res, request_id, done, path)
@@ -1864,7 +1865,12 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
         return settled
 
     cost = charge_response(
-        controller, res, principal, ledger=ledger, input_text=request_text(request.messages)
+        controller,
+        res,
+        principal,
+        ledger=ledger,
+        input_text=request_text(request.messages),
+        input_body={"messages": request.messages, "tools": request.tools},
     )
     body = res.model_dump()
     if path is not None:

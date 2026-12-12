@@ -26,11 +26,20 @@ The estimator is `access.usage_estimator`, with a per-endpoint
 - `hf`: Hugging Face `tokenizers`, from a local `tokenizer.json`.
 - `provider_api`: the provider's own token-counting call for the prompt,
   Anthropic only (`POST /v1/messages/count_tokens`, with the endpoint's
-  own credential and `api_base`). It takes the prompt as one user
-  message; the answer's tokens come from the local `encoding` (default
-  `o200k_base`), which the call also falls back to, logged once per
-  endpoint, when it fails or passes `timeout_ms` (default 2000). Any
-  other provider stops startup.
+  own credential and `api_base`). The request is settled at once with
+  the local count (the entry names `tiktoken`, or the configured
+  `encoding`), so the call never holds a request or the event loop. A
+  small background worker then asks the provider about the prompt, sent
+  as the request's own shape (`system`, role-preserving `messages`,
+  `tools`; media left out). When the exact count differs, a correction
+  entry (token and cost delta, possibly negative, no extra request) is
+  added to the same principal, endpoint, pools and period, and the
+  entry's estimators list `provider_api`. On a failure or a call past
+  `timeout_ms` (default 2000) there is no correction, logged once per
+  endpoint. The worker's queue is bounded (`WORKER_QUEUE`); a count
+  that finds it full is dropped and logged. The answer's tokens always
+  come from the local `encoding` (default `o200k_base`). Media calls
+  keep the local estimate. Any other provider stops startup.
 - `chars`: `ceil(len(text) / 4)`. Also what a tokenizer that raises at
   runtime falls back to, logged once.
 
@@ -45,10 +54,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import math
+import queue
 import threading
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Protocol
 
@@ -63,6 +75,7 @@ __all__ = [
     "DATA_DIR",
     "DEFAULT_ENCODING",
     "VENDORED_ENCODINGS",
+    "WORKER_QUEUE",
     "CharsEstimator",
     "Estimator",
     "Settled",
@@ -73,6 +86,7 @@ __all__ = [
     "build_estimator",
     "build_usage_estimation",
     "chunk_text",
+    "count_tokens_payload",
     "request_text",
     "response_text",
 ]
@@ -253,13 +267,15 @@ class AnthropicCountTokens:
     def count(self, text: str) -> int:
         return self.fallback.count(text)
 
-    def count_input(self, text: str) -> int:
+    def count_input(self, text: str, body: Mapping[str, Any] | None = None) -> int:
+        """Ask the provider for the prompt's tokens: `body` (chat messages and tools) or `text`."""
         import httpx
 
         base, key = self.endpoint.credentials("https://api.anthropic.com", None)
         base = (base or "").rstrip("/")
         base = base.removesuffix("/v1")
         model = self.endpoint.model.split("/", 1)[-1]
+        payload = count_tokens_payload(model, body, text)
         response = httpx.post(
             f"{base}/v1/messages/count_tokens",
             headers={
@@ -267,11 +283,98 @@ class AnthropicCountTokens:
                 "anthropic-version": ANTHROPIC_VERSION,
                 "content-type": "application/json",
             },
-            json={"model": model, "messages": [{"role": "user", "content": text or " "}]},
+            json=payload,
             timeout=self.timeout,
         )
         response.raise_for_status()
         return int(response.json()["input_tokens"])
+
+
+def _blocks(content: Any) -> list[dict[str, Any]]:
+    return [{"type": "text", "text": t} for t in _parts_text(content) if t]
+
+
+def _tool_use(call: Any, index: int) -> dict[str, Any]:
+    function = _get(call, "function")
+    arguments = _get(function, "arguments")
+    try:
+        parsed = json.loads(arguments) if isinstance(arguments, str) and arguments else {}
+    except ValueError:
+        parsed = {}
+    return {
+        "type": "tool_use",
+        "id": _get(call, "id") or f"toolu_{index}",
+        "name": _get(function, "name") or "tool",
+        "input": parsed if isinstance(parsed, dict) else {},
+    }
+
+
+def _anthropic_tool(tool: Any) -> dict[str, Any] | None:
+    function = _get(tool, "function")
+    source = function if isinstance(function, Mapping) else tool
+    name = _get(source, "name")
+    if not isinstance(name, str):
+        return None
+    out: dict[str, Any] = {"name": name}
+    if isinstance(_get(source, "description"), str):
+        out["description"] = source["description"]
+    schema = _get(source, "parameters") or _get(source, "input_schema")
+    out["input_schema"] = schema if isinstance(schema, dict) else {"type": "object"}
+    return out
+
+
+def count_tokens_payload(model: str, body: Mapping[str, Any] | None, text: str) -> dict[str, Any]:
+    """The `count_tokens` body for a chat request: its real structure, nothing else.
+
+    `system` from the system and developer turns, `messages` with roles
+    kept (text parts only, tool calls as `tool_use`, tool turns as
+    `tool_result` in a user turn, same-role neighbours merged), `tools`
+    when declared. Without `body` (or without a usable message) the
+    prompt's `text` goes as one user message.
+    """
+    system: list[str] = []
+    messages: list[dict[str, Any]] = []
+
+    def add(role: str, blocks: list[dict[str, Any]]) -> None:
+        if not blocks:
+            return
+        if messages and messages[-1]["role"] == role:
+            messages[-1]["content"].extend(blocks)
+        else:
+            messages.append({"role": role, "content": list(blocks)})
+
+    raw = (body or {}).get("messages")
+    for message in raw if isinstance(raw, list) else ():
+        role = _get(message, "role")
+        content = _get(message, "content")
+        if role in ("system", "developer"):
+            system.extend(t for t in _parts_text(content) if t)
+        elif role == "tool":
+            result = "".join(_parts_text(content))
+            add(
+                "user",
+                [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": _get(message, "tool_call_id") or "toolu_0",
+                        "content": result or " ",
+                    }
+                ],
+            )
+        elif role == "assistant":
+            calls = [_tool_use(c, i) for i, c in enumerate(_get(message, "tool_calls") or ())]
+            add("assistant", [*_blocks(content), *calls])
+        else:
+            add("user", _blocks(content))
+    if not messages:
+        messages = [{"role": "user", "content": text or " "}]
+    payload: dict[str, Any] = {"model": model, "messages": messages}
+    if system:
+        payload["system"] = "\n\n".join(system)
+    tools = [t for t in map(_anthropic_tool, (body or {}).get("tools") or ()) if t]
+    if tools:
+        payload["tools"] = tools
+    return payload
 
 
 def _provider_of(endpoint: Any) -> str:
@@ -313,8 +416,9 @@ def build_estimator(
 class _Counter:
     """An estimator that falls back to a local count when it raises, logging that once.
 
-    A `provider_api` estimator falls back to its own local one for the
-    prompt; any other falls back to `chars`.
+    A `provider_api` estimator counts locally with its own fallback; its
+    exact count comes later, from `count_exact`. Any other falls back to
+    `chars`.
     """
 
     def __init__(self, estimator: Estimator, label: str = ""):
@@ -326,7 +430,7 @@ class _Counter:
         if not self._warned:
             self._warned = True
             logger.warning(
-                "usage estimator %s%s failed (%s: %s); counting with %s instead",
+                "usage estimator %s%s failed (%s: %s); keeping %s",
                 name,
                 f" for endpoint {self.label}" if self.label else "",
                 type(exc).__name__,
@@ -335,16 +439,21 @@ class _Counter:
             )
 
     def count(self, text: str, *, prompt: bool = False) -> tuple[int, str]:
-        remote = getattr(self.estimator, "count_input", None) if prompt else None
-        if remote is not None:
-            try:
-                return remote(text), self.estimator.name
-            except Exception as exc:
-                local = self.estimator.fallback
-                self._warn(self.estimator.name, exc, local.name)
-                return self._local(local, text)
+        """Count `text` locally; the provider's own count is `count_exact`, off this path."""
         local = getattr(self.estimator, "fallback", self.estimator)
         return self._local(local, text)
+
+    @property
+    def remote(self) -> bool:
+        return getattr(self.estimator, "count_input", None) is not None
+
+    def count_exact(self, text: str, body: Mapping[str, Any] | None) -> int | None:
+        """The provider's count of the prompt, or None (logged once) when it cannot say."""
+        try:
+            return self.estimator.count_input(text, body)
+        except Exception as exc:
+            self._warn(self.estimator.name, exc, "the local count")
+            return None
 
     def _local(self, estimator: Estimator, text: str) -> tuple[int, str]:
         try:
@@ -354,6 +463,20 @@ class _Counter:
             return CharsEstimator().count(text), "chars"
 
 
+@dataclass(frozen=True)
+class PendingCount:
+    """A prompt settled locally whose exact count is still to ask the provider."""
+
+    counter: _Counter
+    endpoint: str
+    text: str
+    body: Mapping[str, Any] | None
+    tokens_in: int  # the local count already recorded
+    tokens_out: int | None
+    cost_usd: float  # what was recorded
+    cache: CacheUsage | None
+
+
 class Settled(NamedTuple):
     """What to record for a request whose upstream reported no (or partial) usage."""
 
@@ -361,6 +484,68 @@ class Settled(NamedTuple):
     tokens_out: int | None
     cost_usd: float
     estimator: str | None  # None: nothing was estimated
+    pending: PendingCount | None = None  # set: `UsageEstimation.refine` may correct it
+
+
+#: Prompts waiting for an exact count; one past this is dropped, logged.
+WORKER_QUEUE = 256
+WORKER_THREADS = 2
+
+
+class _CountWorker:
+    """A few daemon threads over one bounded queue, so no count blocks a request."""
+
+    def __init__(self, size: int = WORKER_QUEUE, threads: int = WORKER_THREADS):
+        self._queue: queue.Queue[Callable[[], None]] = queue.Queue(maxsize=size)
+        self._threads = threads
+        self._started = False
+        self._lock = threading.Lock()
+        self._idle = threading.Condition()
+        self._open = 0  # queued or running
+        self._dropped = False
+
+    def submit(self, job: Callable[[], None], label: str) -> bool:
+        with self._lock:
+            if not self._started:
+                self._started = True
+                for i in range(self._threads):
+                    threading.Thread(target=self._run, name=f"usage-count-{i}", daemon=True).start()
+        with self._idle:
+            self._open += 1
+        try:
+            self._queue.put_nowait(job)
+        except queue.Full:
+            self._done()
+            if not self._dropped:
+                self._dropped = True
+                logger.warning(
+                    "usage count queue full; dropping the exact count for endpoint %s "
+                    "(the local estimate stands); logged once",
+                    label,
+                )
+            return False
+        return True
+
+    def _done(self) -> None:
+        with self._idle:
+            self._open -= 1
+            if self._open <= 0:
+                self._idle.notify_all()
+
+    def _run(self) -> None:
+        while True:
+            job = self._queue.get()
+            try:
+                job()
+            except Exception:
+                logger.exception("usage count job failed")
+            finally:
+                self._done()
+
+    def drain(self, timeout: float | None = None) -> bool:
+        """Wait until every submitted count has run; False when `timeout` passed first."""
+        with self._idle:
+            return self._idle.wait_for(lambda: self._open <= 0, timeout)
 
 
 class UsageEstimation:
@@ -375,6 +560,45 @@ class UsageEstimation:
         self.policy = policy
         self._default = default
         self._overrides = dict(overrides)
+        self._worker = _CountWorker()
+
+    def drain(self, timeout: float | None = None) -> bool:
+        """Wait for the background exact counts; for tests and shutdown. False on timeout."""
+        return self._worker.drain(timeout)
+
+    def refine(
+        self,
+        settled: Settled | None,
+        host: Any,
+        apply: Callable[[int, float, str], None],
+    ) -> bool:
+        """Queue the provider's exact count for a prompt `settled` counted locally.
+
+        When it differs, `apply(tokens_in_delta, cost_delta, "provider_api")`
+        runs on the worker; the deltas may be negative. False when there
+        is nothing pending or the queue was full.
+        """
+        pending = settled.pending if settled is not None else None
+        if pending is None:
+            return False
+
+        def job() -> None:
+            exact = pending.counter.count_exact(pending.text, pending.body)
+            if exact is None or exact == pending.tokens_in:
+                return
+            endpoints = getattr(host, "endpoints", None)
+            records = getattr(host, "_catalog_records", None)
+            priced = price_tokens(
+                pending.endpoint,
+                exact,
+                pending.tokens_out,
+                endpoints,
+                records,
+                cache=pending.cache,
+            )
+            apply(exact - pending.tokens_in, (priced or 0.0) - pending.cost_usd, "provider_api")
+
+        return self._worker.submit(job, pending.endpoint)
 
     @classmethod
     def build(
@@ -427,12 +651,16 @@ class UsageEstimation:
         served: bool = True,
         cached: bool = False,
         cache: CacheUsage | None = None,
+        input_body: Mapping[str, Any] | None = None,
     ) -> Settled | None:
         """Return what to record for missing usage, or None to record as reported.
 
         None when both counts were reported, the request was a cache hit,
         the endpoint has no price (it is unpriced, whatever the policy), or
-        the policy is `block`.
+        the policy is `block`. Always local: a `provider_api` prompt is
+        settled with its local count and `Settled.pending`, for `refine`.
+        `input_body` is the chat request (`messages`, `tools`) that count
+        sends the provider.
         """
         if endpoint is None or cached or (tokens_in is not None and tokens_out is not None):
             return None
@@ -453,14 +681,21 @@ class UsageEstimation:
             return None
         counter = self._overrides.get(endpoint, self._default)
         used: set[str] = set()
-        if tokens_in is None:
+        counted_in = tokens_in is None
+        if counted_in:
             tokens_in, name = counter.count(input_text or "", prompt=True)
             used.add(name)
         if tokens_out is None:
             tokens_out, name = counter.count(output_text or "")
             used.add(name)
         priced = price_tokens(endpoint, tokens_in, tokens_out, endpoints, records, cache=cache)
-        return Settled(tokens_in, tokens_out, priced or 0.0, ",".join(sorted(used)))
+        cost = priced or 0.0
+        pending = None
+        if counted_in and counter.remote:
+            pending = PendingCount(
+                counter, endpoint, input_text or "", input_body, tokens_in, tokens_out, cost, cache
+            )
+        return Settled(tokens_in, tokens_out, cost, ",".join(sorted(used)), pending)
 
 
 def build_usage_estimation(
