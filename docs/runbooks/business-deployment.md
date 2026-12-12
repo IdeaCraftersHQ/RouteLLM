@@ -457,8 +457,9 @@ One entry per tier level, outermost first. `router_from` and
 `parent`, `request`, or `default` — so a surprising route is explained
 without re-running it. `picked` is the endpoint name, and the last
 entry's is what answered unless a `fallback_from` key says the sibling
-did. A streamed response carries the path in the server logs only,
-since its chunks must keep the SSE shape the client parses.
+did. Both streamed and non-streamed responses also carry the path in
+the `x-routellm-path` HTTP response header (compact JSON list), keeping
+streamed SSE chunks in the shape the client parses.
 
 ### Cache keys
 

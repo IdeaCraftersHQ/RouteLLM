@@ -231,6 +231,12 @@ Access layers, caller identity, class ceilings, budgets, rate limits, and
   OCR/document routes apply the same caller identity, class ceiling, access
   gating (including `per_image`, `per_second`, `per_1m_chars`, and `per_page`
   price ceilings), and budget/ledger tracking.
+- **Decision path header (`x-routellm-path`)**: every routed HTTP response —
+  `/v1/chat/completions` (both JSON and `stream=true` SSE), `/v1/embeddings`,
+  non-chat media/OCR routes (including `text`/`srt`/`vtt` transcriptions and
+  binary `/v1/audio/speech`), and native dialects — returns the compact JSON
+  decision path in the `x-routellm-path` response header. Refused requests omit
+  it.
 
 ## Gateway admin CLI (`python -m routellm.admin`)
 
