@@ -6,82 +6,159 @@ tool history with null content, image parts, and `stream: true`. Every
 case here drives the real app and the real litellm against local fake
 upstreams, so what is asserted is what an upstream would actually receive.
 
-The server keeps its controller and other request state at module
-level, so one process serves one app: each case runs in its own
-subprocess and prints one JSON line.
+Each case boots the real app in-process via `create_app` with isolated
+process and module state.
 """
 
+import contextlib
+import io
 import json
-import subprocess
+import logging
+import os
+import random
 import sys
 from pathlib import Path
 
-import pytest
-
-from routellm.tests.subproc import SUBPROCESS_TIMEOUT
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-pytestmark = pytest.mark.slow
-
-_PREAMBLE = """
-import json, sys
-from routellm.tests.fake_upstream import FakeUpstream
-sys.argv = ["x", "--config", {config!r}, "--routers", "random"]
-
-A = FakeUpstream("A")   # strong side: the picked leaf at threshold 0
-B = FakeUpstream("B")   # weak side: its sibling
-open({config!r}, "w").write(json.dumps({{
-    "endpoints": {{
-        "a": {{"model": "openai/model-a", "api_base": A.base, "api_key_env": "FAKE_KEY"}},
-        "b": {{"model": "openai/model-b", "api_base": B.base, "api_key_env": "FAKE_KEY"}},
-    }},
-    "tiers": {{"default": {{"router": "random", "threshold": 0.0, "strong": "a", "weak": "b"}}}},
-}}))
-
-import routellm.openai_server as server
-server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 
-TOOLS = [{{"type": "function", "function": {{
-    "name": "read_file", "description": "d",
-    "parameters": {{"type": "object", "properties": {{"p": {{"type": "string"}}}}, "required": ["p"]}},
-}}}}]
+from routellm.routers.base import Router
+from routellm.routers.routers import ROUTER_CLS
+from routellm.tests.fake_upstream import FakeUpstream
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_MISSING = object()
+
+_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "d",
+            "parameters": {
+                "type": "object",
+                "properties": {"p": {"type": "string"}},
+                "required": ["p"],
+            },
+        },
+    }
+]
 
 
-def sse(response):
+class _InProcRandomRouter(Router):
+    NO_PARALLEL = True
+
+    def calculate_strong_win_rate(self, prompt):
+        return random.random()
+
+
+def _sse(response):
     return [line[6:] for line in response.iter_lines() if line.startswith("data: ")]
 
 
-with TestClient(server.app) as client:
-    # The completion cache is a repo-relative SQLite file shared by every
-    # run, and a hit never reaches an upstream at all.
-    server.CONTROLLER.cache.config.enabled = False
-    server.CONTROLLER.resilience.config.max_retries = 0
-"""
-
-
 def _run(tmp_path, body):
-    """Run `body` inside the `with` block and return its last JSON line."""
-    indented = "\n".join("    " + line for line in body.strip("\n").splitlines())
-    script = _PREAMBLE.format(config=str(tmp_path / "config.json")) + indented + "\n"
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        env={
-            "PYTHONPATH": ".",
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(tmp_path),
-            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
-            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
-            "FAKE_KEY": "sk-fake",
-        },
-        timeout=SUBPROCESS_TIMEOUT,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    return json.loads(result.stdout.strip().splitlines()[-1])
+    """Run `body` inside an in-process `TestClient` and return its last JSON line."""
+    import routellm.openai_server as server
+
+    config_path = tmp_path / "config.json"
+
+    old_env = os.environ.copy()
+    old_argv = sys.argv[:]
+    old_cwd = os.getcwd()
+    old_random = ROUTER_CLS.get("random", _MISSING)
+    old_app = server.__dict__.get("app", _MISSING)
+    root_logger = logging.getLogger()
+    old_root_level = root_logger.level
+    old_root_handlers = list(root_logger.handlers)
+    upstreams: list[FakeUpstream] = []
+
+    try:
+        os.chdir(REPO_ROOT)
+        os.environ["HOME"] = str(tmp_path)
+        os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+        os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+        os.environ["FAKE_KEY"] = "sk-fake"
+        os.environ.pop("ROUTELLM_CONFIG", None)
+        os.environ.pop("ROUTELLM_SYSTEM_CONFIG", None)
+
+        a_up = FakeUpstream("A")  # strong side: the picked leaf at threshold 0
+        upstreams.append(a_up)
+        b_up = FakeUpstream("B")  # weak side: its sibling
+        upstreams.append(b_up)
+
+        config_path.write_text(
+            json.dumps(
+                {
+                    "endpoints": {
+                        "a": {
+                            "model": "openai/model-a",
+                            "api_base": a_up.base,
+                            "api_key_env": "FAKE_KEY",
+                        },
+                        "b": {
+                            "model": "openai/model-b",
+                            "api_base": b_up.base,
+                            "api_key_env": "FAKE_KEY",
+                        },
+                    },
+                    "tiers": {
+                        "default": {
+                            "router": "random",
+                            "threshold": 0.0,
+                            "strong": "a",
+                            "weak": "b",
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        ROUTER_CLS["random"] = _InProcRandomRouter
+        sys.argv = ["x", "--config", str(config_path), "--routers", "random"]
+        server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+
+        buf = io.StringIO()
+        with TestClient(server.app) as client:
+            # The completion cache is a repo-relative SQLite file shared by every
+            # run, and a hit never reaches an upstream at all.
+            server.CONTROLLER.cache.config.enabled = False
+            server.CONTROLLER.resilience.config.max_retries = 0
+            ns = {
+                "__builtins__": __builtins__,
+                "json": json,
+                "sys": sys,
+                "A": a_up,
+                "B": b_up,
+                "server": server,
+                "TestClient": TestClient,
+                "client": client,
+                "TOOLS": _TOOLS,
+                "sse": _sse,
+            }
+            with contextlib.redirect_stdout(buf):
+                exec(compile(body.strip("\n"), "<agent-fidelity-case>", "exec"), ns)
+
+        return json.loads(buf.getvalue().strip().splitlines()[-1])
+    finally:
+        for up in upstreams:
+            up.server.shutdown()
+            up.server.server_close()
+        for handler in list(root_logger.handlers):
+            if handler not in old_root_handlers:
+                root_logger.removeHandler(handler)
+        root_logger.setLevel(old_root_level)
+        if old_app is _MISSING:
+            server.__dict__.pop("app", None)
+        else:
+            server.app = old_app
+        if old_random is _MISSING:
+            ROUTER_CLS.pop("random", None)
+        else:
+            ROUTER_CLS["random"] = old_random
+        sys.argv = old_argv
+        os.chdir(old_cwd)
+        os.environ.clear()
+        os.environ.update(old_env)
 
 
 _USER = '[{"role": "user", "content": "hi"}]'

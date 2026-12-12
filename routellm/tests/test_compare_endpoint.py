@@ -1,99 +1,150 @@
 """`POST /v1/compare` and the compare header, through the real app.
 
-Each case runs in a subprocess (one process serves one app)
-against local fake upstreams, and prints one JSON line.
+Each case boots the real app in-process via `create_app` against local
+fake upstreams.
 """
 
 import json
-import subprocess
+import os
+import random
 import sys
+import time
 from pathlib import Path
 
 import pytest
-
-from routellm.tests.subproc import SUBPROCESS_TIMEOUT
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-pytestmark = pytest.mark.slow
-
-_PREAMBLE = """
-import json, sys, time
-from routellm.tests.fake_upstream import FakeUpstream
-from routellm.tests.subproc import WAIT_DEADLINE
-sys.argv = ["x", "--config", {config!r}, "--routers", "random"]
-
-A, B, C = FakeUpstream("A"), FakeUpstream("B"), FakeUpstream("C")
-tags = {tags!r}
-def ep(name, up):
-    spec = {{"model": "openai/model-" + name, "api_base": up.base, "api_key_env": "FAKE_KEY"}}
-    if name in tags:
-        spec["tags"] = tags[name]
-    return spec
-open({config!r}, "w").write(json.dumps({{
-    "endpoints": {{"a": ep("a", A), "b": ep("b", B), "c": ep("c", C)}},
-    "tiers": {{"default": {{"router": "random", "threshold": 0.0, "strong": "a", "weak": "b"}}}},
-    "comparison": {comparison!r},
-    **({{"traces": {traces!r}}} if {traces!r} else {{}}),
-}}))
-
-import routellm.openai_server as server
-server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
 from fastapi.testclient import TestClient
 
-MESSAGES = [{{"role": "user", "content": "hello"}}]
+from routellm.routers.base import Router
+from routellm.routers.routers import ROUTER_CLS
+from routellm.tests.fake_upstream import FakeUpstream
+from routellm.tests.subproc import WAIT_DEADLINE
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_MISSING = object()
 
 
-def emit(obj):
-    print("@@RESULT@@" + json.dumps(obj))
+class _InProcRandomRouter(Router):
+    NO_PARALLEL = True
 
-
-def wait_for(predicate, seconds=WAIT_DEADLINE):
-    end = time.time() + seconds
-    while time.time() < end:
-        if predicate():
-            return True
-        time.sleep(0.05)
-    return False
-
-
-with TestClient(server.app, raise_server_exceptions=False) as client:
-    server.CONTROLLER.resilience.config.max_retries = 0
-    server.CONTROLLER.resilience.config.timeout_ms = 600_000  # starved CPU is not an upstream timeout
-"""
+    def calculate_strong_win_rate(self, prompt):
+        return random.random()
 
 
 def _run(tmp_path, body, comparison=None, tags=None, traces=None):
+    import routellm.openai_server as server
+
     comparison = (
         {"enabled": True, "compare_allowed_models": ["a", "b", "c"]}
         if comparison is None
         else comparison
     )
-    preamble = _PREAMBLE.format(
-        config=str(tmp_path / "config.json"),
-        comparison=comparison,
-        tags=tags or {},
-        traces=traces,
-    )
-    indented = "\n".join("    " + line for line in body.strip("\n").splitlines())
-    result = subprocess.run(
-        [sys.executable, "-c", preamble + indented + "\n"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        env={
-            "PYTHONPATH": ".",
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(tmp_path),
-            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
-            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
-            "FAKE_KEY": "sk-fake",
-        },
-        timeout=SUBPROCESS_TIMEOUT,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    line = next(ln for ln in reversed(result.stdout.splitlines()) if "@@RESULT@@" in ln)
-    return json.loads(line.split("@@RESULT@@", 1)[1])
+    tags = tags or {}
+    config_path = tmp_path / "config.json"
+
+    old_env = os.environ.copy()
+    old_argv = sys.argv[:]
+    old_cwd = os.getcwd()
+    old_random = ROUTER_CLS.get("random", _MISSING)
+    old_app = server.__dict__.get("app", _MISSING)
+    upstreams: list[FakeUpstream] = []
+
+    try:
+        os.chdir(REPO_ROOT)
+        os.environ["HOME"] = str(tmp_path)
+        os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+        os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+        os.environ["FAKE_KEY"] = "sk-fake"
+        os.environ.pop("ROUTELLM_CONFIG", None)
+        os.environ.pop("ROUTELLM_SYSTEM_CONFIG", None)
+
+        a_up = FakeUpstream("A")
+        upstreams.append(a_up)
+        b_up = FakeUpstream("B")
+        upstreams.append(b_up)
+        c_up = FakeUpstream("C")
+        upstreams.append(c_up)
+
+        def ep(name, up):
+            spec = {"model": "openai/model-" + name, "api_base": up.base, "api_key_env": "FAKE_KEY"}
+            if name in tags:
+                spec["tags"] = tags[name]
+            return spec
+
+        config_path.write_text(
+            json.dumps(
+                {
+                    "endpoints": {"a": ep("a", a_up), "b": ep("b", b_up), "c": ep("c", c_up)},
+                    "tiers": {
+                        "default": {
+                            "router": "random",
+                            "threshold": 0.0,
+                            "strong": "a",
+                            "weak": "b",
+                        }
+                    },
+                    "comparison": comparison,
+                    **({"traces": traces} if traces else {}),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        ROUTER_CLS["random"] = _InProcRandomRouter
+        sys.argv = ["x", "--config", str(config_path), "--routers", "random"]
+        server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+
+        emitted: list = []
+
+        def emit(obj):
+            emitted.append(json.loads(json.dumps(obj)))
+
+        def wait_for(predicate, seconds=WAIT_DEADLINE):
+            end = time.time() + seconds
+            while time.time() < end:
+                if predicate():
+                    return True
+                time.sleep(0.05)
+            return False
+
+        with TestClient(server.app, raise_server_exceptions=False) as client:
+            server.CONTROLLER.resilience.config.max_retries = 0
+            # starved CPU is not an upstream timeout
+            server.CONTROLLER.resilience.config.timeout_ms = 600_000
+            ns = {
+                "__builtins__": __builtins__,
+                "json": json,
+                "sys": sys,
+                "time": time,
+                "A": a_up,
+                "B": b_up,
+                "C": c_up,
+                "server": server,
+                "TestClient": TestClient,
+                "client": client,
+                "MESSAGES": [{"role": "user", "content": "hello"}],
+                "emit": emit,
+                "wait_for": wait_for,
+            }
+            exec(compile(body.strip("\n"), "<compare-case>", "exec"), ns)
+
+        assert emitted, "test body did not call emit()"
+        return emitted[-1]
+    finally:
+        for up in upstreams:
+            up.server.shutdown()
+            up.server.server_close()
+        if old_app is _MISSING:
+            server.__dict__.pop("app", None)
+        else:
+            server.app = old_app
+        if old_random is _MISSING:
+            ROUTER_CLS.pop("random", None)
+        else:
+            ROUTER_CLS["random"] = old_random
+        sys.argv = old_argv
+        os.chdir(old_cwd)
+        os.environ.clear()
+        os.environ.update(old_env)
 
 
 def test_compare_returns_every_model_side_by_side(tmp_path):
