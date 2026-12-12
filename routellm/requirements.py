@@ -31,7 +31,13 @@ from routellm.video import is_video_part
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["DEFAULT_AUDIO_TOKENS_PER_SECOND", "Requirements", "audio_seconds", "derive"]
+__all__ = [
+    "DEFAULT_AUDIO_TOKENS_PER_SECOND",
+    "Requirements",
+    "audio_seconds",
+    "derive",
+    "prompt_text",
+]
 
 #: Content part types that mean the request carries an image.
 _IMAGE_PART_TYPES = frozenset({"image_url", "input_image"})
@@ -414,7 +420,7 @@ def _rough_tokens(messages: Any) -> int:
     return total
 
 
-def _prompt_text(messages: Any) -> str:
+def prompt_text(messages: Any) -> str:
     """Return the last message's content as a string a router can read.
 
     A vision request's content is a `list[dict]`, and the routers all
@@ -447,3 +453,7 @@ def _prompt_text(messages: Any) -> str:
         if isinstance(part, dict) and isinstance(part.get("text"), str)
     ]
     return " ".join(text for text in parts if text)
+
+
+#: The name this function had before it was public; existing callers keep it.
+_prompt_text = prompt_text

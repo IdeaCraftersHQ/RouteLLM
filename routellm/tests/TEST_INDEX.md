@@ -243,3 +243,4 @@
 | `test_response_path_header.py` | `x-routellm-path` response header parity across chat (non-stream and SSE stream), embeddings, images, OCR, audio transcriptions (JSON and plain text), speech bytes, and omission on refusals. | test_chat_non_stream_and_stream_emit_path_header, test_embeddings_and_non_chat_routes_emit_path_header, test_refused_requests_omit_path_header |
 
 One row per `test_*.py` under `routellm/tests`, named by its path relative to it; `test_test_index.py` fails on a missing, stale or repeated row.
+| `test_route_prompt.py` | `Controller.route_prompt`, the public wrapper over the routing decision: same return as the private route for the same inputs, keywords forwarded, everything after the prompt keyword-only | test_route_prompt_returns_what_route_returns, test_route_prompt_forwards_its_keywords, test_everything_after_the_prompt_is_keyword_only (+ 2 more) |

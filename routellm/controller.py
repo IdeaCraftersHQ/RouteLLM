@@ -13,7 +13,7 @@ import random
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -244,6 +244,8 @@ class Controller:
         session_affinity: SessionAffinityConfig | None = None,
         cache: Cache | None = None,
         state_store=None,
+        router_classes: Mapping[str, type] | None = None,
+        catalog_offline: bool = False,
     ):
         """Initialize controller with routers and configuration.
 
@@ -346,6 +348,21 @@ class Controller:
             Where runtime state shared between worker processes is
             kept (`routellm.state`). None opens a memory store, which
             shares nothing. The caller that passes one closes it.
+        router_classes : Mapping[str, type], optional
+            Router classes for this controller only, by router name. A
+            name found here is built from this class; any other name
+            comes from the shared router registry, which is never
+            written. Use it to run a controller on its own routers
+            (a test double, a replay) beside others that use the
+            registry. None, the default, uses the registry for every
+            name.
+        catalog_offline : bool, optional
+            Never fetch the models.dev catalog while building the
+            controller (selector resolution and the capability index).
+            The snapshot on disk is read as it is, whatever its age;
+            with none, the catalog counts as unavailable, as when a
+            fetch fails. Default False: a snapshot older than its time
+            to live is refreshed from the network first.
 
         Raises
         ------
@@ -374,12 +391,12 @@ class Controller:
         if _has_selector(self.endpoints):
             from routellm.pairing import resolve_registry_pairings
 
-            resolve_registry_pairings(self.endpoints)
+            resolve_registry_pairings(self.endpoints, offline=catalog_offline)
             self.endpoints.revalidate()
 
         # Every tier side is a name now, so the capability fold sees
         # only leaves. Built once: a config change means a restart.
-        self._catalog_records = catalog_records(self.endpoints)
+        self._catalog_records = catalog_records(self.endpoints, offline=catalog_offline)
         self._tier_caps = build_tier_index(self.endpoints, self._catalog_records)
 
         for label, name in (("strong_model", strong_model), ("weak_model", weak_model)):
@@ -529,23 +546,30 @@ class Controller:
         # A tier's router must exist too, but it is named in the config
         # file rather than on the command line, so it is checked here
         # against the live ROUTER_CLS: extensions register by discovery,
-        # so a name unknown at import may be known by now.
+        # so a name unknown at import may be known by now. `router_classes`
+        # names are looked up first, for this instance only.
+        own_routers = router_classes or {}
+
+        def router_cls_for(name):
+            return own_routers[name] if name in own_routers else ROUTER_CLS[name]
+
+        known_routers = {*ROUTER_CLS, *own_routers}
         to_build = list(routers)
         for tier in self.endpoints.tiers.values():
             if tier.router is None or tier.router in to_build:
                 continue
-            if tier.router not in ROUTER_CLS:
+            if tier.router not in known_routers:
                 # `jev` is the one name an operator can reasonably
                 # expect to work, so say where it comes from.
                 hint = f" {TYPESAFE_INSTALL_HINT}" if tier.router == "jev" else ""
                 raise ValueError(
                     f"Tier {tier.name!r} names unknown router "
                     f"{tier.router!r}. Registered routers: "
-                    f"{', '.join(sorted(ROUTER_CLS)) or '<none>'}.{hint}"
+                    f"{', '.join(sorted(known_routers)) or '<none>'}.{hint}"
                 )
             to_build.append(tier.router)
 
-        collisions = sorted(set(self.endpoints.tier_names()) & set(ROUTER_CLS))
+        collisions = sorted(set(self.endpoints.tier_names()) & known_routers)
         if collisions:
             raise ValueError(
                 "Names are both a tier and a router: "
@@ -555,7 +579,7 @@ class Controller:
 
         # Anything that embeds prompts needs an explicit endpoint, checked
         # before a router loads its datasets.
-        embedders = [f"router {r!r}" for r in to_build if _needs_embedding(ROUTER_CLS[r])]
+        embedders = [f"router {r!r}" for r in to_build if _needs_embedding(router_cls_for(r))]
         if cache_config is not None and cache_config.enabled and cache_config.semantic_enabled:
             embedders.append("the semantic cache")
         self.embedding_endpoint = require_embeddings(embedders)
@@ -566,7 +590,7 @@ class Controller:
 
         for router in to_build:
             router_config = dict(config.get(router, {}))
-            router_cls = ROUTER_CLS[router]
+            router_cls = router_cls_for(router)
             if getattr(router_cls, "requires_upstream", False):
                 router_config.update(self._router_upstream(router, router_config))
                 self._router_upstreams[router] = router_config["upstream"]
@@ -1286,6 +1310,59 @@ class Controller:
             getattr(self.endpoints.resolve(name), "strict", False)
         )
         return satisfies(caps, reqs, strict, name)
+
+    def route_prompt(
+        self,
+        prompt: str,
+        *,
+        kwargs: dict[str, Any] | None = None,
+        tier: str | None = None,
+        router: str | None = None,
+        threshold: float | None = None,
+        reqs=None,
+    ) -> tuple[str, list[dict[str, Any]], ModelPair | None]:
+        """Choose the endpoint a prompt would be sent to, without calling it.
+
+        Runs the same decision a request goes through: traffic rules,
+        then the tier walk, with capability forcing when `reqs` says what
+        the request needs, and weighted group expansion. No model is
+        called. Routers still score the prompt, so a router that embeds
+        or calls a hosted service does so here too.
+
+        Parameters
+        ----------
+        prompt : str
+            The prompt text the routers score.
+        kwargs : dict, optional
+            Request kwargs that traffic rules read (`messages`, output
+            caps). Empty for a plain-text request.
+        tier : str, optional
+            Tier to enter. The `default` tier when the controller has
+            one, else the flat strong/weak pair.
+        router : str, optional
+            Router that levels naming none inherit, as a model name
+            `router-<name>-<threshold>` would carry it.
+        threshold : float, optional
+            Threshold that levels naming none inherit, likewise.
+        reqs : Requirements, optional
+            What the request needs; None skips capability forcing.
+
+        Returns
+        -------
+        tuple[str, list[dict], ModelPair or None]
+            The endpoint name, the decision path (one entry per level
+            walked) and the flat pair the last level chose between, None
+            when the walk ended inside the tier tree.
+
+        Raises
+        ------
+        RoutingError
+            If no tier applies and there is no flat pair, a router or
+            threshold is invalid, or no side can serve `reqs`.
+        """
+        if tier is None and self.endpoints.has_tier("default"):
+            tier = "default"
+        return self._route(prompt, {} if kwargs is None else kwargs, tier, router, threshold, reqs)
 
     def _route(
         self,
