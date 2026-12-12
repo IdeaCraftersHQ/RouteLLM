@@ -127,9 +127,10 @@ A refused payment is a failure of that candidate, not a special status.
   shape.
 - A 402 from an endpoint that is not payable is never passed through as 402 either:
   same candidate failure, same 502 when nothing else answers.
-- Cap and budget refusals pass through the resilience layer like any upstream
-  error: they are retried and count toward the circuit breaker. See
-  [Known gaps](#known-gaps).
+- A refusal is its own failure class, `payment_refused`: never retried on the same
+  endpoint, never counted by the circuit breaker, and recorded on the walk with
+  `refusal` set to `cap`, `budget` or `scope`. See
+  [resilience.md](resilience.md#failure-classes).
 
 ### Comparison and shadow calls never pay
 
@@ -151,8 +152,10 @@ Recorded:
 - Controller seam, INFO: `Received 402 challenge, attempting to pay...`, or
   `Received 402 from '<endpoint>', which is not authorised to charge this wallet`.
 - A refusal or a failed payment: WARNING `Model <endpoint> failed, trying fallback`
-  and, when the walk ends, ERROR `Request failed (request id <id>)`. The audit
-  record's walk lists the failed candidate with its error type name.
+  naming the refusal and its reason (a refusal raised under litellm is unwrapped
+  first) and, when the walk ends, ERROR `Request failed (request id <id>)`. The audit
+  record's walk lists the failed candidate with its error type name, `failure_class`
+  and `refusal`.
 
 Not recorded:
 
@@ -170,11 +173,11 @@ Not recorded:
 2. Put its private key in the environment, never in a file the config loads:
 
    ```bash
-   export ROUTELLM_WALLET_KEY='<wallet-private-key-hex>'
+   export ROUTELLM_WALLET_PRIVATE_KEY='<wallet-private-key-hex>'
    ```
 
    Another variable name: `--wallet-key-env MY_WALLET_VAR`. The server reads only
-   the variable that flag names (default `ROUTELLM_WALLET_KEY`).
+   the variable that flag names (default `ROUTELLM_WALLET_PRIVATE_KEY`).
 3. Mark the endpoint payable and, optionally, cap it:
 
    ```yaml
@@ -206,10 +209,8 @@ payable_bases=[...], limits=PaymentLimits(...), budget=PaymentBudget(...))`. Rea
 the docstrings in `routellm/payment/` for the exact signatures.
 
 Wallet key in library use: `X402Adapter(private_key=...)`, or, when omitted, the
-environment variable **`ROUTELLM_WALLET_PRIVATE_KEY`**. This is a different name
-from the server's default (`ROUTELLM_WALLET_KEY`): the server reads its own
-variable and passes the key in explicitly, so the library default never applies to
-it. Pass `payable_bases`; leaving it `None` installs an unscoped session that pays
+environment variable **`ROUTELLM_WALLET_PRIVATE_KEY`** (`routellm.payment.WALLET_KEY_ENV`),
+the same variable the server reads by default. Pass `payable_bases`; leaving it `None` installs an unscoped session that pays
 any upstream.
 
 ## Fix
@@ -227,9 +228,9 @@ any upstream.
 | Paid requests fail for one endpoint only | challenge above its effective cap | raise `max_payment:` (or `--max-payment` if it is the lower) |
 | `No payment requirements match registered schemes` | challenge on a network the server does not sign for (e.g. a testnet) | see [Known gaps](#known-gaps) |
 | `the 402 response carried no x402 payment challenge` | controller seam got a 402 with no body or header | usually the transport seam declined first; check the scope |
-| 502; log says only `Connection error.` | transport-seam refusal; reason only in the exception chain | `OPENAI_LOG=debug` logs the cause (OpenAI-compatible upstreams); debug logs carry request bodies |
+| 502 and nothing paid | every candidate failed; a refusal is named in the log line `Model <endpoint> failed` and on the audit walk (`refusal`) | read the log under the request id; fix the cap, budget or `pay:` it names |
 
-Refusal texts, as raised (quoted in the exception chain or log):
+Refusal texts, as raised (quoted in the log and the audit walk):
 
 - Cap: `payment refused: the challenge exceeds the <global|endpoint> per-payment
   limit of <cap>, set by <--max-payment | the endpoint's max_payment:>. Raise that
@@ -250,7 +251,7 @@ Condensed from `routellm/payment/`, `routellm/endpoints.py` and
 | Flag | Default | Meaning |
 |---|---|---|
 | `--payment-provider` | unset | `x402` is the only choice. Unset: no paying session, litellm's own client untouched |
-| `--wallet-key-env` | `ROUTELLM_WALLET_KEY` | name of the environment variable holding the wallet private key |
+| `--wallet-key-env` | `ROUTELLM_WALLET_PRIVATE_KEY` | name of the environment variable holding the wallet private key |
 | `--max-payment` | unset | global per-payment ceiling, USD money. Unset: library default ceiling |
 | `--payment-budget` | unset | cumulative total for the process, USD money, in memory. Unset: no total; `"$0"`: nothing |
 
@@ -275,7 +276,7 @@ list.
 
 | Variable | Read by | When |
 |---|---|---|
-| `ROUTELLM_WALLET_KEY` (or the `--wallet-key-env` name) | server | once at startup |
+| `ROUTELLM_WALLET_PRIVATE_KEY` (or the `--wallet-key-env` name) | server | once at startup |
 | `ROUTELLM_WALLET_PRIVATE_KEY` | `X402Adapter` used directly, no `private_key` | at construction |
 
 ## Known gaps
@@ -284,21 +285,13 @@ list.
   default (mainnets above) and no flag sets it; a Base Sepolia challenge fails with
   `No payment requirements match registered schemes`. Library use can pass
   `networks=["base-sepolia"]`.
-- **Two wallet-key variable names.** Server `ROUTELLM_WALLET_KEY`, library default
-  `ROUTELLM_WALLET_PRIVATE_KEY`.
+- **Reload.** With payments on, a config reload that changes which endpoints may charge
+  (`pay:`) or their `max_payment:` is rejected; restart to change them
+  ([deploy.md](deploy.md)).
 - **Budget debits unchallenged calls.** At the transport seam the cap is reserved
   for every request to a payable base and refunded only when the answer is a 402
   or an error. A call the upstream serves without asking for payment still
   consumes one cap's worth of budget.
-- **Refusal reason hidden in logs.** A transport-seam refusal reaches routellm as a
-  generic `Connection error.` from the OpenAI client; the refusal text is only in
-  the exception chain, which the server does not log.
-- **Refusals are retried.** Cap and budget refusals carry no non-retryable status
-  (a transport-seam refusal arrives as a 500), so the resilience layer retries them
-  and counts them toward the circuit breaker. The OpenAI client underneath also
-  retries a transport-seam refusal on its own. A cap refusal sends the request
-  upstream again (unpaid) on every retry; a budget refusal at the transport seam
-  is raised before the request is sent.
 - **No payment trail.** Successful payments are not logged or audited, and the
   budget remainder is not exposed.
 - **Settlement is not read back.** The budget counts authorisations, not settled
