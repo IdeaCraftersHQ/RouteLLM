@@ -1,181 +1,205 @@
 # Traces to quality
 
-`quality:` on an endpoint is a number someone typed into YAML once.
-Nobody retypes it when the model behind the endpoint changes, and every
-`quality_desc` selector orders on it. This runbook replaces that guess
-with a measurement, in five steps: record traces, score them, aggregate
-the scores, point the config at the result, and split the numbers by
-area.
+`endpoints.<name>.quality` is a hand-typed guess that drifts as upstream models change, yet every
+`quality_desc` selector orders on it. This runbook replaces static guesses with measured `version:
+1` sidecars (`quality.yaml`) in five steps: record traces, score offline, aggregate into a sidecar,
+point config at it, and split by area.
 
-Nothing here runs on the serving path. Scoring and aggregation are
-offline, against traffic that already happened.
-
-Every command below was run against a scratch directory; the output is
-pasted as it came back.
-
----
+Scoring and aggregation run offline against recorded traffic; nothing runs on the serving path.
 
 ## 1. Turn tracing on
 
-Tracing is off by default. Turn it on in code:
+Tracing is off by default. Enable it in server config (`/etc/routellm/config.yaml` or user/project
+layer). The `traces:` section enforces `extra="forbid"` — copy key names verbatim:
+
+```yaml
+traces:
+  enabled: true
+  trace_dir: .routellm_traces   # relative to config file setting it, never CWD
+  capture_content: true         # required for scoring; default false keeps digests only
+  max_files: 10000              # 0 = unbounded
+  max_bytes: 536870912          # 512 MiB; 0 = unbounded
+```
+
+Python SDK alternative:
 
 ```python
 from routellm.controller import Controller
 from routellm.quality import FineTuneConfig, QualityManager
 
-controller = Controller(
-    routers=["mf"],
-    strong_model="gpt-4o",
-    weak_model="ollama/qwen",
-)
+controller = Controller(routers=["mf"], strong_model="gpt-4o", weak_model="ollama/qwen")
 controller.quality_manager = QualityManager(
     fine_tune_config=FineTuneConfig(
         enabled=True,
         trace_dir=".routellm_traces",
-        capture_content=True,  # scoring reads text; default False keeps digests only
+        capture_content=True,
         max_files=10_000,
         max_bytes=512 * 1024 * 1024,
     )
 )
 ```
 
-Scoring needs prompt and response text, which traces omit unless
-`capture_content` is on (`traces.capture_content: true` in the server
-config). A digest-only trace holds `input.prompt_sha256`, `prompt_len`,
-`frontier.output_sha256`, `output_len` and no text, and
-`quality_scores score` stops on it, naming the trace. Capture logs a
-startup WARNING; the directory is `0700` and files `0600`.
+Startup logs a `WARNING` whenever `capture_content: true` is active. `QualityManager` enforces
+`0700` on `trace_dir` and `0600` on each trace file (`trace-<epoch_ms>-<hex>.json`), writing via
+`.json.tmp` then `os.replace` so concurrent scorers never read partial files. Recording is best
+effort: write errors log `WARNING` and never fail the request.
 
-One JSON file per request, named `trace-<epoch_ms>-<hex>.json`:
+### Trace body (`routellm_trace_version: 2`)
 
+Each file carries `fit`'s `trace-format-v1` envelope (`id`, `session_id`, `timestamp`, `input`,
+`advice`, `frontier`, `reward`, `metadata`) plus a `routellm` block:
+
+- `endpoint`, `request_model`, `tier`, `area`, `path`, `cached`, `is_canary`, `latency_ms`,
+  `router`, `win_rate`, `cost_usd`, `cache_read_tokens`, `cache_write_tokens`
+- optional `comparison` (`id`, `role` in `primary | shadow | candidate`, `trigger`, `experiment`,
+  `error`, `metrics`, `score`)
+- `metadata.routellm_trace_version: 2`, `metadata.content_captured: bool`, and optional
+  `metadata.content_withheld_reason`
+
+### Policy and transform content rules
+
+- **Policy gate (`policy:` loaded)**: even with `traces.capture_content: true`, prompt and output
+  text are stored **only** when the request's effective data class has `treatment: raw`. Any
+  `redact`, `block`, `vault`, or unknown/unset class stores digests only (`input.prompt_sha256`,
+  `prompt_len`, `frontier.output_sha256`, `output_len`, `metadata.content_captured: false`,
+  `metadata.content_withheld_reason: "class_treatment:<t>"` or `"class_unknown"`).
+- **Mixed-class trace directories**: `quality_scores score` aborts with `TraceContentError` on any
+  pending digest-only trace. When `policy:` mixes `raw` and non-`raw` traffic in one `trace_dir`,
+  stage captured traces before scoring:
+
+```sh
+mkdir -p .routellm_traces_raw && chmod 0700 .routellm_traces_raw
+for f in .routellm_traces/*.json; do
+  jq -e '.metadata.content_captured == true' "$f" >/dev/null 2>&1 \
+    && cp -p "$f" .routellm_traces_raw/
+done
 ```
-$ ls .routellm_traces | head -3
-trace-1789949030797-b7f4f5.json
-trace-1789949030798-5723cb.json
-trace-1789949030798-91b18b.json
+
+- **Request transforms (`transforms:`)**: when text is captured, traces store the transformed
+  prompt and reply exchanged with the upstream (never raw client secrets), while the caller
+  receives the restored answer.
+
+### Disk caps
+
+Before each write, `QualityManager` enforces `max_files` and `max_bytes`, deleting oldest traces
+first (`0` disables a cap). Directory listings are cached for 60s and refreshed on delete; the
+first cap hit logs one `WARNING`. Digest-only traces average ~1 KB (`max_files: 10000` binds around
+10 MB); with `capture_content: true`, full prompts and responses are larger so `max_bytes`
+(512 MiB) can bind before `max_files` on long conversations.
+
+### Gathering traces for unpicked endpoints
+
+Endpoints not picked by the current selector still need `--min-samples` traces to enter
+`quality.yaml`:
+
+- **Canary (`canary:`)**: routes a random `weight` fraction of live traffic to `canary.endpoint`
+  (`is_canary: true`, counted by `aggregate`).
+- **Shadow comparison (`comparison:`)**: mirrors sampled live traffic to candidate endpoints in the
+  background (`role: shadow`), writing one trace per target.
+- **Offline dataset replay (`routellm.compare`)**: runs a JSONL dataset (`{"messages": [...]}` or
+  `{"prompt": "..."}`) through N endpoints and writes `role: candidate` traces to `trace_dir`:
+
+```sh
+python -m routellm.compare replay \
+  --dataset chats.jsonl \
+  --models cloud_strong,local_fast \
+  --config config.yaml
 ```
 
-The body is fit's `trace-format-v1` plus a `routellm` block naming the
-decision that produced it: the endpoint that answered, the request
-model, the deepest tier, its area, the full decision path, the cache
-and canary flags, latency, the router and its win rate.
+- **Cold-start benchmark sidecar (`routellm.evals.endpoint_quality`)**: writes the same
+  `version: 1` sidecar (`source: evals`) directly before live traces exist (spends real tokens;
+  start small with `--limit`):
 
-**What the caps mean for disk.** Before each write the trace directory
-is checked against `max_files` and `max_bytes`, and the oldest traces
-are deleted until both hold. Set either to `0` for unbounded. The
-directory listing is cached for 60 seconds and after every delete, so a
-busy server stats the directory about once a minute, not once a
-request. The first time a cap trips it logs one WARNING naming the cap;
-after that it is silent. At the defaults, roughly 1 KB per trace, the
-file cap binds first at about 10 MB.
-
-Writes are `.json.tmp` then `os.replace`, so a scorer running
-concurrently never reads half a file. Recording never raises: any
-failure is logged at WARNING and swallowed, because a trace must not
-fail the request it describes.
-
----
+```sh
+python -m routellm.evals.endpoint_quality \
+  --config config.yaml \
+  --endpoints cloud_strong,local_fast \
+  --limit 50 \
+  --out quality.yaml
+```
 
 ## 2. Score the traces
 
-Scoring needs fit:
+Only `score` requires `fit`; `aggregate` and server `quality_from:` loading work without it:
 
-```
+```sh
 pip install 'routellm[fit]'
 ```
 
-Start with a rubric. It is regex over the answer text, weighted, fully
-deterministic, and makes no network call:
+Start with a deterministic, zero-network regex rubric (`rubric.yaml`, exact schema):
 
 ```yaml
-# rubric.yaml
 patterns:
   - ["\\bbecause\\b", 0.5]
   - ["\\bstep\\b", 0.3]
   - ["\\bfirst\\b", 0.2]
 ```
 
-The score is the matched weight over the total weight, so an answer
-matching every pattern scores 1.0 and one matching none scores 0.0.
-Matching is case-insensitive.
+Score equals matched weight over total weight (case-insensitive, `[0, 1]`). Run `score` (if `--out`
+is omitted, defaults to `scores.jsonl` beside `--traces`):
 
-```
-$ python -m routellm.quality_scores score \
-    --traces .routellm_traces \
-    --scorer rubric:./rubric.yaml \
-    --out scores.jsonl
-INFO wrote 106 scored traces to scores.jsonl
+```sh
+python -m routellm.quality_scores score \
+  --traces .routellm_traces \
+  --scorer rubric:./rubric.yaml \
+  --out scores.jsonl
 ```
 
-One JSONL row per trace:
+One JSONL row per scored trace:
 
 ```json
 {
-    "trace_id": "trace-1789949030797-b7f4f5",
-    "endpoint": "local_fast",
-    "request_model": "coding",
-    "tier": "coding_fast",
-    "area": "coding",
-    "cached": false,
-    "is_canary": false,
-    "score": 1.0,
-    "breakdown": {
-        "\\bbecause\\b": 0.5,
-        "\\bstep\\b": 0.3,
-        "\\bfirst\\b": 0.2
-    },
-    "scorer": "rubric:./rubric.yaml",
-    "scored_at": "2026-09-21T00:04:28Z",
-    "prompt_hash": "6995801374f0e93f"
+  "trace_id": "trace-1789949030797-b7f4f5",
+  "endpoint": "local_fast",
+  "request_model": "coding",
+  "tier": "coding_fast",
+  "area": "coding",
+  "cached": false,
+  "is_canary": false,
+  "score": 1.0,
+  "breakdown": {"\\bbecause\\b": 0.5, "\\bstep\\b": 0.3, "\\bfirst\\b": 0.2},
+  "scorer": "rubric:./rubric.yaml",
+  "scored_at": "2026-09-21T00:04:28Z",
+  "prompt_hash": "6995801374f0e93f"
 }
 ```
 
-Appending is the default, and a trace id already in the file is skipped,
-so re-running after more traffic scores only what is new. `--rescore`
-scores everything again, which is what you want after changing the
-rubric. `--limit N` stops after N traces.
+Behavior:
 
-### The four scorer specs
+- Appends by default and skips any `trace_id` already present in `--out`; pass `--rescore` after
+  changing the rubric, or `--limit N` to bound a run.
+- Automatically skips failed comparison/replay traces (`routellm.comparison.error` non-null) so
+  empty error outputs do not penalize an endpoint.
+- Scorer exceptions write `"score": null` (preserving honest attempt counts; skipped on re-run
+  unless `--rescore`, ignored by `aggregate`).
 
-| Spec | What it does | Calls an LLM |
-|------|--------------|--------------|
-| `rubric:<path.yaml>` | Weighted regex over the answer | no |
-| `module:<pkg.mod>:<factory>` | Your own scorer | your choice |
-| `composite:<dim>,<dim>` | fit's built-in dimension scorers | no |
-| `judge:<model>` | An LLM judge, once per trace | yes |
+### Scorer specs
 
-**`composite:` measures nothing.** fit's `DimensionScorer` returns a
-hardcoded 0.5 for every input, so `composite:accuracy,relevance,safety`
-gives every endpoint the same number. It is a wiring smoke test, not a
-measurement, and the command warns as much when you use it:
+| Spec | Behavior | Calls an LLM |
+|---|---|---|
+| `rubric:<path.yaml>` | Weighted case-insensitive regex over answer | no |
+| `module:<pkg.mod>:<factory>` | Custom zero-arg factory returning `score(output, context) -> Reward` | your choice |
+| `composite:<dim>,<dim>` | `fit` `DimensionScorer` — constant `0.5` wiring smoke test only (logs `WARNING`) | no |
+| `judge:<model>` | LLM judge once per trace; requires `--allow-llm`; applies Ollama lookup containment | yes |
 
-```
-WARNING composite: measures nothing. fit's DimensionScorer returns a
-constant 0.5 for every input, so 'composite:accuracy,relevance,safety'
-is a wiring smoke test, not a measurement. Use rubric: or module: for
-real numbers.
-```
-
-Lead with `rubric:`. Reach for `module:` when your project has a real
-scorer of its own; the factory just has to return something with
-`score(output, context) -> Reward`.
-
-`judge:` calls an LLM once per trace and is refused unless you also pass
-`--allow-llm`, with the call count in the message so the spend is
-visible before it is paid.
-
----
+Lead with `rubric:` or `module:`. `judge:<model>` fails without `--allow-llm`, printing the call
+count before spend occurs, and calls `routellm.ollama_models.contain` so local Ollama judges avoid
+out-of-band `/api/show` lookups.
 
 ## 3. Aggregate into the sidecar
 
+Aggregate requires no `fit` extra and no network:
+
+```sh
+python -m routellm.quality_scores aggregate \
+  --scores scores.jsonl \
+  --config config.yaml \
+  --out quality.yaml \
+  --min-samples 30 \
+  --transform linear
 ```
-$ python -m routellm.quality_scores aggregate \
-    --scores scores.jsonl \
-    --config config.yaml \
-    --out quality.yaml \
-    --min-samples 30
-INFO wrote 2 rated endpoints to quality.yaml
-```
+
+Output (`quality.yaml`, exact `version: 1` sidecar schema):
 
 ```yaml
 version: 1
@@ -204,80 +228,52 @@ endpoints:
         n: 34
 ```
 
-**The transform.** `--transform linear`, the default, is
-`round(100 * mean_score)` clamped to `[0, 100]`. fit scores live in
-`[0, 1]` and `Endpoint.quality` is `ge=0, le=100`, so the number is the
-mean reward as a percentage and nothing more. It is recorded in the
-sidecar's own `transform` key so a reader knows what they are looking
-at.
+Rules:
 
-`--transform percentile` ranks the rated endpoints against each other
-and spreads them over `[0, 100]`. Use it when every scorer output
-clusters — which `composite:` guarantees. It compares endpoints to each
-other, so it needs at least two rated; with fewer it falls back to
-linear and warns.
+- **Transforms**: `--transform linear` (default) computes `round(100 * mean_score)` clamped to
+  `[0, 100]`. `--transform percentile` rank-spreads overall `endpoints.<name>.quality` across
+  `[0, 100]` (requires `>= 2` rated endpoints, else warns and falls back to `linear`), while
+  `by_area.<area>.quality` always uses `linear`.
+- **What counts**: rows with `cached: false` and `score != null`. Canary (`is_canary: true`) and
+  comparison (`shadow` / `candidate`) rows count; cached hits are excluded.
+- **Threshold omission**: endpoints with fewer than `--min-samples` counted rows are omitted from
+  `endpoints:` (leaving YAML `quality:` intact). The same cutoff applies independently per area in
+  `by_area`.
+- **Area resolution**: `--config` is optional and read only for `areas:` (`area_source: config`).
+  Without it, `by_area` keys on the trace's recorded `area` or raw `tier` (`area_source: tier`).
 
-**What counts.** A trace counts when it was scored and was not served
-from cache. Cached answers measure the cache, not the endpoint that
-once produced them. Canary traces DO count: they are real answers from
-a real endpoint, and dropping them would make a measurement depend on
-how much canary traffic an endpoint happened to get.
+## 4. Point config at the sidecar
 
-**Below the threshold.** An endpoint with fewer than `--min-samples`
-scored traces is left OUT of `endpoints:` entirely, not written with a
-null quality. Absent means unrated, and step 4 then leaves its YAML
-`quality` alone. The same threshold applies per area: an area under it
-drops out of `by_area` while the endpoint's overall number may still be
-there.
-
-`--config` is optional and is read only to resolve areas. Without it,
-`by_area` is keyed by the raw tier name and the sidecar records
-`area_source: tier` instead of `config`.
-
----
-
-## 4. Point the config at the sidecar
+Add to `/etc/routellm/config.yaml` (or the layer defining your endpoints; copy keys verbatim):
 
 ```yaml
-# config.yaml
 quality_from: ./quality.yaml
-quality_from_override: true   # the default
+quality_from_override: true   # default
 ```
 
-A relative path resolves against the config file's own directory, so
-`--config /etc/routellm.yaml` works from any working directory.
+Relative paths resolve against the config layer file that set `quality_from`, never process CWD.
 
-**Precedence: the sidecar wins.** It is measured; the YAML number is a
-guess someone typed once and forgot. Each override logs one INFO line
-at startup:
+Precedence and validation:
 
+- `quality_from_override: true` (default): sidecar beats static `endpoints.<name>.quality`, logging
+  one `INFO` line per override (`quality: local_fast 60 -> 39 (n=66, from the sidecar)`).
+- `quality_from_override: false`: explicit YAML `quality:` wins; sidecar fills only unset
+  endpoints, logging declined overrides at `INFO`.
+- Unknown endpoint names in `quality.yaml` log one `WARNING` and are ignored.
+- Missing `quality.yaml` or wrong `version` fails startup (`exit 3`) and rejects `SIGHUP` reloads.
+- Sidecars older than 30 days (`generated_at`) log one staleness `WARNING` and still load.
+
+Selector resolution (`{select: ...}`) requires `pip install 'routellm[pairing]'`. Preview merged
+`(measured)` vs `(manual)` numbers and selector picks before starting or reloading:
+
+```sh
+python -m routellm.pairing --config /etc/routellm/config.yaml
+python -m routellm.pairing --config /etc/routellm/config.yaml --capabilities
 ```
-INFO quality: local_fast 60 -> 39 (n=66, from the sidecar)
-INFO quality: cloud_strong 88 -> 100 (n=40, from the sidecar)
-```
 
-`quality_from_override: false` flips it: an explicit YAML `quality`
-wins and the sidecar fills only the endpoints that set none. That mode
-logs one INFO per endpoint it declined to override, so the decision is
-still visible.
+## 5. Areas and `by_area`
 
-Under either setting, an endpoint the sidecar does not name is never
-touched and keeps exactly the ordering it has today.
-
-A sidecar whose `generated_at` is more than 30 days old logs one
-WARNING naming the age. Never an error: an old measurement still beats
-no measurement.
-
-The merge happens after the registry is built and before the Controller
-resolves selectors, so `quality_desc` orders on the merged numbers.
-
----
-
-## 5. Areas, and what `by_area` buys
-
-Pairing resolves once, at startup, not per request. A selector
-therefore knows only the tier it sits in, and that tier's name is the
-only handle on what kind of work it does. So areas are named explicitly:
+Pairing resolves per tier, not per request. Group tiers into areas in config (copy keys verbatim):
 
 ```yaml
 areas:
@@ -285,63 +281,47 @@ areas:
   copywriting: [copywriting, copywriting_quality, copywriting_fast]
 ```
 
-Each value is the list of tiers belonging to that area. A tier in no
-list has no area and orders on the overall number, exactly as every
-tier did before areas existed. A tier in two areas is a load error
-naming both.
+- A tier in two areas fails config load naming both; a tier in no area orders on overall `quality`.
+- Inside an area tier, `quality_desc` reads `by_area.<area>.quality` first (e.g.
+  `local_fast(..., quality=81 [coding], ...)` instead of overall `39`) and falls back to overall
+  `quality` when that area has no measurement.
+- `Controller` stamps `routellm.area` onto every new trace from the deepest tier's area, so
+  subsequent `aggregate` runs carry areas even without `--config`.
 
-The sidecar above is the case that makes this worth doing.
-`local_fast` measures 39 overall, well below `cloud_strong`'s 100 — but
-81 within `coding`, because its bad answers are all copywriting. A
-`quality_desc` selector inside `coding_fast` reads 81, not 39, and the
-candidate table says which number it used:
+## Schedule and live reload
 
-```
-local_fast(model=ollama/qwen, quality=81 [coding], cost=-, context=-)
-```
-
-An endpoint with no measurement for an area falls back to its overall
-number rather than dropping to the unrated bucket: measured everywhere
-except here is still better known than measured nowhere.
-
-Filling the area also closes the loop. The controller stamps each
-trace with the area of the tier that answered it, so the next
-aggregation has areas without being handed `--config` at all.
-
-Per-request per-area quality is out of scope. Pairing is a startup
-step, and making it per-request means re-running every selector on
-every call.
-
----
-
-## How often
-
-The sidecar is a file. Regenerate it by hand or from cron:
+Regenerate `quality.yaml` from cron and hot-reload the gateway with `SIGHUP`:
 
 ```cron
 0 4 * * * cd /srv/routellm && \
-  python -m routellm.quality_scores score --traces .routellm_traces \
-    --scorer rubric:./rubric.yaml --out scores.jsonl && \
-  python -m routellm.quality_scores aggregate --scores scores.jsonl \
-    --config config.yaml --out quality.yaml
+  /opt/routellm/venv/bin/python -m routellm.quality_scores score \
+    --traces /var/lib/routellm/traces --scorer rubric:./rubric.yaml \
+    --out /var/lib/routellm/scores.jsonl && \
+  /opt/routellm/venv/bin/python -m routellm.quality_scores aggregate \
+    --scores /var/lib/routellm/scores.jsonl --config /etc/routellm/config.yaml \
+    --out /etc/routellm/quality.yaml.tmp && \
+  mv /etc/routellm/quality.yaml.tmp /etc/routellm/quality.yaml && \
+  systemctl reload routellm
 ```
 
-**The server reads it once, at startup. There is no hot reload.** A
-freshly written sidecar changes nothing until the server restarts, so
-schedule the regeneration and the restart together, or accept that the
-numbers are as old as the last restart.
-
-Scoring appends, so the nightly run above costs only the traces added
-since yesterday. Aggregation re-reads the whole scores file every time,
-which is what makes the numbers stable rather than drifting with the
-last batch.
-
----
+- **Atomic reload on `SIGHUP`**: `kill -HUP <server_pid>` (or `systemctl reload routellm`) re-reads
+  `quality_from:` (and `traces:`), re-merges endpoint quality, and re-resolves `{select: ...}`
+  pairings atomically without dropping in-flight streams. A malformed sidecar is rejected while the
+  previous runtime keeps serving.
+- **Multi-worker (`--workers N`)**: signal child workers (`pkill -HUP -P <parent_pid>`), **not**
+  the uvicorn supervisor parent (restarts every worker; see [deploy.md](../deploy.md)).
+- Write to `quality.yaml.tmp` and `mv` into place before signalling so a worker never reads a
+  half-written file. Scoring appends new trace IDs only; aggregation re-reads the full scores file
+  every run to keep averages stable.
 
 ## Related
 
-- `routellm/quality.py` — trace recording and the caps
+- [Deploying the server (SIGHUP reload, workers)](../deploy.md)
+- [PII analysis, secrets scanning, and redaction](../redact.md)
+- [Business deployment — LAN + VPN](business-deployment.md)
+- `routellm/quality.py` — trace recording, policy capture gate, disk caps
 - `routellm/quality_scores.py` — scoring, aggregation, sidecar loading
-- `config.example.yaml` — `quality_from` and `areas:`, commented
-- `examples/multitier.yaml` — a shipped `areas:` block
-- [US-0106](../stories/US-0106-traces-to-quality.md)
+- `routellm/compare.py` — offline dataset replay into traces
+- `routellm/evals/endpoint_quality.py` — cold-start benchmark sidecar generator
+- `config.example.yaml` — `traces:`, `comparison:`, `quality_from`, and `areas:` samples
+- `examples/multitier.yaml` — shipped `areas:` configuration
