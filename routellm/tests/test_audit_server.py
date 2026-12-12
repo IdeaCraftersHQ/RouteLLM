@@ -98,9 +98,11 @@ def _run(
 keys:
   - key_sha256: "{sha(KEY_A)}"
     principal: team-a
+    kind: user
     profile: prof-a
   - key_sha256: "{sha(KEY_B)}"
     principal: team-b
+    kind: user
 """
         )
         extra["auth"] = {"keys_file": str(keys)}

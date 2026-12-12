@@ -171,11 +171,12 @@ def run(
         + "".join(
             f'  - key_sha256: "{sha(k)}"\n    principal: {p}\n'
             + (f"    groups: {json.dumps(groups[p])}\n" if p in (groups or {}) else "")
-            + (f"    kind: {kinds[p]}\n" if p in (kinds or {}) else "")
+            + f"    kind: {(kinds or {}).get(p, 'user')}\n"
             for p, k in KEYS.items()
         )
         + f"""  - key_sha256: "{sha(PROXY_KEY)}"
     principal: proxy
+    kind: user
     client_header: X-Route-Client
     clients:
       alice: {{}}
@@ -378,6 +379,7 @@ def access_run(
     *,
     groups=None,
     kinds=None,
+    keys_extra=None,
     config=None,
     endpoints=None,
     principals=None,
@@ -402,5 +404,6 @@ def access_run(
         config={"credentials": CREDENTIALS, "access": access, **(config or {})},
         groups=groups,
         kinds=kinds,
+        keys_extra=keys_extra,
         expect_ok=expect_ok,
     )

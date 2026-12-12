@@ -112,8 +112,10 @@ def _run(tmp_path, body, *, limits=None, config_extra=None, setup=""):
 keys:
   - key_sha256: "{sha(KEY_A)}"
     principal: team-a
+    kind: user
   - key_sha256: "{sha(KEY_B)}"
     principal: team-b
+    kind: user
 """
     )
     policy = {

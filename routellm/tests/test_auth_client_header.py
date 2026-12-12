@@ -26,11 +26,13 @@ def keys_file(tmp_path, proxy_extra=None):
 keys:
   - key_sha256: "{sha(PROXY_KEY)}"
     principal: proxy
+    kind: user
     profile: base
     allowed_classes: [open]
 {proxy_extra if proxy_extra is not None else DEFAULT_PROXY}
   - key_sha256: "{sha(PLAIN_KEY)}"
     principal: plain
+    kind: user
     profile: plain-prof
     allowed_classes: [open]
 """
@@ -55,18 +57,20 @@ def resolver(tmp_path):
 
 def test_listed_client_gets_a_derived_principal_with_its_own_settings(resolver):
     p = resolver.resolve(PROXY_KEY, {HDR: "web"})
-    assert p == auth.Principal("proxy/web", "web-prof", ("open", "internal"))
+    assert p == auth.Principal("proxy/web", "web-prof", ("open", "internal"), kind="user")
 
 
 def test_listed_client_falls_back_to_the_entry_profile_and_classes(resolver):
     assert resolver.resolve(PROXY_KEY, {HDR: "batch"}) == auth.Principal(
-        "proxy/batch", "base", ("open",)
+        "proxy/batch", "base", ("open",), kind="user"
     )
 
 
 def test_header_absent_gives_the_entrys_own_principal(resolver):
-    assert resolver.resolve(PROXY_KEY, {}) == auth.Principal("proxy", "base", ("open",))
-    assert resolver.resolve(PROXY_KEY) == auth.Principal("proxy", "base", ("open",))
+    assert resolver.resolve(PROXY_KEY, {}) == auth.Principal(
+        "proxy", "base", ("open",), kind="user"
+    )
+    assert resolver.resolve(PROXY_KEY) == auth.Principal("proxy", "base", ("open",), kind="user")
 
 
 def test_unlisted_client_is_refused_naming_the_header_not_the_value(resolver):
@@ -90,7 +94,7 @@ def test_header_lookup_is_case_insensitive_with_a_real_header_mapping(resolver):
 def test_entry_without_opt_in_ignores_the_header_entirely(resolver):
     for value in ("web", "proxy", "plain/web", "anything"):
         assert resolver.resolve(PLAIN_KEY, {HDR: value}) == auth.Principal(
-            "plain", "plain-prof", ("open",)
+            "plain", "plain-prof", ("open",), kind="user"
         )
 
 
@@ -149,10 +153,12 @@ def test_derived_principal_colliding_with_another_entry_is_refused(tmp_path):
 keys:
   - key_sha256: "{sha(PROXY_KEY)}"
     principal: proxy
+    kind: user
     client_header: {HDR}
     clients: {{web: {{}}}}
   - key_sha256: "{sha(PLAIN_KEY)}"
     principal: proxy/web
+    kind: user
 """
     p = tmp_path / "k.yaml"
     p.write_text(body)

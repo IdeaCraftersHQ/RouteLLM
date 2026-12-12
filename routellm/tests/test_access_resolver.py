@@ -24,7 +24,7 @@ from routellm.cost import Rates
 from routellm.policy import ClassPolicy
 
 
-def _p(name: str | None = "u", *, kind: str | None = None, groups: tuple[str, ...] = ()):
+def _p(name: str | None = "u", *, kind: str | None = "user", groups: tuple[str, ...] = ()):
     return SimpleNamespace(principal=name, kind=kind, groups=groups)
 
 
@@ -186,8 +186,18 @@ def test_kind_dispatches_to_services_or_users():
     assert resolver.resolve(_p("alice", kind="service")).params == {}
     assert resolver.resolve(_p("bot", kind="service")).params == {"role": "service"}
     assert resolver.resolve(_p("bot", kind="user")).params == {}
-    assert resolver.resolve(_p("bot", kind=None)).params == {"role": "service"}
-    assert resolver.resolve(_p("alice", kind=None)).params == {"role": "user"}
+
+
+def test_a_caller_of_unknown_kind_takes_neither_the_service_nor_the_user_layer():
+    resolver = _res(
+        {
+            "users": {"alice": {"params": {"role": "user"}}},
+            "services": {"bot": {"params": {"role": "service"}}},
+        }
+    )
+    assert resolver.resolve(_p("bot", kind=None)).params == {}
+    assert resolver.resolve(_p("alice", kind=None)).params == {}
+    assert resolver.resolve(_p("bot", kind="service")).params == {"role": "service"}
 
 
 # --- Allow/deny algebra, final & wildcards ------------------------------------------------------

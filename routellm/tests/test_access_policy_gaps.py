@@ -57,13 +57,15 @@ def test_a_policy_principal_refuses_every_key_the_hierarchy_needs(key):
 
 def test_a_key_names_the_groups_of_its_principal_and_rejects_invalid_group_names(tmp_path):
     keys = tmp_path / "keys.yaml"
-    keys.write_text(f'keys:\n  - key_sha256: "{sha("k")}"\n    principal: u\n    groups: [sales]\n')
+    keys.write_text(
+        f'keys:\n  - key_sha256: "{sha("k")}"\n    principal: u\n    kind: user\n    groups: [sales]\n'
+    )
     resolved = load_keys_file(keys).resolve("k")
     assert resolved is not None and resolved.groups == ("sales",)
 
     bad = tmp_path / "bad_keys.yaml"
     bad.write_text(
-        f'keys:\n  - key_sha256: "{sha("k")}"\n    principal: u\n    groups: ["bad group!"]\n'
+        f'keys:\n  - key_sha256: "{sha("k")}"\n    principal: u\n    kind: user\n    groups: ["bad group!"]\n'
     )
     with pytest.raises(ConfigError, match="group"):
         load_keys_file(bad)
@@ -273,19 +275,3 @@ def test_pin_with_no_own_budget_an_exhausted_non_final_pool_blocks_its_members(t
         groups=GROUPED,
     )
     assert out["c"] == [200, 200, 429]
-
-
-@slow
-def test_pin_a_key_without_a_kind_takes_the_service_layer_of_its_name_before_the_user_layer(
-    tmp_path,
-):
-    layers = {
-        "default": {"deny": {"models": ["ocr_local"]}},
-        "services": {"svc-receipts": {"allow": {"models": ["ocr_local"]}}},
-    }
-    out = access_run(
-        tmp_path,
-        'r = ocr("svc-receipts", "ocr_local", cls="a"); emit({"s": r.status_code})',
-        layers,
-    )
-    assert out["s"] == 200
