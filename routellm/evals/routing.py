@@ -32,6 +32,7 @@ import yaml
 from routellm.config import ConfigError, load_config
 from routellm.evals import routing_scores
 from routellm.evals.outcomes import OutcomeError, OutcomeSet, parse_outcomes
+from routellm.evals.routing_groups import group_figures, group_labels, read_groups
 from routellm.evals.routing_import import add_import_parser, run_import
 from routellm.evals.routing_render import dump_json, render_text
 from routellm.evals.routing_replay import (
@@ -91,6 +92,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     rep.add_argument("--mix-pair", default=None, help="force the mix pair: costlier,cheaper")
     rep.add_argument("--seed", type=int, default=0, help="seed for weighted group draws")
+    rep.add_argument(
+        "--groups", default=None, help="prompt_id<TAB>group file; replaces the set's group labels"
+    )
     rep.add_argument("--format", choices=("text", "json"), default="text")
     rep.add_argument("--out", default=None, help="also write the JSON report to this file")
     rep.add_argument("--per-prompt", action="store_true", help="list every scored prompt")
@@ -233,6 +237,11 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         ],
         "picks": [p.as_json() for p in leaf_picks(figures.scored)],
     }
+    groups = group_figures(
+        figures.scored, group_labels(outcomes, read_groups(args.groups) if args.groups else None)
+    )
+    if groups:
+        report["groups"] = groups.as_json()
     if args.per_prompt:
         report["per_prompt"] = _per_prompt(figures, paths)
     if args.stamp:

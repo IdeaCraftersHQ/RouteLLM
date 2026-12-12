@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["dump_json", "render_text"]
+__all__ = ["dump_json", "group_lines", "render_text"]
 
 REASON_LABELS = {
     "no_router_score": "no router score",
@@ -181,6 +181,60 @@ def _tiers(r: dict[str, Any]) -> list[str]:
     return lines
 
 
+VERDICTS = {
+    "beats_best_single_and_mix": "per-group quality pays: the cross-fitted line beats best "
+    "single and the cost-matched mix, each with an interval above 0",
+    "beats_best_single_not_mix": "per-group quality does not pay: the cross-fitted line beats "
+    "best single but not the cost-matched mix with an interval above 0",
+    "ties_at_lower_cost": "per-group quality pays: the cross-fitted line ties best single "
+    "on score at lower dollars",
+    "no_gain": "per-group quality does not pay: no cross-fitted gain over best single",
+}
+
+
+def _group_line(label: str, line: dict[str, Any], best: str) -> str:
+    ci = line["ci"]
+    interval = f" [{_signed(ci[0])}, {_signed(ci[1])}]" if ci else ""
+    saved = line["saved_per_req"]
+    money = f"saves {_usd(saved)}/req" if saved >= 0 else f"costs {_usd(-saved)}/req more"
+    return (
+        f"{label}  {_num(line['score'])} @ {_usd(line['cost_per_req'])}/req  "
+        f"Delta {_signed(line['delta'])}{interval} vs {best}  {money}"
+    )
+
+
+def group_lines(r: dict[str, Any]) -> list[str]:
+    """The group block's lines; empty when the report has none."""
+    g = r.get("groups")
+    if not g:
+        return []
+    lines = []
+    for row in g["rows"]:
+        best, oracle, routing = row["best_single"], row["oracle"], row["routing"]
+        lines.append(
+            f"group {row['group']}  n {row['n']}  routing {_num(routing['score'])} @ "
+            f"{_usd(routing['cost_per_req'])}/req  best single {best['id']} "
+            f"{_num(best['score'])} @ {_usd(best['cost_per_req'])}/req  "
+            f"oracle {_num(oracle['score'])} @ {_usd(oracle['cost_per_req'])}/req"
+        )
+    lines.append(
+        _group_line("group best single (in-sample):", g["group_best_single"], g["best_single"])
+    )
+    lines.append(_group_line("group best single (cross-fit):", g["cross_fitted"], g["best_single"]))
+    mix = g["cross_fitted"]["mix"]
+    if mix["unmatched"]:
+        lines.append(f"group cross-fit vs mix:  n/a (unmatched: {mix['unmatched']})")
+    else:
+        ci = mix["ci"]
+        interval = f" [{_signed(ci[0])}, {_signed(ci[1])}]" if ci else ""
+        lines.append(
+            f"group cross-fit vs mix:  {mix['pair'][0]}/{mix['pair'][1]} w={mix['w']:.4f}  "
+            f"Delta {_signed(mix['delta'])}{interval}"
+        )
+    lines.append(f"verdict: {VERDICTS[g['verdict']['reason']]}")
+    return lines
+
+
 def _per_prompt(r: dict[str, Any]) -> list[str]:
     if "per_prompt" not in r:
         return []
@@ -202,6 +256,7 @@ def render_text(r: dict[str, Any]) -> str:
         *_figures(r),
         *_overpay(r),
         *_tiers(r),
+        *group_lines(r),
         *_per_prompt(r),
         *r["determinism"]["not_replayed"],
         f"ability: {gamma['ability_source']}",
