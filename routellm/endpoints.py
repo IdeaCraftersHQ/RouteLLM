@@ -122,6 +122,7 @@ from routellm.ollama_models import embedding_refusal as ollama_embedding_refusal
 from routellm.requirements import DEFAULT_AUDIO_TOKENS_PER_SECOND
 from routellm.targets import EndpointKey, Group, check_keys, weighted_order
 from routellm.transcription import LOCAL_TAG, TranscriberConfig
+from routellm.usage_estimate import UsageEstimatorSpec
 from routellm.video import VideoConfig
 
 logger = logging.getLogger(__name__)
@@ -400,6 +401,10 @@ class Endpoint(BaseModel):
         `pay: true`: a cap on an endpoint that can never spend is at
         best dead config, and at worst a belief that writing it is
         what authorises paying.
+    usage_estimator : UsageEstimatorSpec, optional
+        How this endpoint's tokens are counted when its answer carries no
+        usage, in place of `access.usage_estimator` (`{type: chars}`, or
+        the bare type name). See `routellm.usage_estimate`.
     prompt_cache : PromptCache
         `auto_inject: true` adds one provider cache marker to a call
         that carries none, when the provider takes markers and the
@@ -440,6 +445,7 @@ class Endpoint(BaseModel):
     kind: str | None = None
     extensions: list[str] | None = None
     kv_slots: StrictInt | None = None
+    usage_estimator: UsageEstimatorSpec | None = None
     prompt_cache: PromptCache = Field(default_factory=PromptCache)
 
     @model_validator(mode="before")

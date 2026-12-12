@@ -126,6 +126,7 @@ from routellm.stream_guard import StreamFrame, StreamGuard
 from routellm.traffic_config import build_canary_config, build_traffic_manager
 from routellm.transcription import TranscriptionError
 from routellm.transform import TransformError
+from routellm.usage_estimate import build_usage_estimation, request_text
 from routellm.video import VideoError, has_video
 from routellm.warmup import endpoint_models, warm_providers, warm_up
 
@@ -991,6 +992,9 @@ def _build_rest(
         session_affinity=session_affinity,
         state_store=store,
     )
+    # Built here so a tokenizer that cannot load (a missing `tokenizer.json`)
+    # stops startup, not the first request that needed it.
+    controller.usage_estimation = build_usage_estimation(access, endpoints, loaded.resolve_path)
     if audit is not None:
         audit.resolve = functools.partial(_endpoint_facts, controller)
 
@@ -1843,6 +1847,7 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
                 principal,
                 trail.stream_done(res) if trail is not None else None,
                 ledger=ledger,
+                input_text=request_text(request.messages),
             )
         )
         frame = (framing or sse_framing)(res, request_id, done, path)
@@ -1858,7 +1863,9 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
             await res.aclose()
         return settled
 
-    cost = charge_response(controller, res, principal, ledger=ledger)
+    cost = charge_response(
+        controller, res, principal, ledger=ledger, input_text=request_text(request.messages)
+    )
     body = res.model_dump()
     if path is not None:
         body["routellm"] = {"path": path, **cost}

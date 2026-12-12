@@ -472,6 +472,9 @@ class Controller:
         if policy_routing is not None:
             policy_routing.check(self.endpoints, policy, getattr(decision, "config", None))
         self.access = access
+        # Set by the server once the registry is built: `UsageEstimation`, or None
+        # (no `access:`), in which case a missing usage is recorded as unpriced.
+        self.usage_estimation: Any = None
 
         # Egress gates: model ids checked now, class and policy per request.
         self.egress_gates = egress_gates

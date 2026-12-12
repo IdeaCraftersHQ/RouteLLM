@@ -179,6 +179,7 @@ def _user_rows(
                 "tokens_out": usage.tokens_out,
                 "cost_usd": _round_usd(usage.cost_usd),
                 "unpriced": usage.unpriced,
+                "estimated": usage.estimated,
                 **_utilization_fields(usage, b_usd, b_req, b_tok),
             }
         )
@@ -224,6 +225,7 @@ def _group_rows(
                 "tokens_out": usage.tokens_out,
                 "cost_usd": _round_usd(usage.cost_usd),
                 "unpriced": usage.unpriced,
+                "estimated": usage.estimated,
                 **_utilization_fields(usage, b_usd, b_req, b_tok),
                 "final": is_final,
             }
@@ -250,12 +252,13 @@ def _aggregate_spend(
     totals: dict[tuple[str, ...], list[Any]] = {}
     for row in _filtered_spend(store, period, principal=principal, group=group):
         key = (row.provider, row.credential) if by_credential else (row.provider,)
-        bucket = totals.setdefault(key, [0, 0, 0, 0.0, 0])
+        bucket = totals.setdefault(key, [0, 0, 0, 0.0, 0, 0])
         bucket[0] += row.requests
         bucket[1] += row.tokens_in
         bucket[2] += row.tokens_out
         bucket[3] += row.cost_usd
         bucket[4] += row.unpriced
+        bucket[5] += row.estimated
 
     out: list[dict[str, Any]] = []
     for key, vals in totals.items():
@@ -270,6 +273,7 @@ def _aggregate_spend(
                 "tokens_out": vals[2],
                 "cost_usd": _round_usd(vals[3]),
                 "unpriced": vals[4],
+                "estimated": vals[5],
             }
         )
         out.append(entry)
@@ -358,10 +362,18 @@ def format_report_table(by: str, period: str, rows: list[dict[str, Any]]) -> str
         id_col, id_key = ("PRINCIPAL", "principal") if by == "user" else ("GROUP", "group")
         has_req = any(r["budget_requests"] is not None for r in rows)
         has_tok = any(r["budget_tokens"] is not None for r in rows)
-        base_cols = ("PERIOD", "REQUESTS", "TOKENS_IN", "TOKENS_OUT", "COST_USD", "UNPRICED")
+        base_cols = (
+            "PERIOD",
+            "REQUESTS",
+            "TOKENS_IN",
+            "TOKENS_OUT",
+            "COST_USD",
+            "UNPRICED",
+            "ESTIMATED",
+        )
         usd_cols = ("BUDGET_USD", "REM_USD", "PCT_USD")
         headers = [id_col, *base_cols, *usd_cols]
-        right = set(range(2, 10))
+        right = set(range(2, 11))
         if has_req:
             right.update(range(len(headers), len(headers) + 3))
             headers.extend(("BUDGET_REQ", "REM_REQ", "PCT_REQ"))
@@ -381,6 +393,7 @@ def format_report_table(by: str, period: str, rows: list[dict[str, Any]]) -> str
                 str(r["tokens_out"]),
                 _fmt_usd(r["cost_usd"]),
                 str(r["unpriced"]),
+                str(r["estimated"]),
                 _fmt_usd(r["budget_usd"]),
                 _fmt_usd(r["remaining_usd"]),
                 _fmt_pct(r["pct_usd"]),
@@ -409,7 +422,7 @@ def format_report_table(by: str, period: str, rows: list[dict[str, Any]]) -> str
     id_cols = [("PROVIDER", "provider")]
     if by == "credential":
         id_cols.append(("CREDENTIAL", "credential"))
-    tail = ("PERIOD", "REQUESTS", "TOKENS_IN", "TOKENS_OUT", "COST_USD", "UNPRICED")
+    tail = ("PERIOD", "REQUESTS", "TOKENS_IN", "TOKENS_OUT", "COST_USD", "UNPRICED", "ESTIMATED")
     headers = [c for c, _ in id_cols] + list(tail)
     num_start = len(id_cols) + 1
     table_rows = [
@@ -421,6 +434,7 @@ def format_report_table(by: str, period: str, rows: list[dict[str, Any]]) -> str
             str(r["tokens_out"]),
             _fmt_usd(r["cost_usd"]),
             str(r["unpriced"]),
+            str(r["estimated"]),
         ]
         for r in rows
     ]
