@@ -43,6 +43,7 @@ need; come back for the next layer later.
 | [cache.md](cache.md) | Response cache: sizing, eviction, expiry, invalidation, several workers |
 | [prompt-caching.md](prompt-caching.md) | Provider prompt caches: markers, auto-inject, cached-token pricing |
 | [Traces to quality runbook](runbooks/traces-to-quality.md) | Replace hand-typed `quality:` numbers with measured ones |
+| [routing-eval.md](routing-eval.md) | Replay recorded outcomes through a tier config and see whether the routing pays |
 
 ## 6. See what it does
 

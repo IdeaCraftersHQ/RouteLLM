@@ -1266,6 +1266,8 @@ The results for all our benchmarks have been cached. For MT Bench, we use the pr
 
 By default, GPT-4 and Mixtral are used as the model pair for evaluation. To modify the model pair used, set them using the `--strong-model` and `--weak-model` flags.
 
+To check what a tier config earns on your own recorded outcomes (each endpoint's score and cost on the same prompts), without calling a model, use `python -m routellm.evals.routing report`. See [docs/routing-eval.md](docs/routing-eval.md).
+
 ## Routers
 
 Out of the box, RouteLLM supports 4 routers trained on the `gpt-4-1106-preview` and `mixtral-8x7b-instruct-v0.1` model pair.
