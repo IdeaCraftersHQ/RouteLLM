@@ -11,6 +11,7 @@ Names are generic on purpose: groups `sales`, `hr`, `interns`,
 
 import hashlib
 import json
+import logging
 import os
 import random
 import sys
@@ -22,6 +23,17 @@ from routellm.tests.audit_fixture import audit_section
 from routellm.tests.fake_upstream import FakeUpstream
 
 _MISSING = object()
+
+
+class _LogLines(logging.Handler):
+    """Collect formatted log records at WARNING and above."""
+
+    def __init__(self):
+        super().__init__(level=logging.WARNING)
+        self.lines: list[str] = []
+
+    def emit(self, record):
+        self.lines.append(self.format(record))
 
 
 class _InProcRandomRouter(Router):
@@ -270,15 +282,22 @@ def run(
                 exec(compile(textwrap.dedent(body), "<access_policy_world>", "exec"), ns)
 
         if not expect_ok:
+            # The server reports startup warnings through `logging`; a
+            # subprocess run saw them on stderr, so collect them the same way.
+            logged = _LogLines()
+            root = logging.getLogger()
+            root.addHandler(logged)
             try:
                 run_case()
             except BaseException as exc:
                 return SimpleNamespace(
                     returncode=1,
                     stdout="",
-                    stderr=f"{type(exc).__name__}: {exc}",
+                    stderr="\n".join([*logged.lines, f"{type(exc).__name__}: {exc}"]),
                 )
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
+            finally:
+                root.removeHandler(logged)
+            return SimpleNamespace(returncode=0, stdout="", stderr="\n".join(logged.lines))
 
         run_case()
         assert emitted, "access_policy_world body did not call emit()"
