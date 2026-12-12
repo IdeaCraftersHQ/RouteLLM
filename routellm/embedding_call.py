@@ -350,7 +350,7 @@ async def _call_endpoint(
                 api_base=base,
                 api_key=cred,
                 extra_headers=outbound_headers(
-                    telemetry.inject(), extra.get("extra_headers"), extra_headers
+                    telemetry.inject(), extra_headers, extra.get("extra_headers")
                 ),
                 **call,
             )

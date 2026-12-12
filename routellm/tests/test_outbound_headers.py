@@ -28,3 +28,14 @@ def test_inputs_are_not_mutated():
     outbound_headers(endpoint)
 
     assert endpoint == {"X-A": "1"}
+
+
+def test_a_later_source_replaces_an_earlier_one_under_another_spelling():
+    merged = outbound_headers(
+        {"anthropic-workspace-id": "client"}, {"Anthropic-Workspace-Id": "pinned"}
+    )
+
+    assert [k for k in merged if k.lower() == "anthropic-workspace-id"] == [
+        "Anthropic-Workspace-Id"
+    ]
+    assert merged["Anthropic-Workspace-Id"] == "pinned"

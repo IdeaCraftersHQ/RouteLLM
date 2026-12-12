@@ -367,7 +367,7 @@ async def run_media_call(
             call = {**extra, **payload}
             ep_headers = call.pop("extra_headers", None)
             host._no_inner_retries(call)
-            headers = outbound_headers(telemetry.inject(), ep_headers, extra_headers)
+            headers = outbound_headers(telemetry.inject(), extra_headers, ep_headers)
             return await upstream_fn(
                 model=ep_model, api_base=base, api_key=cred, extra_headers=headers, **call
             )
