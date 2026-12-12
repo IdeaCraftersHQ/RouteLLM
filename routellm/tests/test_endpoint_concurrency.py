@@ -255,6 +255,29 @@ def test_the_waiting_line_never_exceeds_its_bound_under_a_burst():
     assert (controller.concurrency.in_use("a"), controller.concurrency.waiting("a")) == (0, 0)
 
 
+def test_the_fake_upstream_takes_a_burst_of_simultaneous_connections():
+    """A listen backlog of 5 resets the surplus of a burst on a loaded host."""
+    import socket
+
+    fake = FakeUpstream("A")
+    host, port = fake.server.server_address
+    socks = []
+    try:
+        for _ in range(64):
+            s = socket.socket()
+            s.setblocking(False)
+            s.connect_ex((host, port))
+            socks.append(s)
+        for s in socks:
+            s.setblocking(True)
+            s.settimeout(5)
+            s.sendall(b"GET /v1/models HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+            assert s.recv(16).startswith(b"HTTP/1.")
+    finally:
+        for s in socks:
+            s.close()
+
+
 def test_every_candidate_saturated_is_endpoints_saturated_in_the_walk_and_audit():
     controller, A, B = _world(
         a={"max_concurrency": 1, "concurrency_wait_ms": 0},
