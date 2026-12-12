@@ -2,11 +2,12 @@
 
 import json
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import pytest
 
 from routellm import roster
+from routellm.tests.http_server import FakeHTTPServer
 
 
 @pytest.fixture
@@ -31,7 +32,7 @@ def models_url():
             self.end_headers()
             self.wfile.write(data)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = FakeHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(
         target=server.serve_forever,
         kwargs={"poll_interval": 0.005},

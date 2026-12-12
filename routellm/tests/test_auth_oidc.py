@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from routellm import auth
 from routellm.auth_oidc import GroupsOverflowError, OIDCConfig, OIDCResolver
 from routellm.config import ConfigError
+from routellm.tests.http_server import FakeHTTPServer
 from routellm.tests.subproc import SUBPROCESS_TIMEOUT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -332,7 +333,7 @@ def test_oidc_jwks_url_caches_within_ttl_and_refreshes_on_expiry_and_rotation():
         def log_message(self, format, *args):
             pass
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv = FakeHTTPServer(("127.0.0.1", 0), Handler)
     port = srv.server_address[1]
     thread = threading.Thread(
         target=srv.serve_forever,

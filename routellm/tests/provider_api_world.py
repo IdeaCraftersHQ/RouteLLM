@@ -9,13 +9,14 @@ structure are tested against recorded cassettes
 import json
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 
 from routellm import cost
 from routellm.endpoints import EndpointRegistry
 from routellm.quota import Quota
 from routellm.quota_store import QuotaStore, period_key
+from routellm.tests.http_server import FakeHTTPServer
 from routellm.usage_estimate import UsageEstimation, UsageEstimatorSpec, request_text
 
 PRICE = {"input": 1.0, "output": 2.0}  # USD per 1M tokens
@@ -44,7 +45,7 @@ class SlowAnthropic:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = FakeHTTPServer(("127.0.0.1", 0), Handler)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

@@ -2,7 +2,9 @@
 
 import json
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+
+from routellm.tests.http_server import FakeHTTPServer
 
 
 class FakeEmbeddingServer:
@@ -43,7 +45,7 @@ class FakeEmbeddingServer:
                 self.end_headers()
                 self.wfile.write(out)
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = FakeHTTPServer(("127.0.0.1", 0), Handler)
         self.base = f"http://127.0.0.1:{self._server.server_port}/v1"
         threading.Thread(
             target=self._server.serve_forever,
