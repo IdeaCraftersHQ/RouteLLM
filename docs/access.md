@@ -241,12 +241,68 @@ lower tiers via `min`.
   and no `free: true` is refused: `403`, reason `access:budget_unpriced`, and a
   tier skips such leaves like a price ceiling does. A request already recorded
   with no usage (an upstream that reported none) makes the next admission
-  `429` (`quota_budget` or `quota_group_budget`) for the rest of the period.
+  `429` (`quota_budget` or `quota_group_budget`) for the rest of the period,
+  unless `on_missing_usage` says otherwise (below).
   Add `requests` to the same budget and unpriced traffic counts against it
   instead (see [quotas.md](quotas.md#unpriced-endpoints-and-the-cache)).
 - `rate_limit` sets `rpm` and/or `tpm`, enforced atomically in SQLite across
   worker processes. Across peer groups, non-final limits take `max` and `final`
   limits take `min`; vertical `final` limits clamp via `min`.
+
+### Missing usage (`on_missing_usage`, `usage_estimator`)
+
+An answer from a priced endpoint can carry no usage (a stream whose upstream
+ignores `stream_options`, a server that omits the object; litellm's zero fill
+on an answer with text counts as missing). `access.on_missing_usage` says what
+the gateway does:
+
+```yaml
+access:
+  on_missing_usage: estimate     # estimate (default) | block | allow
+  usage_estimator:               # default for every endpoint
+    type: tiktoken               # tiktoken (default) | hf | provider_api | chars
+    encoding: o200k_base         # tiktoken only; o200k_base (default) | cl100k_base
+```
+
+- `estimate`: count the tokens locally and charge price x estimated tokens.
+- `block`: record the request as unpriced; a `usd`-only budget refuses the
+  caller's next request until the period ends.
+- `allow`: count the request, charge nothing, mark nothing unpriced.
+
+A `free: true` endpoint is always 0 and never triggers any of this. An endpoint
+with no price at all is unchanged: refused up front under a `usd`-only budget.
+Partial usage (one side missing) estimates only the missing side under
+`estimate`, and keeps what was reported otherwise. Without an `access:` section
+nothing changes.
+
+An endpoint overrides the estimator with the same shape, or a bare type name:
+
+```yaml
+endpoints:
+  local_llm:
+    model: openai/local
+    usage_estimator: {type: hf, tokenizer: /models/local/tokenizer.json}
+  cheap:
+    model: openai/cheap
+    usage_estimator: chars
+```
+
+| `type` | Counts with | Keys |
+|---|---|---|
+| `tiktoken` | OpenAI BPE. The `o200k_base` and `cl100k_base` files ship in the package (`routellm/data/tiktoken`, source and sha256 in its `NOTICE`); no network, no cache directory | `encoding` |
+| `hf` | Hugging Face `tokenizers` from a local file; startup refuses a missing or unreadable path (relative to the config file) | `tokenizer` (required) |
+| `provider_api` | Anthropic `POST /v1/messages/count_tokens` for the prompt, with the endpoint's own credential and `api_base`; the answer is counted locally. Any other provider stops startup. A failure or `timeout_ms` (default 2000) falls back to the local estimator, logged once per endpoint | `encoding` (the local fallback), `timeout_ms` |
+| `chars` | `ceil(len(text) / 4)`; also the fallback when a tokenizer raises at runtime, logged once | none |
+
+Input tokens come from the request's text parts (images and audio count for
+nothing; `provider_api` sends them as one user message), output tokens from the
+answer's text, a stream's text accumulated as it passes. A media route with a
+unit price keeps it; one without text output is charged for its input only.
+The `provider_api` call is synchronous and runs when the answer is charged.
+
+The spend ledger and the `usage` counters record `estimated` (a count of
+requests) and, on the ledger, `estimator` (the name actually used). `report`
+shows an `ESTIMATED` column.
 
 ## Startup checks
 

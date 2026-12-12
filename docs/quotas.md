@@ -102,9 +102,9 @@ Four tables:
 
 | Table | Key | Columns |
 |-------|-----|---------|
-| `usage` | `principal`, `period` | `requests`, `tokens_in`, `tokens_out`, `cost_usd`, `unpriced` |
-| `group_usage` | `group_name`, `period` | `requests`, `tokens_in`, `tokens_out`, `cost_usd`, `unpriced` |
-| `spend_ledger` | `period`, `principal`, `provider`, `credential`, `endpoint` | `kind`, `groups_csv`, `requests`, `tokens_in`, `tokens_out`, `cost_usd`, `unpriced` |
+| `usage` | `principal`, `period` | `requests`, `tokens_in`, `tokens_out`, `cost_usd`, `unpriced`, `estimated` |
+| `group_usage` | `group_name`, `period` | `requests`, `tokens_in`, `tokens_out`, `cost_usd`, `unpriced`, `estimated` |
+| `spend_ledger` | `period`, `principal`, `provider`, `credential`, `endpoint` | `kind`, `groups_csv`, `requests`, `tokens_in`, `tokens_out`, `cost_usd`, `unpriced`, `estimated`, `estimator` |
 | `rate_window` | `principal` | `minute` (epoch minute), `requests`, `tokens` |
 
 `period` is `YYYY-MM` for a monthly budget and `YYYY-MM-DD` for a daily
@@ -186,8 +186,8 @@ traffic through:
 
 - an endpoint that cannot be priced is refused before the call (`403`,
   `access:budget_unpriced`; a tier skips such leaves);
-- a request already recorded as unpriced (upstream reported no usage) makes the
-  next admission `429` (`quota_budget`, or `quota_group_budget` for a pool) until
+- a request already recorded as unpriced (upstream reported no usage, and
+  `access.on_missing_usage` is `block`) makes the next admission `429` (`quota_budget`, or `quota_group_budget` for a pool) until
   the period ends, the message naming the count and asking for `requests`;
 - with `requests` beside `usd` in the same budget, unpriced traffic is counted
   by `requests` and refused only when that limit is reached.
@@ -195,6 +195,11 @@ traffic through:
 This applies to the caller's own budget and to every group pool it belongs to.
 The legacy `policy:` `limits.budget_usd` is unchanged: such traffic is never
 stopped by it; use `requests_per_minute` to bound it.
+
+Under `access:` the default `on_missing_usage: estimate` does not leave a
+priced endpoint's usage-less answer unpriced: the gateway counts the tokens and
+charges the price times the estimate, flagged `estimated`. See
+[access.md](access.md#missing-usage-on_missing_usage-usage_estimator).
 
 A cache hit reached no upstream: it counts as a request at cost 0.
 
