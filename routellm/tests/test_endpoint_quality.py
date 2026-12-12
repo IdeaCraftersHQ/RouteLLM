@@ -10,12 +10,15 @@ the evals harness writes.
 The merge runs inside `EndpointRegistry.from_config`, so these build a
 registry from a config dict rather than calling any one consumer of it.
 
-Not one of these makes a network call: the harness's benchmark and its
-completion are patched.
+Not one of these makes a network call: the harness's completion is
+faked. The scoring tests run it over the bundled GSM8K data, which is
+what the harness reads when it measures a real endpoint.
 """
 
+import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -26,6 +29,8 @@ from routellm.pairing import rank_candidates
 from routellm.quality_scores import load_sidecar
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+GSM8K_TEST_SPLIT = REPO_ROOT / "routellm" / "evals" / "gsm8k" / "test.jsonl"
 
 SIDECAR = {
     "version": 1,
@@ -287,6 +292,80 @@ def test_harness_rejects_an_endpoint_the_config_does_not_carry(tmp_path):
     )
 
     assert code == 1
+
+
+def _gsm8k_truth() -> dict[str, int]:
+    """Return each bundled GSM8K question's answer, read off the dataset.
+
+    GSM8K ends every reference answer with `#### <number>`. Reading that
+    marker here, not through the harness's scorer, keeps the expected
+    values independent of the code under test.
+    """
+    truth = {}
+    for line in GSM8K_TEST_SPLIT.read_text().splitlines():
+        row = json.loads(line)
+        truth[row["question"]] = int(row["answer"].split("####")[-1].strip().replace(",", ""))
+    return truth
+
+
+class _Answering:
+    """A stand-in controller answering each prompt with `reply(prompt)`."""
+
+    def __init__(self, reply):
+        self.reply = reply
+
+    def completion(self, model, messages):
+        message = SimpleNamespace(content=self.reply(messages[-1]["content"]))
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
+def test_harness_counts_a_wrong_answer_as_wrong():
+    """Regression: every answered prompt used to count as correct.
+
+    The harness read its expected answer from a column the bundled
+    GSM8K responses file does not have, got an empty string, and asked
+    whether that was a substring of the reply, which it always is. An
+    endpoint that got every question wrong was written up as quality
+    100.
+    """
+    from routellm.evals import endpoint_quality
+
+    truth = _gsm8k_truth()
+    controller = _Answering(lambda prompt: f"#### {truth[prompt] + 1}")
+
+    assert endpoint_quality._score_endpoint(controller, "cloud_strong", 5) == (0.0, 5)
+
+
+def test_harness_counts_a_reply_without_a_number_as_wrong():
+    from routellm.evals import endpoint_quality
+
+    controller = _Answering(lambda prompt: "I cannot tell.")
+
+    assert endpoint_quality._score_endpoint(controller, "cloud_strong", 5) == (0.0, 5)
+
+
+def test_harness_counts_a_right_answer_as_right():
+    """The other direction, which the vacuous check also got right.
+
+    The thousands separator is there because the benchmark's extraction
+    strips it, and a model writing `1,000` must not be marked wrong.
+    """
+    from routellm.evals import endpoint_quality
+
+    truth = _gsm8k_truth()
+    controller = _Answering(lambda prompt: f"Working it through.\n#### {truth[prompt]:,}")
+
+    assert endpoint_quality._score_endpoint(controller, "cloud_strong", 5) == (1.0, 5)
+
+
+def test_harness_accuracy_is_the_share_of_right_answers():
+    from routellm.evals import endpoint_quality
+
+    truth = _gsm8k_truth()
+    right = iter([True, False, True, False])
+    controller = _Answering(lambda prompt: f"#### {truth[prompt] + (0 if next(right) else 1)}")
+
+    assert endpoint_quality._score_endpoint(controller, "cloud_strong", 4) == (0.5, 4)
 
 
 def test_matrix_marks_quality_measured_or_manual(tmp_path):
