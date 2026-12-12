@@ -88,7 +88,7 @@ group)` or `@pytest.mark.needs("<group>")`, not `pytest.importorskip` or
 | `redact` | `redact` extra and both spaCy models (docs/redact.md) | install both, then `python -m pytest routellm/tests/test_redact_*.py` | `redact` |
 | `redact-encrypt` | `redact-encrypt` extra | `pip install -e '.[dev,serve,redact-encrypt]'`, then `python -m pytest routellm/tests/test_redact_*.py` | `redact` |
 | `state` | `state` extra (hop-top-kit, the `sqlite` state backend) | `pip install -e '.[dev,serve,state]'`, then `python -m pytest routellm/tests/test_state_*.py routellm/tests/test_lazy_imports.py` | `state` |
-| `ml` | `ml` extra (torch, transformers, datasets, huggingface_hub; ranges in `pyproject.toml`) | on Linux, `pip install 'torch>=2.13.0,!=2.14.*,<2.16' --index-url https://download.pytorch.org/whl/cpu` first (the default Linux wheel pulls the CUDA libraries); then `pip install -e '.[dev,serve,ml]'` and the suite | `ml` |
+| `ml` | `ml` extra (torch, transformers, datasets, huggingface_hub; ranges in `pyproject.toml`) | on Linux, `pip install 'torch>=2.13.0,!=2.14.*,<2.16' --index-url https://download.pytorch.org/whl/cpu` first (the default Linux wheel pulls the CUDA libraries); then `pip install -e '.[dev,serve,ml]'` and the ML/router tests (see `.github/workflows/tests.yml`) | `ml` |
 
 `make test` uses `uv run`, which resolves every extra at once; to install
 `fit` or `pairing` use `pip` as above.
