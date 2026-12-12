@@ -48,7 +48,7 @@ Prompt record (every other line):
 | `kind` | yes | `"prompt"` |
 | `prompt_id` | yes | Non-empty string, unique in the file. The join key |
 | `prompt` or `messages` | no | The text as one user message, or a chat `messages` list; not both. Needed only when the config has `traffic:` rules, which match on the text |
-| `group` | no | String. Kept with the prompt; the figures do not use it |
+| `group` | no | String. Puts the prompt in a [group](#groups) of the report |
 | `scores` | for routers | Router name to the number that router gave this prompt (its win rate for the strong side). Any finite number |
 | `cells` | yes | Endpoint name to `{"score", "cost_usd", "answer_len"}`, or `null` |
 
@@ -168,6 +168,7 @@ What is replayed:
 | `--pool config\|all` | `config` | Endpoints in the comparison: the ones the entry tier reaches, or every endpoint with a cell in the file. Use `all` when a `traffic:` rule sends a prompt outside the tier tree; without it that run stops with `decision for 'p1' names 'small', outside the pool` |
 | `--sweep T1,T2,...` | none | Also replay with every tier's threshold set to each value (each in [0, 1]) and list the points |
 | `--seed N` | `0` | Seed for the draws that expand a weighted endpoint group |
+| `--groups FILE` | none | Group per prompt, one `prompt_id<TAB>group` line each; replaces the set's `group` labels for the prompts it names ([Groups](#groups)) |
 
 How the figures are scored:
 
@@ -335,8 +336,8 @@ sorted, floats keep their full precision, a figure that does not exist is `null`
 Top-level keys: `schema` (1), `config` (`path`, `sha256` of the resolved config, `sources`),
 `entry_tier`, `outcomes` (`path`, `sha256`, `source`), `determinism`, `coverage`, `endpoints`,
 `routing`, `best_single`, `mix`, `oracle`, `cost_saved` (an object, or the string `"not_reached"`),
-`overpay`, `gamma`, `sweep`, `tiers`, `picks`, and, only on request, `per_prompt` and
-`generated_at`. An excerpt of `--format json` for the example above:
+`overpay`, `gamma`, `sweep`, `tiers`, `picks`, `groups` (only when the prompts carry groups) and,
+only on request, `per_prompt` and `generated_at`. An excerpt of `--format json` for the example above:
 
 ```json
 {
@@ -471,6 +472,46 @@ The embedding endpoint is the one named `embedding` under `endpoints:`, or the o
 reached and there is none. The routers' own settings come from the config as a server reads them
 (`bert: {checkpoint_path: ...}`).
 
+## Groups
+
+When the prompts carry a `group` label, or `--groups FILE` gives one, the report adds a block after
+the tiers. Where the groups come from is outside the tool: build them however you like. A prompt
+with no label forms the group `(none)`. Without any label the block and the `groups` key are absent
+and the rest of the report is unchanged.
+
+```
+group g1  n 3  routing 1.0000 @ $0.041333/req  best single big 1.0000 @ $0.100000/req  oracle 1.0000 @ $0.041333/req
+group g2  n 4  routing 0.5000 @ $0.056000/req  best single small 0.7500 @ $0.004000/req  oracle 0.7500 @ $0.004000/req
+group best single (in-sample):  0.8571 @ $0.045143/req  Delta +0.1429 [-0.1371, +0.4229] vs big  saves $0.054857/req
+group best single (cross-fit):  0.7143 @ $0.022286/req  Delta +0.0000 [-0.4277, +0.4277] vs big  saves $0.077714/req
+group cross-fit vs mix:  big/small w=0.1905  Delta +0.1156 [-0.1252, +0.3565]
+verdict: per-group quality pays: the cross-fitted line ties best single on score at lower dollars
+```
+
+Each `group` line is that group's part of the scored set: prompts, the routing, the group's best
+single endpoint and the oracle. The two `group best single` lines pool one endpoint per group:
+
+- **in-sample**: each group's best single endpoint, chosen and scored on the same prompts. It is
+  optimistic: with many small groups it finds a winner by chance.
+- **cross-fit**: two folds by position in the scored set (index modulo 2, so it follows the file
+  order and needs no seed). Each prompt is scored with the endpoint its group's best single is on
+  the other fold. A group with no prompt on the other fold uses that fold's overall best single.
+
+`Delta` is the pooled score minus the global best single's, paired per prompt, with the same
+interval as the mix; `saves` is the difference in dollars per request. `group cross-fit vs mix` is
+the cross-fit line against the cost-matched mix of two endpoints at the line's own cost, built as
+in the main report (same pair rule, same paired interval).
+
+The verdict says per-group quality pays in two cases only: the cross-fit line beats the global
+best single and the cost-matched mix, each with an interval lower bound above 0; or it ties the
+global best single on score (equal mean) at lower dollars. The tie case has no mix test, since it
+claims no score gain. Beating the best single but not the mix is reported as not paying. A gain
+in-sample with none cross-fitted is noise. In JSON the block is `groups`: `rows`, `best_single`,
+`group_best_single` (with `picks`), `cross_fitted` (with `fold_picks`, one map per fold, and
+`mix`, shaped as the top-level `mix`), `folds` and `verdict` (`pays`; `beats_mix`, null when the
+mix has no interval; and `reason`: `beats_best_single_and_mix`, `beats_best_single_not_mix`,
+`ties_at_lower_cost` or `no_gain`).
+
 ## What the replay covers
 
 | | |
@@ -575,6 +616,8 @@ error: --gate beats-mix: the interval's upper bound is -0.1376, below 0
 - **Hindsight baselines.** The best single endpoint, the mix pair and its weight, and the oracle
   are all picked with the outcomes in view. The routing's thresholds may have been tuned on the
   same prompts. Read every figure as in-sample; it is not a forecast.
+- **Groups are small.** A group of a few prompts gives a noisy best single, and the cross-fit
+  line then trails the in-sample one; read the verdict, not the in-sample line.
 - **Small samples.** The mix interval assumes a normal approximation to the mean of the paired
   differences, and the correlations are rank counts. Both are shaky below a few dozen prompts.
 - **Scores are yours.** The report is only as good as the scores in the file, and the router scores
