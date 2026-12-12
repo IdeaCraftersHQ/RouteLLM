@@ -10,7 +10,7 @@ import os
 import stat
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import litellm
 import pytest
@@ -20,6 +20,7 @@ from routellm.config import ConfigError
 from routellm.controller import Controller
 from routellm.resilience import ResilienceConfig
 from routellm.server_config import build_cache_config, build_resilience_config
+from routellm.tests.http_server import FakeHTTPServer
 
 
 class Upstream:
@@ -63,7 +64,7 @@ class Upstream:
                 self.end_headers()
                 self.wfile.write(json.dumps(out).encode())
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = FakeHTTPServer(("127.0.0.1", 0), Handler)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(
             target=self.server.serve_forever,

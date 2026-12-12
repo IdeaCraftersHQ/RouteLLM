@@ -65,7 +65,8 @@ def build_messages(texts: list[str]) -> list[dict]:
 
 _SCRIPT = r"""
 import json, logging, os, sys, threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from routellm.tests.http_server import FakeHTTPServer
 
 work = {work!r}
 hits = []
@@ -112,7 +113,7 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+httpd = FakeHTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{{httpd.server_address[1]}}/v1"
 

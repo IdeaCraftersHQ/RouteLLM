@@ -50,7 +50,9 @@ import select
 import socket
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+
+from routellm.tests.http_server import FakeHTTPServer
 
 #: Longest a `gate` holds an answer, so a failed test never hangs on it.
 GATE_TIMEOUT = 120.0
@@ -77,13 +79,6 @@ def _embeddings(body, usage) -> dict:
         ],
         "usage": usage or {"prompt_tokens": len(items), "total_tokens": len(items)},
     }
-
-
-class _Server(ThreadingHTTPServer):
-    # socketserver's default backlog is 5: a burst of simultaneous
-    # connects (a gateway spilling a dozen requests at once) overflows
-    # it on a loaded host and the kernel resets the surplus.
-    request_queue_size = 128
 
 
 class FakeUpstream:
@@ -341,7 +336,7 @@ class FakeUpstream:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.server = _Server(("127.0.0.1", 0), Handler)
+        self.server = FakeHTTPServer(("127.0.0.1", 0), Handler)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(
             target=self.server.serve_forever,

@@ -14,13 +14,14 @@ import os
 import subprocess
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import pytest
 
 from routellm import ollama_models
 from routellm.tests.fake_ollama import FakeOllama
+from routellm.tests.http_server import FakeHTTPServer
 from routellm.tests.subproc import SUBPROCESS_TIMEOUT, WAIT_DEADLINE
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -48,9 +49,7 @@ class Sentinel:
 
             do_GET = do_POST
 
-        class Server(ThreadingHTTPServer):
-            daemon_threads = True
-
+        class Server(FakeHTTPServer):
             def process_request(self, request, client_address):
                 sentinel.accepted += 1
                 super().process_request(request, client_address)
