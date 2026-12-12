@@ -2,6 +2,7 @@
 
 PYTHON ?= python3
 VENV   ?= .venv
+PYTEST_ARGS ?= -n auto --dist loadfile
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -18,7 +19,7 @@ build: ## Build the sdist and wheel into dist/
 
 test: ## Run the test suite
 	@command -v uv >/dev/null 2>&1 || { echo "uv not installed. Run: brew install uv"; exit 1; }
-	uv run --extra dev --extra serve --extra metrics --extra telemetry pytest routellm/tests -q
+	uv run --extra dev --extra serve --extra metrics --extra telemetry pytest $(PYTEST_ARGS) routellm/tests -q
 
 lint: ## Report lint findings without changing anything
 	@command -v uv >/dev/null 2>&1 || { echo "uv not installed. Run: brew install uv"; exit 1; }
