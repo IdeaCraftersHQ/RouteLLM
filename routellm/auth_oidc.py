@@ -248,6 +248,13 @@ class OIDCResolver:
         """OIDC callers are dynamic and cannot be statically enumerated."""
         return None
 
+    def group_references(self) -> list[tuple[str, str]]:
+        """`(where, group)` for every group `group_ids` and `user_groups` map onto."""
+        refs = [(f"auth.oidc.group_ids[{raw!r}]", g) for raw, g in self.config.group_ids.items()]
+        for oid, groups in self.config.user_groups.items():
+            refs.extend((f"auth.oidc.user_groups[{oid!r}]", g) for g in groups)
+        return refs
+
     def same_keys(self, other: object) -> bool:
         """Whether `other` has the exact same OIDC config and local JWKS content."""
         return (

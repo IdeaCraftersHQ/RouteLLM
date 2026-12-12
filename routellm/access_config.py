@@ -279,6 +279,11 @@ class AccessConfig(_Strict):
             if name in seen:
                 raise ValueError(f"group_order: duplicate group {name!r}")
             seen.add(name)
+        unknown = [name for name in self.group_order if name not in self.groups]
+        if unknown:
+            listed = ", ".join(repr(n) for n in unknown)
+            defined = ", ".join(sorted(self.groups)) or "none"
+            raise ValueError(f"group_order: {listed} not defined under groups (defined: {defined})")
         for section_name, mapping in (
             ("groups", self.groups),
             ("users", self.users),

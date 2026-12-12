@@ -383,13 +383,20 @@ def access_run(
     config=None,
     endpoints=None,
     principals=None,
+    keep_groups=False,
     expect_ok=True,
 ):
     """Run `body` against the `next` world with this `access:` section.
 
     The class policy gives classes A and C to every key principal; `access`
     narrows from there. `config` adds top-level keys (`auth`, `quota`, ...).
+    A key names only the `groups` the section defines, since startup refuses
+    any other; `keep_groups=True` hands them all to the keys.
     """
+    if groups and not keep_groups:
+        defined = set((access or {}).get("groups") or ())
+        groups = {p: [g for g in gs if g in defined] for p, gs in groups.items()}
+        groups = {p: gs for p, gs in groups.items() if gs}
     return run(
         tmp_path,
         MEDIA + body,

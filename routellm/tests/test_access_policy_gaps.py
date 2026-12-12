@@ -13,6 +13,8 @@ Three kinds of test:
 Wanted behaviour passing end to end lives in `test_access_policy_layers.py`.
 """
 
+import json
+
 import pytest
 
 from routellm.access_config import AccessError, parse_access
@@ -108,7 +110,7 @@ def test_an_invalid_access_section_stops_startup(tmp_path):
     assert "access:" in result.stderr or "unknown_key" in result.stderr
 
 
-# --- differs: deny lists accumulate down the layers ------------------------------------------------
+# --- deny lists accumulate down the layers (decided: kept) ------------------------------------------------
 
 DENY_LAYERS = {
     "default": {"deny": {"providers": ["openai"]}},
@@ -118,57 +120,36 @@ DENY_BODY = 'r = img("sales", "img_hi"); emit({"s": r.status_code, "hits": hits(
 
 
 @slow
-def test_pin_a_lower_deny_list_adds_to_the_upper_one(tmp_path):
+def test_a_lower_deny_list_adds_to_the_upper_one(tmp_path):
     out = access_run(tmp_path, DENY_BODY, DENY_LAYERS, groups=GROUPED)
     assert out["s"] == 403 and out["hits"] == {}
 
 
-@slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="differs: a lower `deny.providers` is merged into the upper list; "
-    "wanted, it replaces it key by key (rule 1)",
-)
-def test_wanted_a_lower_deny_list_replaces_the_upper_one(tmp_path):
-    out = access_run(tmp_path, DENY_BODY, DENY_LAYERS, groups=GROUPED)
-    assert out["s"] == 200 and out["hits"] == {"img_hi": 1}
-
-
-# --- gap: sections and names that no one checks -----------------------------------------------------
+# --- sections and names that match nothing stop startup ---------------------------------------------
 
 TYPO = {"acces": {"default": {"deny": {"models": ["*"]}}}}
-TYPO_BODY = 'r = post("walkin", "general"); emit({"s": r.status_code, "hits": hits()})'
 
 
 @slow
-def test_pin_an_unknown_top_level_section_is_silently_ignored(tmp_path):
-    out = access_run(tmp_path, TYPO_BODY, {}, config=TYPO)
-    assert out["s"] == 200 and out["hits"] == {"gen_local": 1}  # the typo'd deny never applied
-
-
-@slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="gap: an unknown top-level config section (`acces:`) is not reported; "
-    "the policy it was meant to carry is silently absent",
-)
-def test_wanted_an_unknown_top_level_section_stops_startup(tmp_path):
+def test_an_unknown_top_level_section_stops_startup_and_suggests_the_nearest(tmp_path):
     result = access_run(tmp_path, "emit({})", {}, config=TYPO, expect_ok=False)
     assert result.returncode != 0
+    assert "`acces:`" in result.stderr and "did you mean `access:`" in result.stderr
 
 
 @slow
-def test_pin_group_order_may_name_a_group_that_does_not_exist(tmp_path):
-    out = access_run(tmp_path, TYPO_BODY, {"group_order": ["sales-typo"], "groups": {"sales": {}}})
+def test_a_router_name_is_a_valid_top_level_section(tmp_path):
+    out = access_run(
+        tmp_path,
+        'r = post("walkin", "general"); emit({"s": r.status_code})',
+        {},
+        config={"mf": {"checkpoint_path": "routellm/mf_gpt4_augmented"}},
+    )
     assert out["s"] == 200
 
 
 @slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="gap: `group_order` entries are not checked against `access.groups`",
-)
-def test_wanted_group_order_naming_an_unknown_group_stops_startup(tmp_path):
+def test_group_order_naming_an_unknown_group_stops_startup(tmp_path):
     result = access_run(
         tmp_path,
         "emit({})",
@@ -176,6 +157,63 @@ def test_wanted_group_order_naming_an_unknown_group_stops_startup(tmp_path):
         expect_ok=False,
     )
     assert result.returncode != 0
+    assert "sales-typo" in result.stderr and "group_order" in result.stderr
+
+
+@slow
+def test_a_key_naming_a_group_no_layer_defines_stops_startup(tmp_path):
+    result = access_run(
+        tmp_path,
+        "emit({})",
+        {"groups": {"sales": {}}},
+        groups={"walkin": ["sales", "sales-typo"]},
+        keep_groups=True,
+        expect_ok=False,
+    )
+    assert result.returncode != 0
+    assert "`sales-typo` (key principal `walkin`)" in result.stderr
+    assert "`sales` (" not in result.stderr  # the defined group is not reported
+
+
+@slow
+def test_an_empty_layer_declares_a_group_that_only_carries_membership(tmp_path):
+    out = access_run(
+        tmp_path,
+        'r = post("walkin", "general"); emit({"s": r.status_code})',
+        {"groups": {"sales": {}}},
+        groups={"walkin": ["sales"]},
+    )
+    assert out["s"] == 200
+
+
+@slow
+def test_an_oidc_group_mapping_to_an_undefined_group_stops_startup(tmp_path):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from jwt.algorithms import RSAAlgorithm
+
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = {**json.loads(RSAAlgorithm.to_jwk(priv.public_key())), "kid": "k1", "use": "sig"}
+    (tmp_path / "jwks.json").write_text(json.dumps({"keys": [jwk]}))
+    result = access_run(
+        tmp_path,
+        "emit({})",
+        {"groups": {"sales": {}}},
+        config={
+            "auth": {
+                "keys_file": str(tmp_path / "keys.yaml"),
+                "oidc": {
+                    "issuer": "https://idp.example.test",
+                    "audience": "gw",
+                    "jwks_file": str(tmp_path / "jwks.json"),
+                    "group_ids": {"gid-1": "sales", "gid-2": "sales-typo"},
+                    "user_groups": {"oid-1": ["interns-typo"]},
+                },
+            }
+        },
+        expect_ok=False,
+    )
+    assert result.returncode != 0
+    assert "sales-typo" in result.stderr and "interns-typo" in result.stderr
 
 
 # --- gap: layers cannot extend the catalogue ---------------------------------------------------------

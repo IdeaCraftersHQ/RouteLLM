@@ -101,3 +101,31 @@ def test_a_null_entry_is_not_a_shape_error():
         EndpointRegistry.from_config({"endpoints": {"a": None}})
     assert not isinstance(info.value, ConfigShapeError)
     assert "model" in str(info.value)
+
+
+# --- top-level sections that match nothing ---------------------------------
+
+
+def test_unknown_top_level_sections_are_refused_naming_key_file_and_nearest():
+    from pathlib import Path
+
+    from routellm.server_config import check_top_level_sections
+
+    cfg = {"endpoints": {}, "acces": {}, "qouta": {}, "wildcard_thing": {}}
+    with pytest.raises(ConfigError) as exc:
+        check_top_level_sections(cfg, {"acces": Path("/etc/r/a.yaml")})
+    msg = str(exc.value)
+    assert "`acces:` (in /etc/r/a.yaml), did you mean `access:`?" in msg
+    assert "`qouta:`, did you mean `quota:`?" in msg and "`wildcard_thing:`" in msg
+    assert "`endpoints:`" not in msg
+
+
+def test_every_server_core_and_router_section_is_a_known_top_level_key():
+    from routellm.controller import GPT_4_AUGMENTED_CONFIG
+    from routellm.routers.routers import ROUTER_CLS
+    from routellm.server_config import CORE_SECTIONS, SERVER_SECTIONS, check_top_level_sections
+
+    check_top_level_sections(None)
+    check_top_level_sections({})
+    names = (*CORE_SECTIONS, *SERVER_SECTIONS, *ROUTER_CLS, *GPT_4_AUGMENTED_CONFIG)
+    check_top_level_sections({k: {} for k in names})

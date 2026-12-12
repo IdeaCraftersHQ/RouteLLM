@@ -9,6 +9,7 @@ from routellm.access import (
     ResolvedAccess,
     build_access,
     check_class_ceiling,
+    check_group_references,
     current_access,
 )
 from routellm.access_config import (
@@ -198,6 +199,82 @@ def test_a_caller_of_unknown_kind_takes_neither_the_service_nor_the_user_layer()
     assert resolver.resolve(_p("bot", kind=None)).params == {}
     assert resolver.resolve(_p("alice", kind=None)).params == {}
     assert resolver.resolve(_p("bot", kind="service")).params == {"role": "service"}
+
+
+def test_group_order_naming_a_group_that_is_not_defined_is_refused():
+    with pytest.raises(AccessError, match=r"group_order: 'hr', 'ops' not defined.*defined: sales"):
+        parse_access({"group_order": ["sales", "hr", "ops"], "groups": {"sales": {}}})
+    with pytest.raises(AccessError, match="group_order"):
+        parse_access({"group_order": ["sales"]})
+    assert parse_access({"group_order": ["sales"], "groups": {"sales": {}}}).group_order == [
+        "sales"
+    ]
+
+
+class _Auth:
+    def __init__(self, *refs):
+        self._refs = list(refs)
+
+    def group_references(self):
+        return self._refs
+
+
+def test_check_group_references_names_every_unknown_group_and_where_it_is_used():
+    resolver = _res({"groups": {"sales": {}, "hr": {}}})
+    check_group_references(resolver, _Auth(("key principal `a`", "sales"), ("oidc", "hr")))
+    with pytest.raises(AccessError) as exc:
+        check_group_references(
+            resolver, _Auth(("key principal `a`", "salez"), ("oidc", "hr"), ("oidc", "ops"))
+        )
+    msg = str(exc.value)
+    assert "`salez` (key principal `a`)" in msg and "`ops` (oidc)" in msg
+    assert "`hr` (" not in msg and "defined: hr, sales" in msg
+
+
+def test_check_group_references_skips_when_access_or_auth_is_off():
+    refs = _Auth(("key principal `a`", "nowhere"))
+    check_group_references(None, refs)
+    check_group_references(_res({}), None)
+    check_group_references(_res({}), object())  # an auth with no group references
+    with pytest.raises(AccessError):
+        check_group_references(_res({}), refs)  # access on, no group defined at all
+
+
+def test_static_keys_and_oidc_report_the_groups_they_name(tmp_path):
+    import hashlib
+
+    from routellm.auth import CompositeResolver, load_keys_file
+    from routellm.auth_oidc import OIDCConfig, OIDCResolver
+
+    digest = hashlib.sha256(b"k").hexdigest()
+    keys = tmp_path / "keys.yaml"
+    keys.write_text(
+        f'keys:\n  - key_sha256: "{digest}"\n    principal: proxy\n    kind: user\n'
+        "    groups: [sales]\n    client_header: X-C\n"
+        "    clients:\n      web:\n        groups: [hr]\n      plain: {}\n"
+    )
+    static = load_keys_file(keys)
+    assert sorted(static.group_references()) == [
+        ("key principal `proxy/plain`", "sales"),
+        ("key principal `proxy/web`", "hr"),
+        ("key principal `proxy`", "sales"),
+    ]
+    oidc = OIDCResolver.__new__(OIDCResolver)
+    oidc.config = OIDCConfig(
+        issuer="https://i",
+        audience="a",
+        jwks_url="https://i/jwks",
+        group_ids={"gid": "eng"},
+        user_groups={"oid-1": ["vip", "eng"]},
+    )
+    assert sorted(oidc.group_references()) == [
+        ("auth.oidc.group_ids['gid']", "eng"),
+        ("auth.oidc.user_groups['oid-1']", "eng"),
+        ("auth.oidc.user_groups['oid-1']", "vip"),
+    ]
+    both = CompositeResolver(static=static, oidc=oidc)
+    assert len(both.group_references()) == 3 + 3
+    assert CompositeResolver(service_keys=object()).group_references() == []
 
 
 # --- Allow/deny algebra, final & wildcards ------------------------------------------------------

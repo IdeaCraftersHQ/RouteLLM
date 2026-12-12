@@ -228,6 +228,14 @@ class StaticKeyResolver:
                 out.extend(proxy.clients.values())
         return out
 
+    def group_references(self) -> list[tuple[str, str]]:
+        """`(where, group)` for every group a key or client names, for startup checks."""
+        refs: list[tuple[str, str]] = []
+        for _, principal, proxy in self._entries:
+            who = [principal, *(proxy.clients.values() if proxy else ())]
+            refs.extend((f"key principal `{p.principal}`", g) for p in who for g in p.groups)
+        return refs
+
     def resolve(self, bearer: str, headers: Mapping[str, str] | None = None) -> Principal | None:
         digest = hashlib.sha256(bearer.encode("utf-8")).digest()
         found: tuple[Principal, TrustedProxy | None] | None = None
@@ -382,6 +390,14 @@ class CompositeResolver:
         if self.service_keys is not None:
             return self.service_keys.resolve(bearer, headers)
         return None
+
+    def group_references(self) -> list[tuple[str, str]]:
+        """`(where, group)` for every group the static keys and the OIDC mapping name."""
+        refs: list[tuple[str, str]] = []
+        for part in (self.static, self.oidc):
+            if part is not None:
+                refs.extend(part.group_references())
+        return refs
 
     def principals(self) -> list[Principal] | None:
         """Combined static and active service principals, or None when OIDC is active."""
