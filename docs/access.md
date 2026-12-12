@@ -299,6 +299,8 @@ nothing; `provider_api` sends the request's text structure, see below), output t
 answer's text, a stream's text accumulated as it passes. A media route with a
 unit price keeps it; one without text output is charged for its input only.
 The `provider_api` call never runs on the request path. Media routes keep the local estimate.
+It also sends the endpoint's `extra.extra_headers` (for example `anthropic-workspace-id`, which a
+key not scoped to a workspace needs); they never replace the credential or the protocol headers.
 
 The spend ledger and the `usage` counters record `estimated` (a count of
 requests) and, on the ledger, `estimator` (the name actually used). `report`

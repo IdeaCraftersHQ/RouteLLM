@@ -173,6 +173,11 @@ XRR_MODE=record ROUTELLM_XRR_UPSTREAM=https://api.anthropic.com ANTHROPIC_API_KE
   python -m pytest routellm/tests/test_usage_estimate_cassette.py -q
 ```
 
+A key not scoped to a workspace also needs `ANTHROPIC_WORKSPACE_ID=wrkspc_...`
+(sent as the `anthropic-workspace-id` header, neither matched nor saved).
+An answer without a count (an error) is never kept: the pair is deleted and
+the test fails with the API's message.
+
 **Review before committing.** Read every new or changed cassette file;
 decode the base64 `message_b64` frames of `sse-*` files. Nothing that
 identifies a machine or a person may be committed: no hostnames, user
