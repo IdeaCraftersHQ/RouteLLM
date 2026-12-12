@@ -132,7 +132,7 @@ A refused request gets a `429` in the server's usual error shape, and a
 | `code` | When | `Retry-After` |
 |--------|------|---------------|
 | `quota_rate` | the minute reached `requests_per_minute` / `rpm` or `tpm` | seconds to the next minute |
-| `quota_budget` | the caller's period usage reached its own `usd`, `requests`, or `tokens` budget | seconds to the start of the next period |
+| `quota_budget` | the caller's period usage reached its own `usd`, `requests`, or `tokens` budget, or its `usd`-only budget holds unpriced requests | seconds to the start of the next period |
 | `quota_group_budget` | a `final` group pool (or every non-final pool with no own budget) is exhausted | seconds to the start of the next period |
 
 The dialect adapters (`/v1/messages` and the rest) answer the same
@@ -179,8 +179,22 @@ A USD budget can only count what has a price. A request served by an
 endpoint with no `price`, no `free: true` and no catalog price, or whose
 upstream reported no usage (a stream is asked for usage whether or not
 its client asked), adds to `requests`, the token counts it has
-and `unpriced`, but not to `cost_usd`. Such traffic is never stopped by
-`budget_usd`; use `requests_per_minute` to bound it.
+and `unpriced`, but not to `cost_usd`.
+
+Under `access:`, a budget with `usd` and no `requests` does not let such
+traffic through:
+
+- an endpoint that cannot be priced is refused before the call (`403`,
+  `access:budget_unpriced`; a tier skips such leaves);
+- a request already recorded as unpriced (upstream reported no usage) makes the
+  next admission `429` (`quota_budget`, or `quota_group_budget` for a pool) until
+  the period ends, the message naming the count and asking for `requests`;
+- with `requests` beside `usd` in the same budget, unpriced traffic is counted
+  by `requests` and refused only when that limit is reached.
+
+This applies to the caller's own budget and to every group pool it belongs to.
+The legacy `policy:` `limits.budget_usd` is unchanged: such traffic is never
+stopped by it; use `requests_per_minute` to bound it.
 
 A cache hit reached no upstream: it counts as a request at cost 0.
 
