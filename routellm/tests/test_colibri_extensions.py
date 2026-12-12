@@ -6,24 +6,31 @@ session is pinned to one slot of the endpoint's `kv_slots:` budget. The
 upstream's `x-colibri-queue-wait-ms` comes back to the caller.
 
 The integration cases drive the real app and the real litellm against a
-fake OpenAI-shaped upstream standing in for colibri, each in its own
-subprocess because the server keeps its request state at module level,
-so one process serves one app.
+fake OpenAI-shaped upstream standing in for colibri, each booting the
+app in-process via `create_app` with isolated state.
 """
 
+import contextlib
+import io
 import json
-import subprocess
+import logging
+import os
+import random
 import sys
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from routellm.endpoints import Endpoint
 from routellm.kv_slots import Extensions, SlotMap
-from routellm.tests.subproc import SUBPROCESS_TIMEOUT
+from routellm.routers.base import Router
+from routellm.routers.routers import ROUTER_CLS
+from routellm.tests.fake_upstream import FakeUpstream
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+_MISSING = object()
 
 # ---- units ----------------------------------------------------------------
 
@@ -121,77 +128,142 @@ def test_a_mistyped_hint_for_an_endpoint_that_drops_it_is_not_inspected():
 
 # ---- integration ----------------------------------------------------------
 
-_PREAMBLE = """
-import json, logging, sys
-from routellm.tests.fake_upstream import FakeUpstream
-sys.argv = ["x", "--config", {config!r}, "--routers", "random"]
 
-C = FakeUpstream("C")   # stands in for colibri
-A = FakeUpstream("A")   # a plain OpenAI-compatible leaf
-C.headers = {{"x-colibri-queue-wait-ms": "42"}}
-open({config!r}, "w").write(json.dumps({{
-    "endpoints": {{
-        "c": {{"model": "openai/model-c", "api_base": C.base, "api_key_env": "FAKE_KEY",
-              "kind": "colibri", "kv_slots": 3}},
-        "a": {{"model": "openai/model-a", "api_base": A.base, "api_key_env": "FAKE_KEY"}},
-    }},
-    "tiers": {{
-        "to_c": {{"router": "random", "threshold": 0.0, "strong": "c", "weak": "a"}},
-        "to_a": {{"router": "random", "threshold": 0.0, "strong": "a", "weak": "c"}},
-        "default": {{"strong": "to_a", "weak": "to_c"}},
-    }},
-}}))
+class _InProcRandomRouter(Router):
+    NO_PARALLEL = True
 
-import routellm.openai_server as server
-server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
-from fastapi.testclient import TestClient
+    def calculate_strong_win_rate(self, prompt):
+        return random.random()
 
-class Capture(logging.Handler):
+
+class _Capture(logging.Handler):
     def __init__(self):
         super().__init__(logging.DEBUG)
         self.lines = []
+
     def emit(self, record):
         self.lines.append(record.getMessage())
 
-logs = Capture()
-logging.getLogger("routellm").addHandler(logs)
-logging.getLogger("routellm").setLevel(logging.DEBUG)
-
-def post(model, headers=None, **body):
-    return client.post("/v1/chat/completions", headers=headers or {{}}, json={{
-        "model": model, "messages": [{{"role": "user", "content": "SECRET-PROMPT"}}], **body}})
-
-with TestClient(server.app) as client:
-    server.CONTROLLER.cache.config.enabled = False
-    server.CONTROLLER.resilience.config.max_retries = 0
-    server.CONTROLLER.resilience.config.timeout_ms = 600_000
-"""
-
 
 def _run(tmp_path, body):
-    """Run `body` inside the `with` block and return its last JSON line."""
-    indented = "\n".join("    " + line for line in body.strip("\n").splitlines())
-    script = _PREAMBLE.format(config=str(tmp_path / "config.json")) + indented + "\n"
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        env={
-            "PYTHONPATH": ".",
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(tmp_path),
-            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
-            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
-            "FAKE_KEY": "sk-fake",
-        },
-        timeout=SUBPROCESS_TIMEOUT,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    return json.loads(result.stdout.strip().splitlines()[-1])
+    """Run `body` inside an in-process `TestClient` and return its last JSON line."""
+    import routellm.openai_server as server
+
+    config_path = tmp_path / "config.json"
+
+    old_env = os.environ.copy()
+    old_argv = sys.argv[:]
+    old_cwd = os.getcwd()
+    old_random = ROUTER_CLS.get("random", _MISSING)
+    old_app = server.__dict__.get("app", _MISSING)
+    rl_logger = logging.getLogger("routellm")
+    old_log_level = rl_logger.level
+    logs = _Capture()
+    upstreams: list[FakeUpstream] = []
+
+    try:
+        os.chdir(REPO_ROOT)
+        os.environ["HOME"] = str(tmp_path)
+        os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+        os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+        os.environ["FAKE_KEY"] = "sk-fake"
+        os.environ.pop("ROUTELLM_CONFIG", None)
+        os.environ.pop("ROUTELLM_SYSTEM_CONFIG", None)
+
+        c_up = FakeUpstream("C")  # stands in for colibri
+        upstreams.append(c_up)
+        a_up = FakeUpstream("A")  # a plain OpenAI-compatible leaf
+        upstreams.append(a_up)
+        c_up.headers = {"x-colibri-queue-wait-ms": "42"}
+
+        config_path.write_text(
+            json.dumps(
+                {
+                    "endpoints": {
+                        "c": {
+                            "model": "openai/model-c",
+                            "api_base": c_up.base,
+                            "api_key_env": "FAKE_KEY",
+                            "kind": "colibri",
+                            "kv_slots": 3,
+                        },
+                        "a": {
+                            "model": "openai/model-a",
+                            "api_base": a_up.base,
+                            "api_key_env": "FAKE_KEY",
+                        },
+                    },
+                    "tiers": {
+                        "to_c": {"router": "random", "threshold": 0.0, "strong": "c", "weak": "a"},
+                        "to_a": {"router": "random", "threshold": 0.0, "strong": "a", "weak": "c"},
+                        "default": {"strong": "to_a", "weak": "to_c"},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        ROUTER_CLS["random"] = _InProcRandomRouter
+        sys.argv = ["x", "--config", str(config_path), "--routers", "random"]
+        server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+
+        rl_logger.addHandler(logs)
+        rl_logger.setLevel(logging.DEBUG)
+
+        buf = io.StringIO()
+        with TestClient(server.app) as client:
+            server.CONTROLLER.cache.config.enabled = False
+            server.CONTROLLER.resilience.config.max_retries = 0
+            server.CONTROLLER.resilience.config.timeout_ms = 600_000
+
+            def post(model, headers=None, **req_body):
+                return client.post(
+                    "/v1/chat/completions",
+                    headers=headers or {},
+                    json={
+                        "model": model,
+                        "messages": [{"role": "user", "content": "SECRET-PROMPT"}],
+                        **req_body,
+                    },
+                )
+
+            ns = {
+                "__builtins__": __builtins__,
+                "json": json,
+                "logging": logging,
+                "sys": sys,
+                "C": c_up,
+                "A": a_up,
+                "server": server,
+                "TestClient": TestClient,
+                "client": client,
+                "logs": logs,
+                "post": post,
+            }
+            with contextlib.redirect_stdout(buf):
+                exec(compile(body.strip("\n"), "<colibri-case>", "exec"), ns)
+
+        return json.loads(buf.getvalue().strip().splitlines()[-1])
+    finally:
+        rl_logger.removeHandler(logs)
+        rl_logger.setLevel(old_log_level)
+        for up in upstreams:
+            up.server.shutdown()
+            up.server.server_close()
+        if old_app is _MISSING:
+            server.__dict__.pop("app", None)
+        else:
+            server.app = old_app
+        if old_random is _MISSING:
+            ROUTER_CLS.pop("random", None)
+        else:
+            ROUTER_CLS["random"] = old_random
+        sys.argv = old_argv
+        os.chdir(old_cwd)
+        os.environ.clear()
+        os.environ.update(old_env)
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("stream", ["False", "True"])
 def test_hints_reach_colibri_only(tmp_path, stream):
     out = _run(
@@ -211,7 +283,6 @@ print(json.dumps({{"s": [r1.status_code, r2.status_code],
     assert "x_colibri_ignore_leading_stop" not in out["a"]
 
 
-@pytest.mark.slow
 def test_hints_dropped_for_other_endpoints_are_logged_by_name_only(tmp_path):
     out = _run(
         tmp_path,
@@ -226,7 +297,6 @@ print(json.dumps({"logs": logs.lines}))
     assert not any("SECRET-PROMPT" in line for line in out["logs"])
 
 
-@pytest.mark.slow
 def test_a_wrong_typed_hint_is_refused_not_forwarded(tmp_path):
     out = _run(
         tmp_path,
@@ -240,7 +310,6 @@ print(json.dumps({"status": r.status_code, "hits": len(C.hits)}))
     assert out["hits"] == 0
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("stream", ["False", "True"])
 def test_a_session_is_pinned_to_one_slot_within_the_budget(tmp_path, stream):
     out = _run(
@@ -268,7 +337,6 @@ print(json.dumps({{"seen": seen, "over": over}}))
     assert set(out["over"]) <= {0, 1, 2}, out
 
 
-@pytest.mark.slow
 def test_metadata_session_id_pins_like_the_header(tmp_path):
     out = _run(
         tmp_path,
@@ -284,7 +352,6 @@ print(json.dumps(slots))
     assert out[0] == out[2] and out[1] != out[0], out
 
 
-@pytest.mark.slow
 def test_an_explicit_slot_wins_over_the_session(tmp_path):
     out = _run(
         tmp_path,
@@ -299,7 +366,6 @@ print(json.dumps([h[2].get("cache_slot") for h in C.hits]))
     assert out[1] in (0, 1, 2)
 
 
-@pytest.mark.slow
 def test_no_session_and_no_slot_sends_no_slot(tmp_path):
     out = _run(
         tmp_path,
@@ -312,7 +378,6 @@ print(json.dumps(C.hits[-1][2]))
     assert "cache_slot" not in out
 
 
-@pytest.mark.slow
 def test_the_session_header_is_not_forwarded_upstream(tmp_path):
     out = _run(
         tmp_path,
@@ -325,7 +390,6 @@ print(json.dumps({k.lower(): v for k, v in C.hits[-1][1].items()}))
     assert "x-routellm-session" not in out
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize("stream", ["False", "True"])
 def test_queue_wait_header_is_surfaced(tmp_path, stream):
     out = _run(
@@ -342,7 +406,6 @@ print(json.dumps({{"c": r.headers.get("x-colibri-queue-wait-ms"),
     assert out["a"] is None
 
 
-@pytest.mark.slow
 def test_a_malformed_queue_wait_is_not_forwarded(tmp_path):
     out = _run(
         tmp_path,
