@@ -79,6 +79,13 @@ def _embeddings(body, usage) -> dict:
     }
 
 
+class _Server(ThreadingHTTPServer):
+    # socketserver's default backlog is 5: a burst of simultaneous
+    # connects (a gateway spilling a dozen requests at once) overflows
+    # it on a loaded host and the kernel resets the surplus.
+    request_queue_size = 128
+
+
 class FakeUpstream:
     def __init__(self, name, mode="ok"):
         self.name = name
@@ -334,7 +341,7 @@ class FakeUpstream:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Server(("127.0.0.1", 0), Handler)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(
             target=self.server.serve_forever,
