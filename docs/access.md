@@ -250,21 +250,25 @@ lower tiers via `min`.
 
 ## Startup checks
 
-Names that look like configuration but match nothing refuse startup, so a typo
-never leaves a policy silently absent:
+Names that look like configuration but match nothing are caught at startup, so
+a typo never leaves a policy silently absent. Two refuse startup; one warns:
 
-- **Top-level sections.** Every top-level key must be a section the server or
-  registry reads (`endpoints`, `tiers`, `access`, `auth`, `quota`, ...) or the
-  name of a registered router, whose mapping is that router's own settings
-  (`mf:`, an extension's entry-point name). Anything else (`acces:`) is refused,
-  naming the key, its file, and the nearest known section.
-- **`group_order`.** Every entry must be a key of `access.groups`.
-- **Group membership.** With `access:` on, every group a static key (or one of
-  its `clients`), `auth.oidc.group_ids` (the mapped names) or
-  `auth.oidc.user_groups` names must be a key of `access.groups`. A group with
-  no layer would otherwise drop its members to `fallback` as if unlisted. An
-  empty layer (`groups: {support: {}}`) declares a group that only carries
-  membership (reports, pools). Without `access:` group names are not checked.
+- **Top-level sections (refused).** Every top-level key must be a section the
+  server or registry reads (`endpoints`, `tiers`, `access`, `auth`, `quota`, ...)
+  or the name of a registered router, whose mapping is that router's own
+  settings (`mf:`, an extension's entry-point name). Anything else (`acces:`) is
+  refused, naming the key, its file, and the nearest known section.
+- **`group_order` (refused).** Every entry must be a key of `access.groups`.
+- **Group membership (warned).** With `access:` on, a group named by a static key
+  (or one of its `clients`), by `auth.oidc.group_ids` (the mapped names) or by
+  `auth.oidc.user_groups` that is not a key of `access.groups` does not refuse
+  startup. Startup logs one warning per undefined name, giving where it is
+  referenced. At request time an undefined name is ignored: a caller whose
+  groups match no defined layer resolves as a caller with no group
+  (`default` -> `fallback` -> `users|services.<id>`), and a caller with some
+  defined and some undefined groups uses only the defined ones. An empty layer
+  (`groups: {support: {}}`) declares a group that only carries membership
+  (reports, pools). Without `access:` group names are not checked.
 
 ## Class ceiling dominance
 
