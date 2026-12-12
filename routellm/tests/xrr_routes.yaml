@@ -54,3 +54,15 @@ http:
           - {pointer: /model}
           - {pointer: /input}
           - {pointer: /dimensions}
+    # Anthropic token counting (the provider_api usage estimator). The key
+    # is the prompt's structure; the credential travels as a header, which
+    # is neither matched nor saved.
+    - name: anthropic-count-tokens
+      path: /v1/messages/count_tokens
+      methods: [POST]
+      body:
+        key:
+          - {pointer: /model}
+          - {pointer: /system}
+          - {pointer: /messages}
+          - {pointer: /tools}

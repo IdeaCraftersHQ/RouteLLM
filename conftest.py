@@ -49,16 +49,19 @@ _spec = importlib.util.spec_from_file_location(
 _nonet = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_nonet)
 
+_ENV_LOG_OWNER = "ROUTELLM_TEST_NO_NETWORK_LOG_PID"
 _BLOCK = os.environ.get(_nonet.ENV_FLAG) != "0"
 _blocking = _BLOCK
 _log_path = ""
 
 if _BLOCK:
     os.environ[_nonet.ENV_FLAG] = "1"
-    if not os.environ.get(_nonet.ENV_LOG):
+    _owner = os.environ.get(_ENV_LOG_OWNER)
+    if not os.environ.get(_nonet.ENV_LOG) or (_owner and _owner != str(os.getpid())):
         _fd, _log_path = tempfile.mkstemp(prefix="routellm-nonet-", suffix=".log")
         os.close(_fd)
         os.environ[_nonet.ENV_LOG] = _log_path
+        os.environ[_ENV_LOG_OWNER] = str(os.getpid())
     _nonet.install()
 
     # The pairing extra fetches the models.dev catalog when no fresh
@@ -83,6 +86,8 @@ if _BLOCK:
             env["PYTHONPATH"] = _NONET_DIR + (os.pathsep + old if old else "")
             env[_nonet.ENV_FLAG] = "1"
             env[_nonet.ENV_LOG] = os.environ[_nonet.ENV_LOG]
+            if os.environ.get(_ENV_LOG_OWNER):
+                env[_ENV_LOG_OWNER] = os.environ[_ENV_LOG_OWNER]
             env.setdefault(CATALOG_CACHE_ENV, os.environ[CATALOG_CACHE_ENV])
             if os.environ.get("PYTEST_CURRENT_TEST"):
                 env[_nonet.ENV_TEST] = os.environ["PYTEST_CURRENT_TEST"]

@@ -1,0 +1,9 @@
+xrr: '1'
+adapter: http
+fingerprint: 028738f8
+recorded_at: '2026-12-12T04:33:07Z'
+payload:
+  status: 200
+  headers:
+    Content-Type: application/json
+  body: '{"input_tokens":440}'

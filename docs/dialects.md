@@ -3,8 +3,8 @@
 routellm serves more than the OpenAI chat API. A client that speaks Anthropic
 Messages, OpenAI Responses, Gemini, Ollama, Cohere or AWS Bedrock points its base URL at
 routellm and keeps working: the request is translated to a chat completion, runs
-the same pipeline as `/v1/chat/completions` (routing, transforms, cache,
-resilience, audit), and the answer is translated back.
+the same pipeline as `/v1/chat/completions` (access, quota, routing, transforms,
+cache, resilience, audit), and the answer is translated back.
 
 Writing a new dialect: [adapters.md](adapters.md).
 
@@ -15,11 +15,13 @@ Contents: [Learn](#learn) · [Do](#do-client-setup) · [Fix](#fix) ·
 
 ### What every dialect shares
 
-- **Same pipeline.** Tiers, routers, policies, caches and audit apply unchanged.
-  Dialect choice never changes routing.
-- **Same keys.** Keys come from `auth.keys_file`
-  ([Caller identity](../README.md#caller-identity)); only the header that carries
-  the key differs per dialect. Auth off: any value is accepted.
+- **Same pipeline.** Access rules, budgets, rate limits, tiers, routers,
+  policies, caches and audit apply unchanged. Dialect choice never changes
+  routing.
+- **Same credentials.** Credentials resolve through `auth:` (`keys_file`,
+  `service_keys_db`, `oidc`; see [access.md](access.md)); only the header or
+  query parameter that carries the credential differs per dialect. Auth off: any
+  value is accepted.
 - **Routing rides in the model name.** Same forms as
   [Model names](../README.md#model-names): `premium`, `router-premium`,
   `router-mf-0.5`, `premium:router-mf-0.5`. Where the name sits depends on the
@@ -98,8 +100,8 @@ Config: [config.example.yaml](../config.example.yaml) (`local_colibri`),
 ### Bedrock auth
 
 Bearer by default. boto3, the Anthropic Bedrock client and Claude Code send
-`Authorization: Bearer <AWS_BEARER_TOKEN_BEDROCK>`; the value is looked up as an
-ordinary key in the keys file.
+`Authorization: Bearer <AWS_BEARER_TOKEN_BEDROCK>`; the value resolves through
+`auth:` (`keys_file`, `service_keys_db` or `oidc`) like any bearer credential.
 
 - A request signed with SigV4 and carrying no bearer token is a 401
   `UnrecognizedClientException`. The server stores only key hashes, so it cannot
@@ -108,8 +110,9 @@ ordinary key in the keys file.
   principal.
 - **Opt-in, off by default:** `ROUTELLM_BEDROCK_ALLOW_UNVERIFIED_SIGV4=1` (also
   `true`, `yes`; read on every request). The access key id of a SigV4
-  `Authorization` header is then looked up as the key (list
-  `sha256(<access key id>)` in the keys file). **The signature is still not
+  `Authorization` header is then looked up as an opaque key (list
+  `sha256(<access key id>)` in `keys_file`, or hold it in `service_keys_db`).
+  **The signature is still not
   verified.** Anyone who knows or guesses an access key id can act as that
   principal. Use only on a network where every caller is trusted.
 - Credentials are never read from the URL: a presigned `X-Amz-Credential` query
@@ -118,7 +121,8 @@ ordinary key in the keys file.
 ## Do: client setup
 
 Examples use `http://127.0.0.1:6060` (default `--host`/`--port`) and `$ROUTELLM_KEY`
-for a key from the keys file. Without `auth:`, any non-empty value works. Model
+for a credential `auth:` accepts (static key, service key or OIDC token). Without
+`auth:`, any non-empty value works. Model
 names are routellm tiers or routers, here `default`; list them with
 `GET /v1/models`.
 
@@ -338,7 +342,8 @@ source of truth.
   `thinking`, `redacted_thinking`), `system`, `max_tokens` (required),
   `temperature`, `top_p`, `top_k`, `stream`, `stop_sequences`, `metadata.user_id`,
   `tools` (custom), `tool_choice` (incl. `disable_parallel_tool_use`), `thinking`,
-  `output_config.format`.
+  `output_config.format` (and `output_format`), `output_config.effort` (with
+  adaptive thinking).
 - **Mid-conversation `role: system`** (Claude Code's environment note): sent as a
   chat system message at the same position. OpenAI-compatible and Ollama chat
   upstreams keep it in place; Gemini merges it into `systemInstruction` (position
@@ -375,7 +380,8 @@ source of truth.
 - **Ignored:** `store`, `include` of `reasoning.encrypted_content`,
   `prompt_cache_key`, `prompt_cache_retention`, `service_tier`,
   `safety_identifier`, `client_metadata`, `stream_options`, `reasoning.summary`,
-  `text.verbosity`, `truncation: "disabled"`, `background: false`.
+  `reasoning.generate_summary`, `text.verbosity`, `truncation: "disabled"`,
+  `background: false`.
 - **Refused:** `previous_response_id`, `conversation`, `background: true`,
   `max_tool_calls`, `top_logprobs`, `truncation: "auto"`, `prompt`,
   `context_management`, any other `include`, any other field; hosted tools
@@ -494,7 +500,8 @@ source of truth.
 - **Notes:** `thinking: {"type": "enabled"}` is `reasoning_effort: medium`.
   `finish_reason` is `COMPLETE`, `MAX_TOKENS` or `TOOL_CALL` (`ERROR` for a content
   filter); `STOP_SEQUENCE` is never reported. `usage.billed_units` repeats the
-  upstream's token counts (nothing is billed by routellm). `tool_plan` is never
+  upstream's token counts (Cohere's field name; routellm still prices the call and
+  charges budgets and the spend ledger). `tool_plan` is never
   produced: text next to tool calls stays a text block, and `tool-plan-delta` is
   never streamed. A stream failing after it began ends with a `message-end` of
   `finish_reason: ERROR` and an `error` message.
@@ -563,10 +570,12 @@ refused; answer `{"inputTokens": n}`, an estimate.
   under both. Trade-off: the OpenAI list is what most clients probe at startup, and
   serving both shapes would need dialect sniffing on that route, a framework change.
   Use `v1beta`.
-- **Non-generation endpoints are mostly out of scope:** audio and images have no
-  chat-completions equivalent, so dialects do not translate them. Embeddings are
-  served for Ollama (`/api/embed`), Cohere (`/v2/embed`, `/v1/embed`) and Gemini
-  (`embedContent`, `batchEmbedContents`); Ollama's older `/api/embeddings` is not.
+- **Foreign-dialect media is out of scope:** the gateway serves
+  `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/transcriptions`,
+  `/v1/audio/speech` and `/v1/ocr` on the OpenAI paths only; other dialects do not
+  translate audio, image or OCR routes. Embeddings are served for Ollama
+  (`/api/embed`), Cohere (`/v2/embed`, `/v1/embed`) and Gemini (`embedContent`,
+  `batchEmbedContents`); Ollama's older `/api/embeddings` is not.
 - **Embedding fields only one provider has** (Cohere `input_type`, Gemini
   `taskType`) work only when the endpoint's model is of that provider or a Cohere
   model on Bedrock (no `max_tokens` there); Vertex AI and Azure-hosted Cohere
@@ -575,8 +584,15 @@ refused; answer `{"inputTokens": n}`, an estimate.
   Image and mixed embedding inputs, and quantised or base64 Cohere encodings, are
   refused.
 - **Hosted and server-side tools** (web search, file search, computer use, MCP
-  servers, code execution) are refused in every dialect: only function tools are
-  carried.
+  servers, code execution) are never executed. OpenAI Responses accepts and
+  ignores hosted `web_search` (reported in `x-routellm-ignored`) and carries
+  `function`, `custom` and `namespace` tools; every other hosted tool, in every
+  dialect, is refused.
 - **No server-side state:** no stored responses, no `previous_response_id`, no
   Gemini `cachedContent`.
 - **Token counts are estimates**, never the routed model's own.
+
+---
+
+**Next:** [embeddings.md](embeddings.md) for embed routes; [access.md](access.md) to give each
+client its own credential. · [Docs index](README.md)

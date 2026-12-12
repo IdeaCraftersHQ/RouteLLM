@@ -86,8 +86,9 @@ writes its session's binding.
 
 ## Observability
 
-The first entry of the decision path (`routellm.path`, the routing log
-line and the audit event's `routing` summary) records the outcome:
+The first entry of the decision path (`routellm.path`, the
+`x-routellm-path` response header, the routing log line and the audit
+event's `routing` summary) records the outcome:
 
 | `sticky` | Meaning |
 |----------|---------|
@@ -108,9 +109,16 @@ null.
 - Bindings are held in memory, in the server process. They are lost on
   restart and are not shared between workers: behind several workers or
   replicas, a session sticks only as far as requests land on the same
-  process.
+  process. A config reload keeps them, except bindings to an endpoint the
+  new config removed.
 - At most `max_sessions` bindings are kept; past that, the least
   recently used is dropped. A binding unused for `ttl_s` seconds expires.
 - The synchronous `Controller.completion` does not take a session and is
   never steered; the server's chat route (and so every dialect adapter on
   it) is.
+
+---
+
+**Next:** [cache.md](cache.md) to answer repeats without a model call;
+[prompt-caching.md](prompt-caching.md) for the provider cache that stickiness protects. ·
+[Docs index](README.md)

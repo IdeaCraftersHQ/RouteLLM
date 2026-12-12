@@ -125,6 +125,37 @@ def test_subprocess_is_blocked_whatever_env_the_test_passes(env):
     assert "192.0.2.1:443" in _log()
 
 
+def test_child_pytest_session_gets_its_own_blocker_log():
+    """Child pytest sessions (e.g. xdist workers) isolate their blocker log file."""
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    parent_log = os.environ["ROUTELLM_TEST_NO_NETWORK_LOG"]
+    before_len = len(_log())
+    child_code = (
+        "import os, pytest, sys\n"
+        "rc = pytest.main([\n"
+        "    '-q',\n"
+        "    'routellm/tests/test_no_network.py',\n"
+        "    '-k', 'test_non_loopback_connect_is_refused_naming_the_host',\n"
+        "])\n"
+        "print('CHILD_LOG=' + os.environ['ROUTELLM_TEST_NO_NETWORK_LOG'])\n"
+        "sys.exit(rc)\n"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", child_code],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    child_logs = [
+        ln.split("=", 1)[1] for ln in r.stdout.splitlines() if ln.startswith("CHILD_LOG=")
+    ]
+    assert len(child_logs) == 1, r.stdout
+    assert child_logs[0] != parent_log
+    assert len(_log()) == before_len
+
+
 @pytest.mark.network
 def test_network_marker_lifts_the_blocker_for_live_tests():
     """Runs only with ROUTELLM_TEST_NETWORK=1; then connect is not refused."""

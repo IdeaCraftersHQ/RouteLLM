@@ -11,6 +11,8 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, NamedTuple
 
+from routellm.usage_estimate import chunk_text
+
 __all__ = ["StreamFrame", "StreamGuard"]
 
 
@@ -35,7 +37,9 @@ class StreamGuard:
     `RoutedStream` keeps the usage its upstream reported in
     `_hidden_params["routellm_usage"]`, and that is what counts: it
     holds usage withheld from a consumer that did not ask, and never
-    LiteLLM's own count for an upstream that reported none.
+    LiteLLM's own count for an upstream that reported none. The text of
+    the chunks seen goes to `_hidden_params["routellm_output_text"]`
+    beside it, for an estimate when no usage came.
     """
 
     def __init__(self, response: Any, request_id: str, done: Callable[..., None] | None = None):
@@ -43,9 +47,12 @@ class StreamGuard:
         self.request_id = request_id
         self.done = done
         self.outcome, self.reason, self.usage = "failed", "client_disconnect", None
+        self.text: list[str] = []
 
     def saw(self, chunk: Any) -> None:
         self.usage = getattr(chunk, "usage", None) or self.usage
+        if piece := chunk_text(chunk):
+            self.text.append(piece)
 
     def ok(self) -> None:
         self.outcome, self.reason = "served", None
@@ -71,8 +78,10 @@ class StreamGuard:
             if self.done is not None:
                 usage = self.usage
                 hidden = getattr(self.response, "_hidden_params", None)
-                if isinstance(hidden, dict) and "routellm_usage" in hidden:
-                    usage = hidden["routellm_usage"]
+                if isinstance(hidden, dict):
+                    hidden["routellm_output_text"] = "".join(self.text)
+                    if "routellm_usage" in hidden:
+                        usage = hidden["routellm_usage"]
                 self.done(
                     self.outcome,
                     self.reason,

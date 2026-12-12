@@ -20,15 +20,11 @@ from routellm.routers.registry import (
     discover_routers,
     register_router,
 )
-from routellm.routers.similarity_weighted.utils import (
-    compute_elo_mle_with_tie,
-    compute_tiers,
-    preprocess_battles,
-)
 
-# The `ml` extra (torch, transformers, datasets, huggingface_hub) is
-# imported inside the routers that run a model, after `require_ml`, so
-# this module loads -- and the random router serves -- without it.
+# The `ml` extra (torch, transformers, datasets, huggingface_hub) and the
+# similarity_weighted helpers (pandas, sklearn) are imported inside the
+# routers that need them, after `require_ml`, so this module loads -- and
+# the random router serves -- without them.
 
 # ROUTER_CLS is re-exported here: the controller, the server and the
 # eval entry points all import it from this module, not the registry.
@@ -267,6 +263,12 @@ class SWRankingRouter(Router):
         require_ml("sw_ranking", "datasets")
         from datasets import concatenate_datasets, load_dataset
 
+        from routellm.routers.similarity_weighted.utils import (
+            compute_elo_mle_with_tie,
+            compute_tiers,
+            preprocess_battles,
+        )
+
         self.strong_model = strong_model
         self.weak_model = weak_model
 
@@ -326,6 +328,8 @@ class SWRankingRouter(Router):
         float
             Strong model expected win rate in [0, 1].
         """
+        from routellm.routers.similarity_weighted.utils import compute_elo_mle_with_tie
+
         prompt_emb = embed(prompt)
         similarities = np.dot(self.arena_conv_embedding, prompt_emb) / (
             np.linalg.norm(self.arena_conv_embedding, axis=1) * np.linalg.norm(prompt_emb)

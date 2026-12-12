@@ -1,9 +1,9 @@
 """The Prometheus scrape endpoint: off by default, bounded labels, no content.
 
-Server cases run in a subprocess through the audit suite's harness (one
-process serves one app) against local fake upstreams, scrape
-`/metrics` and hand the text back for parsing here. Config and install
-cases run in process. Nothing leaves the machine.
+Server cases run in process through the audit suite's harness against
+local fake upstreams, scrape `/metrics` and hand the text back for
+parsing here; fresh-interpreter import-isolation tests run in a
+subprocess. Nothing leaves the machine.
 """
 
 import sys
@@ -12,7 +12,7 @@ import pytest
 
 from routellm.config import ConfigError
 from routellm.tests import optional
-from routellm.tests.test_audit_server import CANARY, KEY_A, KEY_B, _run
+from routellm.tests.test_audit_server import CANARY, KEY_A, KEY_B, _run, _run_subproc
 
 SESSION = "SESSION-7c41e0"
 ENABLED = {"metrics": {"enabled": True}}
@@ -238,7 +238,7 @@ def test_a_refusal_without_a_decision_is_labelled_none():
 
 @pytest.mark.slow
 def test_disabled_by_default_no_route_and_no_client_import(tmp_path):
-    out = _run(
+    out = _run_subproc(
         tmp_path,
         _SCRAPE
         + f"""
@@ -341,7 +341,7 @@ def test_retries_in_place_are_counted_without_tracing_or_its_extra(monkeypatch, 
 
     preamble = _NO_OTEL.replace("{", "{{").replace("}", "}}") + test_audit_server._PREAMBLE
     monkeypatch.setattr(test_audit_server, "_PREAMBLE", preamble)
-    out = _run(
+    out = _run_subproc(
         tmp_path,
         _SCRAPE
         + _retrying(3)
@@ -388,7 +388,7 @@ emit({{"s": r.status_code, "hits": [len(A.hits), len(B.hits)], "scrape": scrape(
 
 @pytest.mark.slow
 def test_disabled_a_retried_request_is_not_observed_and_imports_no_client(tmp_path):
-    out = _run(
+    out = _run_subproc(
         tmp_path,
         _retrying(1)
         + """

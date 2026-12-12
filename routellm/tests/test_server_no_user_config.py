@@ -20,7 +20,9 @@ def _boot(server, monkeypatch, tmp_path, no_user_config):
     home = tmp_path / "home"
     xdg = tmp_path / "xdg"
     (xdg / "routellm").mkdir(parents=True)
-    (xdg / "routellm" / "config.yaml").write_text(yaml.safe_dump({"marker_user": "u-secret"}))
+    (xdg / "routellm" / "config.yaml").write_text(
+        yaml.safe_dump({"tag_namespaces": ["marker_user"]})
+    )
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
@@ -43,12 +45,12 @@ def _boot(server, monkeypatch, tmp_path, no_user_config):
 
 def test_flag_skips_user_layer_at_startup(server, monkeypatch, tmp_path):
     data = _boot(server, monkeypatch, tmp_path, True)
-    assert "marker_user" not in data
+    assert "marker_user" not in data.get("tag_namespaces", [])
 
 
 def test_without_flag_user_layer_loads(server, monkeypatch, tmp_path):
     data = _boot(server, monkeypatch, tmp_path, False)
-    assert data["marker_user"] == "u-secret"
+    assert data["tag_namespaces"] == ["marker_user"]
 
 
 def test_startup_logs_loaded_and_skipped_paths_only(server, monkeypatch, tmp_path, caplog):

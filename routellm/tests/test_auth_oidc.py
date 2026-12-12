@@ -334,7 +334,11 @@ def test_oidc_jwks_url_caches_within_ttl_and_refreshes_on_expiry_and_rotation():
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = srv.server_address[1]
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=srv.serve_forever,
+        kwargs={"poll_interval": 0.005},
+        daemon=True,
+    )
     thread.start()
     try:
         now = [1000.0]
@@ -390,8 +394,10 @@ def test_composite_routes_jwt_only_to_oidc_without_fallthrough(tmp_path):
 keys:
   - key_sha256: "{hashlib.sha256(bad_jwt.encode()).hexdigest()}"
     principal: should-never-match
+    kind: user
   - key_sha256: "{hashlib.sha256(static_key.encode()).hexdigest()}"
     principal: static-user
+    kind: user
 """
     )
 

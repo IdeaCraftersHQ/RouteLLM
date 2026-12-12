@@ -81,8 +81,10 @@ input (`object: embedding`, `index`, `embedding`), the upstream's
 `model`, and `usage` (`prompt_tokens`, `total_tokens`). The upstream is
 always asked for floats; `encoding_format: base64` is encoded by the
 server (little-endian float32, as OpenAI sends it), so every upstream
-supports it. A top-level `routellm` key carries the path and the
-`cost_usd`, as on a chat answer; OpenAI clients ignore it.
+supports it. Every answer, on this route and the dialect routes, carries the
+decision path in the `x-routellm-path` response header (JSON list). On
+`/v1/embeddings` a top-level `routellm` key also carries `path`, `cost_usd` and
+`baseline_cost_usd` (always null here); OpenAI clients ignore it.
 
 ## Provider parameters on the dialect routes
 
@@ -164,12 +166,23 @@ recorded in its place. Two cases reach that rule:
   `meta.billed_units`.
 
 Such a request is recorded with `tokens_in` and `cost_usd` null in its
-audit event, counts on the ledger and the quota as a request and as
-`unpriced` ([quotas.md](quotas.md)), and is not counted against
-`budget_usd`: bound it with `requests_per_minute`. The answer carries
+audit event and counts on the ledger and the quota as a request and as
+`unpriced` ([quotas.md](quotas.md)). How that interacts with budgets:
+
+- Legacy `policy:` `budget_usd` ignores unpriced requests: bound them with
+  `requests_per_minute`.
+- An `access:` budget with `usd` and no `requests` refuses the caller's next
+  request with `429` once the period holds an unpriced one, and refuses an
+  endpoint with no price at all up front (`403 access:budget_unpriced`). Add
+  `requests` to that budget to count such traffic instead.
+- `access.on_missing_usage` does not estimate embeddings (the route hands the
+  estimator no text), so a priced endpoint's usage-less answer stays unpriced.
+  A `free: true` endpoint, or a zero `price:`, settles it at `cost_usd: 0`.
+
+The answer carries
 no count: no `usageMetadata` on the Gemini routes, no `billed_units` on
-the Cohere routes, and `usage` of 0 with `routellm.cost_usd` null on
-`/v1/embeddings` (whose shape requires the field). An OpenAI-compatible
+the Cohere routes, and `usage` of 0 on `/v1/embeddings` (whose shape requires
+the field). An OpenAI-compatible
 upstream that leaves `usage` out of its answer reaches routellm as 0
 tokens, which cannot be told from a reported 0; it is recorded as 0.
 
@@ -196,28 +209,35 @@ The two do not replace each other.
 
 ## What applies
 
-- **Authentication**: the bearer key, as on every route.
+- **Authentication**: resolves through `auth:` (`keys_file`,
+  `service_keys_db`, `oidc`): `Authorization: Bearer` on `/v1/embeddings`,
+  Cohere and Ollama; `x-goog-api-key` or `?key=` on Gemini.
 - **Data class**: `X-Data-Class` (or the policy's default) is
   validated as on chat; with a `decision:` section the decision step
   reads the input text (all inputs, one per line) and may make the
   class stricter. Token-array input has no text to read, so it is
   refused with `400` when a decision step is configured.
-- **Class policy**: a named tier must be one of the class's `tiers`;
-  the endpoint must be within the class's reach and jurisdiction, pass
-  the routing policy's tag denials and every egress gate. A refusal is
-  `403` with the same `policy:<class>:...`, `gate:<name>:...` or tier
-  message chat gives, and nothing is sent upstream.
+- **Class policy and `access:`**: a named tier must be one of the class's
+  `tiers`; the addressed model and chosen endpoint (and key) must pass
+  `access:` (`classes`, `models`, `providers`, `credentials`,
+  `deny.price_over`), the class's reach and jurisdiction, the routing
+  policy's tag denials and every egress gate. A refusal is `403` with the
+  same `access:...`, `policy:<class>:...`, `gate:<name>:...` or tier message
+  chat gives, and nothing is sent upstream.
 - **Redaction**: a class whose treatment is `redact` embeds on a
   `local` endpoint only, else `403 redact:<class>:aux_not_local`. The
   input is never redacted: the vector of redacted text is not the
   vector of the text, so a redacted embedding would be silently wrong.
   This is the rule every auxiliary call carrying a redact class's
   content already follows.
-- **Quota**: the caller's rate and budget admit the request before
-  anything else runs, and its cost is charged.
+- **Quota and spend ledger**: caller and group-pool budgets (`usd`,
+  `requests`, `tokens`) and rate limits (RPM, and TPM with an input-token
+  estimate reserved up front and reconciled on completion) admit the request
+  before anything is sent; tokens and cost are charged to the quota store
+  and the spend ledger ([access.md](access.md), [quotas.md](quotas.md)).
 - **Cost**: the input tokens the upstream reports, at the endpoint's
-  price; set `output: 0` in `price:`. No reported count, no cost (see
-  above).
+  price; set `output: 0` in `price:`. Missing usage follows the rules
+  above.
 - **Audit**: one event with `route: embeddings`; the input appears only
   as `prompt_hmac`, the keyed digest of the inputs joined one per line
   (of the token ids as JSON for token input). `cache` is `bypass`.
@@ -230,6 +250,11 @@ The two do not replace each other.
   hands over to the next) work as on chat. There is no fallback to
   another endpoint.
 
-Not applied: response caching, session affinity, request transforms
-and streaming. Embeddings are not cached, take no part in sessions, and
-are answered in one body.
+Not applied: response caching, session affinity, `access:` `params`, request
+transforms and streaming. Embeddings are not cached, take no part in sessions,
+and are answered in one body.
+
+---
+
+**Next:** [access.md](access.md) to scope who may embed what; [quotas.md](quotas.md) for
+budgets on embedding traffic. · [Docs index](README.md)

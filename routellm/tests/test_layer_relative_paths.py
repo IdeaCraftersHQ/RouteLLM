@@ -275,7 +275,13 @@ def test_keys_file_unpinned_override_by_flag_resolves_beside_flag(dirs, monkeypa
     for d in (dirs.system, dirs.flag):
         d.mkdir(parents=True, exist_ok=True)
         (d / "keys.yaml").write_text(
-            yaml.safe_dump({"keys": [{"key_sha256": digest, "principal": d.name, "profile": "b"}]})
+            yaml.safe_dump(
+                {
+                    "keys": [
+                        {"key_sha256": digest, "principal": d.name, "kind": "user", "profile": "b"}
+                    ]
+                }
+            )
         )
     _write(dirs.system_file, {"auth": {"keys_file": "keys.yaml"}})
     _write(dirs.env_file, ENV_LAYER)

@@ -99,7 +99,8 @@ loaded, or with auth off (no principal), no request may name fallbacks.
 ## What is recorded
 
 - Decision path: the routed path, then the entries of the fallback that
-  served; the first of these carries `request_fallback: <name>`. An
+  served; the first of these carries `request_fallback: <name>`. The
+  `x-routellm-path` response header carries the same list. An
   endpoint fallback is one entry `{tier: null, request_fallback, picked}`.
   `fallback_from` still names a sibling that served inside the fallback.
 - Walk: every entry of a fallback's stretch carries `request_fallback`.
@@ -121,3 +122,8 @@ loaded, or with auth off (no principal), no request may name fallbacks.
 - **Quotas and cost**: the request is admitted once, before routing, and
   charged at the price of the endpoint that served.
 - **Canary**: never applied to a fallback's stretch.
+
+---
+
+**Next:** [traffic.md](traffic.md) for rule-based pairs and canary; [sessions.md](sessions.md)
+for sticky multi-turn routing. · [Docs index](README.md)

@@ -25,6 +25,7 @@ from pydantic import (
 )
 
 from routellm.config import ConfigError
+from routellm.usage_estimate import UsageEstimatorSpec
 
 __all__ = [
     "PRICE_CEILING_FIELDS",
@@ -37,6 +38,7 @@ __all__ = [
     "LayerSpec",
     "PriceCeiling",
     "RateLimitSpec",
+    "RuleItem",
     "RuleSet",
     "parse_access",
 ]
@@ -91,9 +93,10 @@ def _require_nonneg_finite(value: Any) -> Any:
 _NonNegFloat = Annotated[float, BeforeValidator(_require_nonneg_finite)]
 
 
-def _check_non_empty_list(values: list[str], field_name: str) -> list[str]:
+def _check_non_empty_list(values: list[Any], field_name: str) -> list[Any]:
     for item in values:
-        if not item.strip():
+        name = item if isinstance(item, str) else item.id
+        if not name.strip():
             raise ValueError(f"{field_name}: empty entry")
     return values
 
@@ -121,18 +124,40 @@ class PriceCeiling(_Strict):
         return self
 
 
-class RuleSet(_Strict):
-    """Allow lists across the four access dimensions."""
+class RuleItem(_Strict):
+    """One list entry that carries its own lock: `{id: openrouter/evals, final: true}`."""
 
-    providers: list[StrictStr] = Field(default_factory=list)
-    credentials: list[StrictStr] = Field(default_factory=list)
-    models: list[StrictStr] = Field(default_factory=list)
-    classes: list[StrictStr] = Field(default_factory=list)
+    id: StrictStr
+    final: StrictBool = False
+
+
+_RuleEntry = StrictStr | RuleItem
+
+
+class RuleSet(_Strict):
+    """Allow lists across the four access dimensions.
+
+    An entry is a plain name or `{id: <name>, final: true}`; the latter locks
+    that one entry against lower layers while the other entries stay overridable.
+    """
+
+    providers: list[_RuleEntry] = Field(default_factory=list)
+    credentials: list[_RuleEntry] = Field(default_factory=list)
+    models: list[_RuleEntry] = Field(default_factory=list)
+    classes: list[_RuleEntry] = Field(default_factory=list)
 
     @field_validator("providers", "credentials", "models", "classes")
     @classmethod
-    def _non_empty(cls, value: list[str], info: Any) -> list[str]:
+    def _non_empty(cls, value: list[Any], info: Any) -> list[Any]:
         return _check_non_empty_list(value, info.field_name)
+
+    def names(self, dim: str) -> list[str]:
+        """Every entry of `dim` by name, locked or not."""
+        return [e if isinstance(e, str) else e.id for e in getattr(self, dim)]
+
+    def final_names(self, dim: str) -> frozenset[str]:
+        """The entries of `dim` that lock themselves with `final: true`."""
+        return frozenset(e.id for e in getattr(self, dim) if not isinstance(e, str) and e.final)
 
 
 class DenyRuleSet(RuleSet):
@@ -204,9 +229,9 @@ class LayerSpec(_Strict):
         paths: set[str] = set()
         if self.final is True:
             for dim in RULE_DIMENSIONS:
-                if getattr(self.allow, dim):
+                if self.allow.names(dim):
                     paths.add(f"allow.{dim}")
-                if getattr(self.deny, dim):
+                if self.deny.names(dim):
                     paths.add(f"deny.{dim}")
             if self.deny.price_over is not None:
                 paths.add("deny.price_over")
@@ -237,8 +262,14 @@ class LayerSpec(_Strict):
 
 
 class AccessConfig(_Strict):
-    """Top-level `access:` configuration."""
+    """Top-level `access:` configuration.
 
+    `on_missing_usage` and `usage_estimator` say what a priced endpoint's
+    answer with no usage costs; see `routellm.usage_estimate`.
+    """
+
+    on_missing_usage: Literal["estimate", "block", "allow"] = "estimate"
+    usage_estimator: UsageEstimatorSpec = Field(default_factory=UsageEstimatorSpec)
     default: LayerSpec | None = None
     fallback: LayerSpec | None = None
     group_order: list[StrictStr] = Field(default_factory=list)
@@ -255,6 +286,11 @@ class AccessConfig(_Strict):
             if name in seen:
                 raise ValueError(f"group_order: duplicate group {name!r}")
             seen.add(name)
+        unknown = [name for name in self.group_order if name not in self.groups]
+        if unknown:
+            listed = ", ".join(repr(n) for n in unknown)
+            defined = ", ".join(sorted(self.groups)) or "none"
+            raise ValueError(f"group_order: {listed} not defined under groups (defined: {defined})")
         for section_name, mapping in (
             ("groups", self.groups),
             ("users", self.users),

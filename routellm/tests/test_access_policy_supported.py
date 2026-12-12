@@ -4,12 +4,11 @@ What exists: class policy `principals.<name>.{classes,projects}`, class
 `reach`/`tiers`, `policy_routing` policies (`tiers`, `deny_tags`,
 `allow_tags`, `data_class` floor, `default_policy`), per-endpoint
 `extra`, endpoint tags for provider and credential, `egress_gates`.
-There are no groups, no layers, no `final`, no budgets: a "group" is a
-principal (one key), a "layer" is a routing policy the caller selects
-with a header, and each policy is a flat, self-contained list.
-
-Every test here passes today. The wanted behaviour that cannot be
-expressed lives in `test_access_policy_gaps.py` as strict xfails.
+In this mechanism a "group" is a principal (one key), a "layer" is a
+routing policy the caller selects with a header, and each policy is a
+flat, self-contained list. It stays valid beside `access:`; the same
+scenarios on `access:` layers are in `test_access_policy_layers.py`, and
+what `access:` still lacks is in `test_access_policy_gaps.py`.
 """
 
 import pytest

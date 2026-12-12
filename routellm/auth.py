@@ -168,7 +168,7 @@ class _Entry(BaseModel):
     principal: str
     profile: str | None = None
     allowed_classes: list[str] = Field(default_factory=list)
-    kind: Literal["user", "service"] | None = None
+    kind: Literal["user", "service"]
     groups: list[str] = Field(default_factory=list)
     client_header: str | None = None
     clients: dict[str, _Client] | None = None
@@ -228,6 +228,14 @@ class StaticKeyResolver:
                 out.extend(proxy.clients.values())
         return out
 
+    def group_references(self) -> list[tuple[str, str]]:
+        """`(where, group)` for every group a key or client names, for startup checks."""
+        refs: list[tuple[str, str]] = []
+        for _, principal, proxy in self._entries:
+            who = [principal, *(proxy.clients.values() if proxy else ())]
+            refs.extend((f"key principal `{p.principal}`", g) for p in who for g in p.groups)
+        return refs
+
     def resolve(self, bearer: str, headers: Mapping[str, str] | None = None) -> Principal | None:
         digest = hashlib.sha256(bearer.encode("utf-8")).digest()
         found: tuple[Principal, TrustedProxy | None] | None = None
@@ -255,8 +263,10 @@ def load_keys_file(path: Path) -> StaticKeyResolver:
     ------
     ConfigError
         If the file is unreadable or malformed, an entry carries a
-        clear-text key, a hash is not 64 hex chars, or two entries share
-        a hash. Messages name the entry's position, never its content.
+        clear-text key, an entry has no `kind` (`user` or `service`), a hash
+        is not 64 hex chars, or two entries share a hash. Messages name the
+        entry's position and, for a missing `kind`, its principal; never
+        its content.
     """
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -277,6 +287,13 @@ def load_keys_file(path: Path) -> StaticKeyResolver:
                 raise ConfigError(
                     f"auth.keys_file {path}: entry {i} has a clear-text "
                     f"`{bad[0]}`; store only `key_sha256` (sha256 of the key)"
+                )
+            if item.get("kind") is None:
+                who = item.get("principal")
+                named = f" (principal `{who}`)" if isinstance(who, str) and who else ""
+                raise ConfigError(
+                    f"auth.keys_file {path}: entry {i}{named} has no `kind`; "
+                    "set `kind: user` or `kind: service`"
                 )
     try:
         parsed = _KeysFile(**raw)
@@ -373,6 +390,14 @@ class CompositeResolver:
         if self.service_keys is not None:
             return self.service_keys.resolve(bearer, headers)
         return None
+
+    def group_references(self) -> list[tuple[str, str]]:
+        """`(where, group)` for every group the static keys and the OIDC mapping name."""
+        refs: list[tuple[str, str]] = []
+        for part in (self.static, self.oidc):
+            if part is not None:
+                refs.extend(part.group_references())
+        return refs
 
     def principals(self) -> list[Principal] | None:
         """Combined static and active service principals, or None when OIDC is active."""

@@ -347,7 +347,7 @@ def class_policy_files(tmp_path: Path, route: bool = False) -> dict:
     (tmp_path / "policy.json").write_text(json.dumps(policy))
     digest = hashlib.sha256(POLICY_KEY.encode()).hexdigest()
     (tmp_path / "keys.yaml").write_text(
-        f'keys:\n  - key_sha256: "{digest}"\n    principal: suite\n'
+        f'keys:\n  - key_sha256: "{digest}"\n    principal: suite\n    kind: user\n'
     )
     return {
         "policy": str(tmp_path / "policy.json"),

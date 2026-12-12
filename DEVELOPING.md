@@ -41,6 +41,16 @@ access to those repositories the first time. Tests for an optional
 feature skip when its extra is not installed; see "Optional test groups"
 for what runs where.
 
+`make test` runs tests in parallel via `pytest-xdist` using
+`PYTEST_ARGS ?= -n auto --dist loadfile`, which keeps each test file's
+module- and session-scoped fixtures on a single worker. Override
+`PYTEST_ARGS` to disable parallelism or pass extra pytest flags:
+
+```sh
+make test PYTEST_ARGS="-n 0"
+make test PYTEST_ARGS="-n 0 -k test_config"
+```
+
 Server tests spawn subprocess servers and open many sockets. The test
 session raises its own soft open-file limit (up to 8192, never above the
 hard limit) at start, so a low default such as 256 in a macOS ssh session
@@ -78,7 +88,7 @@ group)` or `@pytest.mark.needs("<group>")`, not `pytest.importorskip` or
 | `redact` | `redact` extra and both spaCy models (docs/redact.md) | install both, then `python -m pytest routellm/tests/test_redact_*.py` | `redact` |
 | `redact-encrypt` | `redact-encrypt` extra | `pip install -e '.[dev,serve,redact-encrypt]'`, then `python -m pytest routellm/tests/test_redact_*.py` | `redact` |
 | `state` | `state` extra (hop-top-kit, the `sqlite` state backend) | `pip install -e '.[dev,serve,state]'`, then `python -m pytest routellm/tests/test_state_*.py routellm/tests/test_lazy_imports.py` | `state` |
-| `ml` | `ml` extra (torch, transformers, datasets, huggingface_hub; ranges in `pyproject.toml`) | on Linux, `pip install 'torch>=2.13.0,!=2.14.*,<2.16' --index-url https://download.pytorch.org/whl/cpu` first (the default Linux wheel pulls the CUDA libraries); then `pip install -e '.[dev,serve,ml]'` and the suite | `ml` |
+| `ml` | `ml` extra (torch, transformers, datasets, huggingface_hub; ranges in `pyproject.toml`) | on Linux, `pip install 'torch>=2.13.0,!=2.14.*,<2.16' --index-url https://download.pytorch.org/whl/cpu` first (the default Linux wheel pulls the CUDA libraries); then `pip install -e '.[dev,serve,ml]'` and the ML/router tests (see `.github/workflows/tests.yml`) | `ml` |
 
 `make test` uses `uv run`, which resolves every extra at once; to install
 `fit` or `pairing` use `pip` as above.
@@ -163,6 +173,20 @@ reaches the upstream; the test process stays behind the socket blocker.
 The prompts are short, use temperature 0 and a fixed seed, and the tests
 assert structure (what the gateway carries against what the upstream
 sent, read back from the cassette), never the model's wording.
+
+**Anthropic `count_tokens`.** `test_usage_estimate_cassette.py` replays the
+real API (the `provider_api` estimator). Record with a key, which only the
+proxy forwards as a header that is neither matched nor saved:
+
+```sh
+XRR_MODE=record ROUTELLM_XRR_UPSTREAM=https://api.anthropic.com ANTHROPIC_API_KEY=... \
+  python -m pytest routellm/tests/test_usage_estimate_cassette.py -q
+```
+
+A key not scoped to a workspace also needs `ANTHROPIC_WORKSPACE_ID=wrkspc_...`
+(sent as the `anthropic-workspace-id` header, neither matched nor saved).
+An answer without a count (an error) is never kept: the pair is deleted and
+the test fails with the API's message.
 
 **Review before committing.** Read every new or changed cassette file;
 decode the base64 `message_b64` frames of `sse-*` files. Nothing that

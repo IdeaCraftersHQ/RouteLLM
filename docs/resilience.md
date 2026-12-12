@@ -1,11 +1,37 @@
-# Resilience: failure classes, first-token cutoff, concurrency limit and retry jitter
+# Resilience: retries, failure classes, cutoffs and concurrency
 
-This page covers how an upstream failure is classed and what each class
+What happens when an upstream is slow, refuses or fails. Start with the defaults below; each
+later section is a knob to turn only when the defaults are wrong for an upstream. Fallbacks a
+caller names on a request are in [request-fallbacks.md](request-fallbacks.md); several keys or
+sibling endpoints behind one name, in [keys-and-groups.md](keys-and-groups.md).
+
+## The `resilience:` section
+
+Every key is optional; the defaults apply with no section at all. Unknown keys stop startup.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `timeout_ms` | `30000` | One attempt's time limit; an endpoint's own `timeout_ms` overrides it |
+| `max_retries` | `3` | Retries in place, same endpoint and key |
+| `retry_on_codes` | `[429, 500, 502, 503, 504]` | Statuses retried in place (classes below may override) |
+| `initial_backoff_ms`, `backoff_factor` | `500`, `2.0` | Exponential backoff between retries |
+| `retry_jitter` | `0.2` | Random spread on each backoff, 0 to 1 ([below](#retry-jitter)) |
+| `retry_on_timeout` | `true` | Retry a timed-out attempt; it may still bill upstream |
+| `cb_enabled` | `true` | Per-endpoint (per-key) circuit breaker |
+| `cb_fail_max`, `cb_fail_rate` | `5`, `0.5` | Consecutive failures, or failure share in the window, that open it |
+| `cb_fail_wait_ms` | `5000` | Open to half-open wait |
+| `cb_rate_interval_ms`, `cb_rate_minimum` | `60000`, `10` | Window for the failure share, and calls needed before it applies |
+| `rate_limit_cooldown` | `false` | On a 429, cool the endpoint (or key) and move on instead of retrying in place |
+| `rate_limit_default_cooldown_s`, `rate_limit_daily_cooldown_s`, `rate_limit_max_cooldown_s` | `60`, `3600`, `86400` | Cooldown when the upstream states no reset; for daily-quota messages; ceiling |
+| `rate_limit_reset_headers`, `rate_limit_daily_markers` | `[retry-after, x-ratelimit-reset]`, `[per-day, per day, daily]` | Where a reset is read from; what marks a daily quota |
+
+Per endpoint: `timeout_ms`, `ttft_timeout_ms` ([below](#time-to-first-token-cutoff)) and
+`max_concurrency` ([below](#concurrency-limit)). Breakers and cooldowns survive a config reload
+for endpoints that remain.
+
+This page then covers how an upstream failure is classed and what each class
 does, the time-to-first-token cutoff for streams, the per-endpoint
-concurrency limit, and the jitter on retry backoff. The rest of the `resilience:`
-section (retries, timeout, circuit breaker, rate-limit cooldown) is
-described in `config.example.yaml`. Fallbacks a caller names on a request
-are described in [request-fallbacks.md](request-fallbacks.md).
+concurrency limit, and the jitter on retry backoff.
 
 ## Failure classes
 
@@ -266,3 +292,9 @@ Each backoff delay is multiplied by a factor drawn uniformly from
 waits 0.4 to 0.6 s instead of exactly 0.5 s, so many requests failing at
 once do not all retry at the same moment. `retry_jitter` is a fraction
 from 0 to 1; 0 keeps the exact exponential delay.
+
+---
+
+**Next:** [keys-and-groups.md](keys-and-groups.md) to spread load across credentials or
+endpoints; [request-fallbacks.md](request-fallbacks.md) for caller-named fallbacks. ·
+[Docs index](README.md)

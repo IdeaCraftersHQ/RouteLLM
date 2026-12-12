@@ -35,6 +35,7 @@ from routellm.failures import failure_fields, payment_refusal
 from routellm.policy import PolicyDenied
 from routellm.target_walk import attempt_labels, attempts
 from routellm.targets import slot
+from routellm.usage_estimate import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,8 @@ class MediaResult:
     cost_usd: float | None
     usage: Any = None
     _hidden_params: dict[str, Any] = field(default_factory=dict)
+    #: Set when the gateway counted the tokens itself (`access.on_missing_usage`).
+    estimator: str | None = None
 
 
 def apply_media_params(
@@ -235,6 +238,7 @@ def _finish_result(
     walk: list[dict[str, Any]],
     labels: Callable[[str, str | None], dict],
     units_fn: Callable[[Any], dict[str, int | float]] | None,
+    input_text: str | None = None,
 ) -> MediaResult:
     entry: dict[str, Any] = {"tier": tier}
     if host.egress_gates is not None and (passed := host.egress_gates.passed(ep)):
@@ -249,6 +253,24 @@ def _finish_result(
     cost_usd = _compute_cost(
         host, ep, usage, tokens_in, tokens_out, units_fn(res) if units_fn else None
     )
+    estimator = None
+    estimation = getattr(host, "usage_estimation", None)
+    if estimation is not None and cost_usd is None:
+        # No unit price counted it and the upstream reported no usage: what the
+        # policy says (a route with a text answer counts it, any other prices
+        # the input alone).
+        settled = estimation.settle(
+            host,
+            ep,
+            tokens_in,
+            tokens_out,
+            input_text=input_text,
+            output_text=response_text(res),
+            cache=cache_usage(usage),
+        )
+        if settled is not None:
+            tokens_in, tokens_out = settled.tokens_in, settled.tokens_out
+            cost_usd, estimator = settled.cost_usd, settled.estimator
     hidden = {
         "routellm_path": path,
         "routellm_endpoint": ep,
@@ -270,6 +292,7 @@ def _finish_result(
         cost_usd=cost_usd,
         usage=usage,
         _hidden_params=hidden,
+        estimator=estimator,
     )
 
 
@@ -387,7 +410,7 @@ async def run_media_call(
             last_err = exc
             continue
 
-        return _finish_result(host, res, tier, ep, key, walk, labels, units_fn)
+        return _finish_result(host, res, tier, ep, key, walk, labels, units_fn, prompt_text)
 
     audit_note(walk=walk)
     host._raise_exhausted(admitted, last_err, [])

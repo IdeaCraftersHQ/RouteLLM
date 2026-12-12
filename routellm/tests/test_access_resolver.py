@@ -1,5 +1,6 @@
 """Tests for the hierarchical access layer schema and resolver."""
 
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from routellm.access import (
     build_access,
     check_class_ceiling,
     current_access,
+    warn_undefined_groups,
 )
 from routellm.access_config import (
     AccessConfig,
@@ -24,7 +26,7 @@ from routellm.cost import Rates
 from routellm.policy import ClassPolicy
 
 
-def _p(name: str | None = "u", *, kind: str | None = None, groups: tuple[str, ...] = ()):
+def _p(name: str | None = "u", *, kind: str | None = "user", groups: tuple[str, ...] = ()):
     return SimpleNamespace(principal=name, kind=kind, groups=groups)
 
 
@@ -186,8 +188,129 @@ def test_kind_dispatches_to_services_or_users():
     assert resolver.resolve(_p("alice", kind="service")).params == {}
     assert resolver.resolve(_p("bot", kind="service")).params == {"role": "service"}
     assert resolver.resolve(_p("bot", kind="user")).params == {}
-    assert resolver.resolve(_p("bot", kind=None)).params == {"role": "service"}
-    assert resolver.resolve(_p("alice", kind=None)).params == {"role": "user"}
+
+
+def test_a_caller_of_unknown_kind_takes_neither_the_service_nor_the_user_layer():
+    resolver = _res(
+        {
+            "users": {"alice": {"params": {"role": "user"}}},
+            "services": {"bot": {"params": {"role": "service"}}},
+        }
+    )
+    assert resolver.resolve(_p("bot", kind=None)).params == {}
+    assert resolver.resolve(_p("alice", kind=None)).params == {}
+    assert resolver.resolve(_p("bot", kind="service")).params == {"role": "service"}
+
+
+def test_group_order_naming_a_group_that_is_not_defined_is_refused():
+    with pytest.raises(AccessError, match=r"group_order: 'hr', 'ops' not defined.*defined: sales"):
+        parse_access({"group_order": ["sales", "hr", "ops"], "groups": {"sales": {}}})
+    with pytest.raises(AccessError, match="group_order"):
+        parse_access({"group_order": ["sales"]})
+    assert parse_access({"group_order": ["sales"], "groups": {"sales": {}}}).group_order == [
+        "sales"
+    ]
+
+
+class _Auth:
+    def __init__(self, *refs):
+        self._refs = list(refs)
+
+    def group_references(self):
+        return self._refs
+
+
+def test_warn_undefined_groups_logs_one_warning_per_name_and_does_not_raise(caplog):
+    resolver = _res({"groups": {"sales": {}, "hr": {}}})
+    with caplog.at_level(logging.WARNING, logger="routellm.access"):
+        warn_undefined_groups(resolver, _Auth(("key principal `a`", "sales"), ("oidc", "hr")))
+    assert caplog.records == []
+    with caplog.at_level(logging.WARNING, logger="routellm.access"):
+        warn_undefined_groups(
+            resolver, _Auth(("key principal `a`", "salez"), ("oidc", "hr"), ("oidc", "ops"))
+        )
+    msgs = [r.getMessage() for r in caplog.records]
+    assert len(msgs) == 2 and all(r.levelno == logging.WARNING for r in caplog.records)
+    assert "`salez`" in msgs[0] and "key principal `a`" in msgs[0]
+    assert "`ops`" in msgs[1] and "oidc" in msgs[1]
+    assert "defined: hr, sales" in msgs[0] and "ignored" in msgs[0]
+
+
+def test_warn_undefined_groups_skips_when_access_or_auth_is_off(caplog):
+    refs = _Auth(("key principal `a`", "nowhere"))
+    with caplog.at_level(logging.WARNING, logger="routellm.access"):
+        warn_undefined_groups(None, refs)
+        warn_undefined_groups(_res({}), None)
+        warn_undefined_groups(_res({}), object())  # an auth with no group references
+    assert caplog.records == []
+    with caplog.at_level(logging.WARNING, logger="routellm.access"):
+        warn_undefined_groups(_res({}), refs)  # access on, no group defined at all
+    assert len(caplog.records) == 1
+
+
+def test_an_undefined_group_is_ignored_so_the_caller_resolves_as_ungrouped():
+    resolver = _res(
+        {
+            "fallback": {"deny": {"models": ["gen"]}},
+            "groups": {"sales": {"allow": {"models": ["gen"]}}},
+        }
+    )
+    ungrouped = resolver.resolve(_p("a"))
+    ghost = resolver.resolve(_p("a", groups=("ghost",)))
+    assert ghost.matched_groups == () == ungrouped.matched_groups
+    assert ghost.used_fallback and ungrouped.used_fallback
+    assert ghost.models == ungrouped.models
+    assert not ghost.admits_model("gen")
+
+
+def test_a_mix_of_defined_and_undefined_groups_uses_only_the_defined_ones():
+    resolver = _res(
+        {
+            "fallback": {"deny": {"models": ["gen"]}},
+            "groups": {"sales": {}},
+        }
+    )
+    mixed = resolver.resolve(_p("a", groups=("ghost", "sales")))
+    assert mixed.matched_groups == ("sales",)
+    assert not mixed.used_fallback and mixed.admits_model("gen")
+    assert not resolver.resolve(_p("a", groups=("ghost",))).admits_model("gen")
+
+
+def test_static_keys_and_oidc_report_the_groups_they_name(tmp_path):
+    import hashlib
+
+    from routellm.auth import CompositeResolver, load_keys_file
+    from routellm.auth_oidc import OIDCConfig, OIDCResolver
+
+    digest = hashlib.sha256(b"k").hexdigest()
+    keys = tmp_path / "keys.yaml"
+    keys.write_text(
+        f'keys:\n  - key_sha256: "{digest}"\n    principal: proxy\n    kind: user\n'
+        "    groups: [sales]\n    client_header: X-C\n"
+        "    clients:\n      web:\n        groups: [hr]\n      plain: {}\n"
+    )
+    static = load_keys_file(keys)
+    assert sorted(static.group_references()) == [
+        ("key principal `proxy/plain`", "sales"),
+        ("key principal `proxy/web`", "hr"),
+        ("key principal `proxy`", "sales"),
+    ]
+    oidc = OIDCResolver.__new__(OIDCResolver)
+    oidc.config = OIDCConfig(
+        issuer="https://i",
+        audience="a",
+        jwks_url="https://i/jwks",
+        group_ids={"gid": "eng"},
+        user_groups={"oid-1": ["vip", "eng"]},
+    )
+    assert sorted(oidc.group_references()) == [
+        ("auth.oidc.group_ids['gid']", "eng"),
+        ("auth.oidc.user_groups['oid-1']", "eng"),
+        ("auth.oidc.user_groups['oid-1']", "vip"),
+    ]
+    both = CompositeResolver(static=static, oidc=oidc)
+    assert len(both.group_references()) == 3 + 3
+    assert CompositeResolver(service_keys=object()).group_references() == []
 
 
 # --- Allow/deny algebra, final & wildcards ------------------------------------------------------
@@ -214,6 +337,98 @@ def test_group_overrides_default_deny_unless_final():
     )
     eng_locked = locked_res.resolve(_p("e", groups=("engineering",)))
     assert eng_locked.admits_endpoint("or_evals", **kw) == "access:credential"
+
+
+def test_a_list_entry_locks_itself_with_final_and_leaves_its_siblings_overridable():
+    evals, other = "openrouter/evals", "openrouter/other"
+    res = _res(
+        {
+            "default": {"deny": {"credentials": [{"id": evals, "final": True}, other]}},
+            "groups": {"engineering": {"allow": {"credentials": [evals, other]}}},
+        }
+    )
+    assert res.config.default is not None
+    assert res.config.default.deny.names("credentials") == [evals, other]
+    assert res.config.default.deny.final_names("credentials") == {evals}
+    eng = res.resolve(_p("e", groups=("engineering",)))
+    assert eng.admits_endpoint("a", credential=evals) == "access:credential"
+    assert eng.admits_endpoint("b", credential=other) is None
+    assert res.resolve(_p("w")).admits_endpoint("b", credential=other) == "access:credential"
+
+
+def test_a_final_entry_beats_the_allow_of_a_peer_group_and_a_user_layer():
+    res = _res(
+        {
+            "groups": {
+                "security": {"deny": {"providers": [{"id": "xai", "final": True}, "groq"]}},
+                "eng": {"allow": {"providers": ["xai", "groq"]}},
+            },
+            "users": {"u": {"allow": {"providers": ["xai", "groq"]}}},
+        }
+    )
+    both = res.resolve(_p("w", groups=("security", "eng")))
+    assert both.admits_endpoint("e", provider="xai") == "access:provider"
+    assert both.admits_endpoint("e", provider="groq") is None
+    user = res.resolve(_p("u", groups=("security",)))
+    assert user.admits_endpoint("e", provider="xai") == "access:provider"
+    assert user.admits_endpoint("e", provider="groq") is None
+
+
+def test_a_final_allow_entry_survives_a_lower_deny_and_a_plain_entry_does_not():
+    res = _res(
+        {
+            "default": {"allow": {"models": [{"id": "general", "final": True}, "ocr"]}},
+            "groups": {"g": {"deny": {"models": ["general", "ocr"]}}},
+        }
+    )
+    acc = res.resolve(_p("w", groups=("g",)))
+    assert acc.admits_model("general") and not acc.admits_model("ocr")
+
+
+def test_a_list_entry_with_final_false_is_a_plain_entry():
+    res = _res(
+        {
+            "default": {"deny": {"providers": [{"id": "xai", "final": False}]}},
+            "groups": {"g": {"allow": {"providers": ["xai"]}}},
+        }
+    )
+    assert res.resolve(_p("w", groups=("g",))).admits_endpoint("e", provider="xai") is None
+
+
+def test_path_final_and_entry_final_work_side_by_side():
+    res = _res(
+        {
+            "default": {
+                "deny": {
+                    "providers": ["openai"],
+                    "credentials": [{"id": "c1", "final": True}, "c2"],
+                },
+                "final": ["deny.providers"],
+            },
+            "groups": {"g": {"allow": {"providers": ["openai"], "credentials": ["c1", "c2"]}}},
+        }
+    )
+    acc = res.resolve(_p("w", groups=("g",)))
+    assert acc.admits_endpoint("e", provider="openai") == "access:provider"
+    assert acc.admits_endpoint("e", credential="c1") == "access:credential"
+    assert acc.admits_endpoint("e", credential="c2") is None
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"final": True},
+        {"id": "x", "final": "yes"},
+        {"id": "x", "frozen": True},
+        {"id": " ", "final": True},
+        {"id": 3},
+        ["x"],
+        3,
+    ],
+)
+def test_a_malformed_list_entry_is_refused(entry):
+    with pytest.raises(AccessError):
+        parse_access({"default": {"deny": {"credentials": [entry]}}})
 
 
 def test_single_layer_allow_beats_nonfinal_deny_and_final_deny_beats_allow():
@@ -494,3 +709,56 @@ def test_current_access_contextvar_roundtrip():
     finally:
         current_access.reset(token)
     assert current_access.get() is None
+
+
+# --- usd budgets and unpriceable traffic --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "layer, groups",
+    [
+        ({"users": {"u": {"budget": {"usd": 5.0}}}}, ()),
+        ({"default": {"budget": {"usd": 5.0, "tokens": 100}}}, ()),
+        ({"groups": {"g": {"budget": {"usd": 5.0, "final": True}}}}, ("g",)),
+        ({"fallback": {"budget": {"usd": 5.0}}}, ()),
+    ],
+)
+def test_a_usd_only_budget_refuses_an_endpoint_that_cannot_be_priced(layer, groups):
+    acc = _res(layer).resolve(_p(kind="user", groups=groups))
+    assert acc.requires_priced_endpoints
+    assert acc.admits_endpoint("e", rates=None) == "access:budget_unpriced"
+    assert acc.admits_endpoint("e", rates=Rates(1.0, 2.0)) is None
+    assert acc.admits_endpoint("e", rates=None, is_free=True) is None
+
+
+@pytest.mark.parametrize(
+    "layer",
+    [
+        {"users": {"u": {"budget": {"usd": 5.0, "requests": 100}}}},
+        {"users": {"u": {"budget": {"requests": 100}}}},
+        {"users": {"u": {"budget": {"tokens": 100}}}},
+        {"users": {"u": {"rate_limit": {"rpm": 5}}}},
+        {},
+    ],
+)
+def test_a_requests_limit_or_no_usd_budget_lets_an_unpriced_endpoint_through(layer):
+    acc = _res(layer).resolve(_p(kind="user"))
+    assert not acc.requires_priced_endpoints
+    assert acc.admits_endpoint("e", rates=None) is None
+
+
+def test_a_group_pool_in_usd_binds_even_when_the_caller_has_a_requests_budget():
+    acc = _res(
+        {
+            "groups": {"g": {"budget": {"usd": 5.0}}},
+            "users": {"u": {"budget": {"requests": 10}}},
+        }
+    ).resolve(_p(kind="user", groups=("g",)))
+    assert acc.admits_endpoint("e", rates=None) == "access:budget_unpriced"
+
+
+def test_the_price_ceiling_still_reports_first_for_an_unpriced_endpoint():
+    acc = _res(
+        {"default": {"budget": {"usd": 5.0}, "deny": {"price_over": {"output": 2.0}}}}
+    ).resolve(_p())
+    assert acc.admits_endpoint("e", rates=None) == "access:price"

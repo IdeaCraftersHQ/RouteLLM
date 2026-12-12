@@ -20,10 +20,13 @@ curl -s http://127.0.0.1:6060/health
 - **Config.** Mount it at `/etc/routellm/config.yaml`. That is the
   system layer of the config chain, the only layer whose governance keys
   (`policy:`, and endpoint governance while a policy is loaded) are
-  honoured. Files it names (`auth.keys_file`, `policy:`, `quality_from:`)
-  resolve against its directory, so mount them under `/etc/routellm/`
-  too. Credentials come from the environment (`api_key_env:` on each
-  endpoint): pass them with `-e` or `--env-file`.
+  honoured. Files it names (`auth.keys_file`, `auth.service_keys_db`,
+  `policy:`, `audit.hmac_key_file`, `quality_from:`) resolve against its
+  directory, so mount them under `/etc/routellm/` too. Writable stores
+  (`quota.path`, `cache.db_path`, `audit.path`, `service_keys_db`) need a
+  volume the `routellm` user (UID 10001) owns, mode `0700`. Credentials come
+  from the environment (`api_key_env:` on each endpoint or credential): pass
+  them with `-e` or `--env-file`.
 - **Flags.** The entrypoint is
   `python -m routellm.openai_server --host 0.0.0.0 --port 6060`, and the
   command defaults to `--routers random`. Arguments after the image name
@@ -164,6 +167,12 @@ Run one server process per container and scale by adding containers.
 state: each has its own budget and its own cooldowns, so a budget of
 `$1.00` across four workers allows up to `$4.00`.
 
+Two stores are shared by every worker on one host, because they live in
+SQLite files on local disk: the response cache (`cache.db_path`) and quota
+counters, budgets, rate windows and the spend ledger (`quota.path`). `access:`
+budgets or rate limits under `--workers > 1` refuse to start without
+`quota.path`. Replicas on different hosts share neither.
+
 The `state:` section can name a store the worker processes of one host
 share (`backend: sqlite`, see [state.md](state.md)), but no state uses it
 yet: cooldowns, breakers, budgets and session bindings are still per
@@ -196,7 +205,9 @@ The whole config is built again exactly as a start builds it: the
 layers are discovered again, layer pinning applies, every section is
 validated and the policy and reachability checks run. Files the config
 names are read again too: the `auth.keys_file` keys, the `policy:`
-file, `quality_from:`. Then:
+file, `quality_from:`. Service keys in `service_keys_db` and OIDC signing
+keys need no reload: the database is read per request and the JWKS is
+refetched after `jwks_ttl_s`. Then:
 
 - **Accepted**: the new config is swapped in at once. Requests that
   arrive afterwards run on it; a request already running, a stream
@@ -272,3 +283,9 @@ replaces it.
 
 Where the platform has no `SIGHUP` (Windows) there is no reload; the
 server starts and serves as usual.
+
+---
+
+**Next:** [access.md](access.md) to require keys before exposing the port;
+[resilience.md](resilience.md) for what happens when an upstream fails;
+[state.md](state.md) for what is and is not shared across workers. · [Docs index](README.md)

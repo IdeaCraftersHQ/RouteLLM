@@ -226,3 +226,9 @@ response as a well-formed event stream, with the class rules (`none`,
 `exact`, `both`, and no caching for a request a transform rewrites)
 applied in a second place. That is a change of its own, not part of the
 store.
+
+---
+
+**Next:** [prompt-caching.md](prompt-caching.md) for provider-side caches and cached-token
+pricing; [sessions.md](sessions.md) to keep a conversation on one endpoint. ·
+[Docs index](README.md)

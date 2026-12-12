@@ -295,11 +295,12 @@ The server is unauthenticated unless the config has an `auth:` section (see `con
 keys:
   - key_sha256: "<printf %s "$KEY" | shasum -a 256>"
     principal: team-a
+    kind: user                # required: user | service
     profile: default          # optional
     allowed_classes: [public] # optional
 ```
 
-An entry holding a clear-text key stops startup. Keys are compared in constant time and never logged. The matched caller is a `routellm.auth.Principal` on `request.state.principal` and is passed to `Controller.acompletion(principal=...)`; it is never sent upstream. Swap the static map for another source by implementing `routellm.auth.PrincipalResolver`. With auth on, widening `--host` no longer warns.
+An entry without `kind`, or holding a clear-text key, stops startup (the message names the entry and its principal). Keys are compared in constant time and never logged. The matched caller is a `routellm.auth.Principal` on `request.state.principal` and is passed to `Controller.acompletion(principal=...)`; it is never sent upstream. Swap the static map for another source by implementing `routellm.auth.PrincipalResolver`. With auth on, widening `--host` no longer warns.
 
 #### Several clients behind one key
 
@@ -309,6 +310,7 @@ A local proxy that holds one key can name its own clients per request. Opt in on
 keys:
   - key_sha256: "<sha256 of the proxy's key>"
     principal: gateway
+    kind: service                    # clients below inherit it
     profile: default                 # fallback for clients below
     allowed_classes: [public]        # fallback for clients below
     client_header: X-Route-Client    # a valid header name
@@ -1388,6 +1390,10 @@ The server does not take one config file; it discovers a chain of them and merge
 | 6 | flag | `--config <path>` | **error** |
 
 Layers 2-4 are discovered, so their absence is silence. Layers 5 and 6 were named by you, so a file that is not there is an error naming the variable or the flag. `Controller` still takes a `config` argument directly for library use.
+
+### Unknown top-level sections
+
+A top-level key must be a section the server reads (`endpoints`, `tiers`, `access`, `auth`, `quota`, ...) or the name of a registered router, whose mapping is that router's own settings. Any other key (a mistyped `acces:`) stops startup, naming the key, the file that set it and the closest known section, rather than being dropped.
 
 ### Skipping the user layer
 

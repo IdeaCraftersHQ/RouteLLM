@@ -13,12 +13,14 @@ KEYS = f"""
 keys:
   - key_sha256: "{sha(PROXY)}"
     principal: proxy
+    kind: user
     client_header: {HDR}
     clients:
       web: {{}}
       batch: {{}}
   - key_sha256: "{sha(PLAIN)}"
     principal: plain
+    kind: user
 """
 
 # `proxy/web` may send `open` and `internal`; `proxy/batch` only `open`;

@@ -323,9 +323,11 @@ def _run(
 keys:
   - key_sha256: "{sha(KEY_A)}"
     principal: team-a
+    kind: user
     allowed_classes: [public]
   - key_sha256: "{sha(KEY_B)}"
     principal: team-b
+    kind: user
 {keys_extra}
 """
         )

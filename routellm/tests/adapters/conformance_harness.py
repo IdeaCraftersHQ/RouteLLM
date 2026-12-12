@@ -62,7 +62,9 @@ class Harness:
         import hashlib
 
         digest = hashlib.sha256(KEY.encode()).hexdigest()
-        keys.write_text(f'keys:\n  - key_sha256: "{digest}"\n    principal: harness\n')
+        keys.write_text(
+            f'keys:\n  - key_sha256: "{digest}"\n    principal: harness\n    kind: user\n'
+        )
         config = workdir / "config.json"
 
         def ep(name, up):
@@ -141,7 +143,7 @@ class Harness:
                 if httpx.get(f"{self.base}/health", timeout=2).status_code == 200:
                     return
             except httpx.HTTPError:
-                time.sleep(0.3)
+                time.sleep(0.02)
         self.close()
         raise RuntimeError(f"server did not come up:\n{self.tail()}")
 

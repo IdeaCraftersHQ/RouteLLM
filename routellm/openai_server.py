@@ -33,7 +33,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from routellm import cache_sweep, telemetry
-from routellm.access import current_access
+from routellm.access import current_access, warn_undefined_groups
 from routellm.access_gate import (
     apply_access_params,
     check_addressed_model,
@@ -117,6 +117,7 @@ from routellm.server_config import (
     build_state_config,
     build_telemetry_config,
     build_transforms,
+    check_top_level_sections,
 )
 from routellm.session_affinity import opted_out
 from routellm.state import build_state_store
@@ -125,6 +126,7 @@ from routellm.stream_guard import StreamFrame, StreamGuard
 from routellm.traffic_config import build_canary_config, build_traffic_manager
 from routellm.transcription import TranscriptionError
 from routellm.transform import TransformError
+from routellm.usage_estimate import build_usage_estimation, request_text
 from routellm.video import VideoError, has_video
 from routellm.warmup import endpoint_models, warm_providers, warm_up
 
@@ -787,6 +789,7 @@ def build_runtime(
     # instead would leave the CLIs explaining a different ordering than
     # the one the server actually routes on.
     file_config = loaded.data
+    check_top_level_sections(file_config, getattr(loaded, "origins", None))
     # `--strict-registry` is the flag form of `strict_registry: true`;
     # either turns it on, and the flag cannot turn a config's on off.
     if settings.strict_registry:
@@ -912,6 +915,7 @@ def _build_rest(
             )
 
     auth = build_auth(file_config, config_origin, loaded.resolve_path)
+    warn_undefined_groups(access, auth)
     if policy is not None:
         check_policy_principals(policy, auth)
     if auth is None and settings.host not in LOOPBACK_HOSTS:
@@ -988,6 +992,9 @@ def _build_rest(
         session_affinity=session_affinity,
         state_store=store,
     )
+    # Built here so a tokenizer that cannot load (a missing `tokenizer.json`)
+    # stops startup, not the first request that needed it.
+    controller.usage_estimation = build_usage_estimation(access, endpoints, loaded.resolve_path)
     if audit is not None:
         audit.resolve = functools.partial(_endpoint_facts, controller)
 
@@ -1840,6 +1847,8 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
                 principal,
                 trail.stream_done(res) if trail is not None else None,
                 ledger=ledger,
+                input_text=request_text(request.messages),
+                input_body={"messages": request.messages, "tools": request.tools},
             )
         )
         frame = (framing or sse_framing)(res, request_id, done, path)
@@ -1855,7 +1864,14 @@ async def run_chat_completion(request: ChatCompletionRequest, http_request: Requ
             await res.aclose()
         return settled
 
-    cost = charge_response(controller, res, principal, ledger=ledger)
+    cost = charge_response(
+        controller,
+        res,
+        principal,
+        ledger=ledger,
+        input_text=request_text(request.messages),
+        input_body={"messages": request.messages, "tools": request.tools},
+    )
     body = res.model_dump()
     if path is not None:
         body["routellm"] = {"path": path, **cost}
