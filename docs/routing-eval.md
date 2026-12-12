@@ -13,7 +13,9 @@ whether the routing pays.
 - Does that beat spending the same money on a fixed split between two endpoints?
 - How far is it from the best choice per prompt, and where is it overpaying?
 
-It does not call a model, fetch anything or score a reply: the scores are in the outcome set. The
+`report` does not call a model, fetch anything or score a reply: the scores are in the outcome set.
+A set without router scores gets them from [`score-routers`](#scoring-routers), the one step that
+may call out. The
 figures are in-sample, on the recorded prompts only. They say nothing about prompts that are not
 in the set. See [Limits](#limits).
 
@@ -416,6 +418,59 @@ and fetch time if one was read (`catalog_snapshot`), the quality sidecar's path 
 config has `quality_from:` (`quality_sidecar`), how many prompts carried a recorded score for each
 router (`score_source`), and the `not_replayed` list.
 
+## Scoring routers
+
+`report` only reads the `scores` column. `score-routers` fills it: it builds the routers the
+config's tier tree reaches, through the same `Controller` a server builds, and writes each
+prompt's strong win rate (`Controller.batch_calculate_win_rate`) under the router's name. Use it
+for a set that has no router scores, or after a config change whose thresholds or tiers reach a
+router the set has no scores for.
+
+```sh
+python -m routellm.evals.routing score-routers --config config.yaml \
+  --outcomes outcomes.jsonl --out scored.jsonl
+python -m routellm.evals.routing report --config config.yaml --outcomes scored.jsonl
+```
+
+It never calls an answer model. It is the only subcommand that may reach anything else, and it
+says so on stderr before it builds a router:
+
+```
+score-routers: scoring up to 8 prompt(s) with router(s) mf, sw_ranking. This step may call the embedding endpoint 'embedding' (one call per prompt, for sw_ranking); whatever the routers download when they load (checkpoints, datasets). It never calls an answer model.
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--config FILE` | none | Config file, merged over the discovered layers, as for `report` |
+| `--outcomes FILE` | required | The set to score |
+| `--out FILE` | required | Where to write the scored set. May be the input path; the input is not touched otherwise |
+| `--tier NAME` | `default` | Entry tier; the routers are the ones its tree reaches |
+| `--router NAME` | all | Score only this router (repeatable) |
+| `--overwrite` | off | Rescore a prompt that already has a score for the router. Without it, recorded scores are kept and only missing ones are computed |
+| `--workers N` | controller default | Scoring threads; `1` is serial. Routers that cannot score in parallel are run serially whatever this says |
+
+A prompt needs text (`prompt` or `messages`) to be scored. One without it is left as it is and
+counted (`no text`); `report` then excludes it as `no router score`. With nothing left to score
+the command prints no notice and calls nothing. A router that raises stops the run with one
+`error:` line naming the router, and nothing is written. A score that is not a finite number is
+refused.
+
+What each router needs, from the code:
+
+| Router | Needs |
+|---|---|
+| `random` | Nothing. It scores each prompt with a fresh uniform draw, so a rescoring gives different numbers; its scores are not evidence about the routing |
+| `bert` | The `ml` extra (torch, transformers) and `bert.checkpoint_path`: a local directory, or a Hugging Face id that is downloaded on first load. No call after the load |
+| `causal_llm` | The `ml` extra, `causal_llm.checkpoint_path` and its base model (a Hugging Face download; large) |
+| `mf` | The `ml` extra and `mf.checkpoint_path`, and an embedding endpoint: each prompt is embedded through it |
+| `sw_ranking` | The `datasets` package, the Hugging Face battle and embedding datasets (downloaded on load), and an embedding endpoint: each prompt is embedded through it |
+| A hosted router (`requires_upstream`) | `<router>.upstream: <registry endpoint>`; each prompt is sent to that endpoint's `api_base`, with its key. No router of this kind ships in the repo; an extension registers one |
+
+The embedding endpoint is the one named `embedding` under `endpoints:`, or the one named by
+`embeddings.endpoint:`. As in a server, the run stops before scoring when an embedding router is
+reached and there is none. The routers' own settings come from the config as a server reads them
+(`bert: {checkpoint_path: ...}`).
+
 ## What the replay covers
 
 | | |
@@ -446,7 +501,7 @@ error: the config enables intents, which calls a model before the walk and is no
 ```
 
 Every router the walk reaches needs a recorded score in the outcome set, so the scores must be
-computed beforehand and stored in `scores`. When a router has none on any prompt the run stops:
+computed beforehand and stored in `scores` (see [Scoring routers](#scoring-routers)). When a router has none on any prompt the run stops:
 
 ```
 error: no recorded score for router(s): sw_ranking (level lower). Record scores for them or allow partial replay
