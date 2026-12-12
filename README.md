@@ -15,9 +15,10 @@ What it does that a plain LLM gateway does not:
 | Tiers and fitness | nested strong/weak pairs; a request needing vision, audio or tools skips sides that cannot serve it; a side may pick by tags and model facts | [Tiers](#tiers), [Capabilities](#capabilities), [Selectors](#selectors) |
 | Data governance | class mapped to treatment, reach, jurisdiction, tiers; startup refuses a tier reaching a leaf outside them; governance set only in the system config layer | [Policy file](#policy-file), [Pins](#governance-pinned-to-the-system-layer) |
 | Egress and policy routing | gates keep classes or model ids off tagged endpoints; rules pick the tier by request attributes; optional classifier | [Egress gates](#egress-gates), [Policy routing](#policy-routing), [Decision step](#decision-step) |
-| Audit log | one content-free event per request, prompt as a keyed HMAC-SHA256 digest; under a policy, a sink failure refuses the request | [Audit events](#audit-events) |
+| Audit log | one content-free event per request, prompt as a keyed HMAC-SHA256 digest, with `cost_usd` and `baseline_cost_usd` (the same tokens priced at the strong side); under a policy, a sink failure refuses the request | [Audit events](#audit-events) |
 | Reversible redaction | personal data swapped for placeholders before a non-local call and restored locally on the reply, streams included; a redaction failure refuses the request | [docs/redact.md](docs/redact.md) |
-| Resilience | per-endpoint circuit breaker; on a 429 the endpoint cools until the reset the provider stated and the next candidate answers | [Rate-limit cooldown](#rate-limit-cooldown) |
+| Session-sticky routing | requests naming a session (`X-RouteLLM-Session`) keep the endpoint, or the strongest side, an earlier turn was served at, so a conversation stops flipping models and keeps its provider prompt cache (`session_affinity:`) | [docs/sessions.md](docs/sessions.md) |
+| Resilience | per-endpoint circuit breaker; opt-in: on a 429 the endpoint cools until the reset the provider stated and the next candidate answers | [Rate-limit cooldown](#rate-limit-cooldown) |
 | Measurement | shadow calls, sampled experiments with budgets, `POST /v1/compare`, offline replay; traces scored offline into a quality sidecar selectors order on | [Comparison routing](#comparison-routing), [Measured quality](#measured-quality) |
 | Audio and video | audio transcribed, then routed as text; video turned into frames and a transcript by a local preprocessor, then routed as vision | [Transcribe-then-route](#transcribe-then-route), [Video](#video-preprocess-then-route) |
 | Pay-per-call upstreams | `pay: true` endpoints pay x402 (HTTP 402) challenges, scoped to those endpoints, under per-payment caps and a total budget | [docs/payments.md](docs/payments.md) |
@@ -275,6 +276,8 @@ python -m routellm.openai_server --config quickstart.yaml --routers mf --default
   on your own traffic with
   [Threshold Calibration](#threshold-calibration).
 
+Run it in Docker, with compose, or embed it in your own ASGI app: [docs/deploy.md](docs/deploy.md).
+
 Next: [Tiers](#tiers) for deeper trees, [Model names](#model-names) for every
 way a request can address them, [Python SDK](examples/python_sdk.md) to route
 in-process without the server,
@@ -367,13 +370,14 @@ Every chat route (`/v1/chat/completions` and the [dialects](docs/dialects.md)) r
 pipeline, in this order:
 
 1. Key, auth and loop guard (`401`, `403`, `508`), then body validation or dialect decode.
-2. Request class declared (`X-Data-Class`, `metadata`); model name parsed.
-3. Video preprocessing, then audio transcription; requirements derived.
-4. Decision step, policy routing, class entry-tier check (`403`).
-5. Route: intent tier, tier walk with capability and class checks before each router.
-6. Candidates: pick, pool, sibling. Cache lookup; shadow comparison on a miss.
-7. Per candidate: cooldown skip, KV slot, transforms, resilience, payment, upstream call.
-8. Cache store, trace, inverse transforms, decision path, audit event.
+2. Access rules resolved, request class declared (`X-Data-Class`, `metadata`), addressed model checked (`403`).
+3. Request fallbacks parsed (`400`), quota admitted (`429`, `503`); model name parsed.
+4. Video preprocessing, then audio transcription; requirements derived.
+5. Decision step, policy routing, class entry-tier check (`403`).
+6. Route: traffic rule, intent tier, tier walk with capability, class and session checks before each router.
+7. Candidates: pick, pool or group, sibling. Cache lookup; shadow comparison on a miss.
+8. Per candidate: key and cooldown skip, concurrency slot, transforms, resilience, payment, upstream call; then the request's own fallbacks.
+9. Cache store, trace, inverse transforms, cost, decision path (`x-routellm-path`), audit event.
 
 Stage by stage, with statuses, config and the streaming and sync differences:
 [docs/architecture.md](docs/architecture.md).
@@ -449,7 +453,7 @@ Names match `[A-Za-z0-9_]+`; hyphens are reserved for the model-name grammar bel
 
 Endpoint names are also the cache, resilience, and trace keys. Adopting them therefore changes existing SQLite cache keys, and entries written under the old raw model names go unread.
 
-**Pay-per-call endpoints.** An upstream that charges per request over x402 (a `402` challenge paid from a wallet, then the request retried) is reachable with `pay: true` on its endpoint, `--payment-provider x402`, and a wallet key in the environment variable `--wallet-key-env` names (default `ROUTELLM_WALLET_KEY`). Payment is limited to that endpoint's `api_base` origin and path prefix, capped per payment by `--max-payment` and the endpoint's `max_payment:`, and in total by `--payment-budget` (in memory, per process). `pay: true` endpoints are never comparison targets. Setup, limits, failure modes: [docs/payments.md](docs/payments.md).
+**Pay-per-call endpoints.** An upstream that charges per request over x402 (a `402` challenge paid from a wallet, then the request retried) is reachable with `pay: true` on its endpoint, `--payment-provider x402`, and a wallet key in the environment variable `--wallet-key-env` names (default `ROUTELLM_WALLET_PRIVATE_KEY`). Payment is limited to that endpoint's `api_base` origin and path prefix, capped per payment by `--max-payment` and the endpoint's `max_payment:`, and in total by `--payment-budget` (in memory, per process). `pay: true` endpoints are never comparison targets. Setup, limits, failure modes: [docs/payments.md](docs/payments.md).
 
 #### Governance tags
 
@@ -984,7 +988,7 @@ endpoints:
   local_server: {quality: 78, n: 50, by_area: {}}
 ```
 
-`quality_from:` is resolved **relative to the config file**, not to the working directory, so a server started from elsewhere reads the sidecar the operator wrote next to the config. By default the sidecar wins over an endpoint's own `quality:`: the measurement replaces a number someone typed once, and each endpoint whose number changes logs one INFO line with the old number, the new one and the sample count. `quality_from_override: false` flips that: an explicit `quality:` stays, the sidecar fills only endpoints that set none, and each override it declines logs one INFO line naming both numbers. A sidecar naming an endpoint the registry does not carry is a WARNING naming it, and that entry is ignored rather than failing: endpoints come and go faster than measurements do. A missing sidecar file raises `FileNotFoundError` naming the resolved path and the `quality_from` key.
+`quality_from:` is resolved **relative to the config file that sets it**, not to the working directory, so a server started from elsewhere reads the sidecar the operator wrote next to the config. By default the sidecar wins over an endpoint's own `quality:`: the measurement replaces a number someone typed once, and each endpoint whose number changes logs one INFO line with the old number, the new one and the sample count. `quality_from_override: false` flips that: an explicit `quality:` stays, the sidecar fills only endpoints that set none, and each override it declines logs one INFO line naming both numbers. A sidecar naming an endpoint the registry does not carry is a WARNING naming it, and that entry is ignored rather than failing: endpoints come and go faster than measurements do. A missing sidecar file raises `FileNotFoundError` naming the resolved path and the `quality_from` key.
 
 `--capabilities` marks each score `(measured)` or `(manual)` so the distinction is visible where the numbers are read.
 
@@ -1242,7 +1246,7 @@ policy_routing:
 
 **Effective class.** The most restrictive of the policy's `data_class`, the declared class and the decision step's class, where restrictiveness is the order of the policy file's `classes:` (least restrictive first, the order `decision.data_classes` already uses; startup fails if the two disagree). No source can lower it. Without a `decision:` section the intent is unknown and intent rules never match.
 
-**Rules.** A request addressed to a tier in `entry` goes to the tier of the first matching rule, else to `else`. Matchers are `class` (the effective class), `intent`, `modality` (`text`, `image`, `audio`) and any configured attribute; a list is any-of, a rule with several matchers needs all of them. A request addressed to any other tier is not re-routed. The depth cap and every other tier rule are unchanged.
+**Rules.** A request addressed to a tier in `entry` goes to the tier of the first matching rule, else to `else`. Matchers are `class` (the effective class), `intent`, `modality` (`text`, `image`, `audio`, `video`) and any configured attribute; a list is any-of, a rule with several matchers needs all of them. A request addressed to any other tier is not re-routed. The depth cap and every other tier rule are unchanged.
 
 **Allowed tiers.** A rule target outside the policy's `tiers` goes to its `fallback`, or is refused with `403` naming policy and tier. A tier a client addressed directly that the policy does not allow is refused (`403`), never moved. The fallback is not trusted either: it passes the checks below.
 
@@ -1275,7 +1279,7 @@ class Tokenize:                                   # routellm.transform.RequestTr
 
 `ctx` (`TransformContext`) carries the candidate's endpoint, model and reach labels, the request's effective data class and that class's policy treatment, the request id, and `shadow`. `map_text(messages, fn)` copies the messages and applies `fn` to string content, multimodal text parts, tool calls' and legacy function calls' arguments. `HoldbackRestorer(inverse, holdback)` buffers only a trailing stretch that may still become a token, so a token split across stream chunks restores; the default restorer restores each piece alone, which suits tokens that cannot split. `IdentityTransform` is the no-op default.
 
-Where it runs: at the one point every upstream call passes through, after the candidate is chosen and before the call. That is every attempt: primary, sibling fallback, pool member, retry (`completion` and `acompletion`), and the shadow and `/v1/compare` calls. A transform that raises, or returns no message list, refuses the request: no call, no fallback, a 500 `transform_failed` that names the transform, never the cause. Chain order is forward in list order, inverse in reverse.
+Where it runs: at the one point every upstream call passes through, after the candidate is chosen and before the call. That is once per candidate: primary, sibling fallback, pool member (`completion` and `acompletion`), and the shadow and `/v1/compare` calls. It runs outside the resilience layer, so a retry of the same candidate resends the call already transformed; the transform does not run again. A transform that raises, or returns no message list, refuses the request: no call, no fallback, a 500 `transform_failed` that names the transform, never the cause. Chain order is forward in list order, inverse in reverse.
 
 The reply is restored after it has been cached or traced, never before:
 
@@ -1441,9 +1445,10 @@ print(response.choices[0].message.content)
 
 ### Web UI for Intent-Based Routing
 
-You can also use our web UI to configure and test intent-based routing:
+You can also use our web UI to configure and test intent-based routing. Gradio is not a dependency of this package; install it first:
 
 ```
+pip install gradio
 python -m routellm.examples.intent_web_ui
 ```
 
@@ -1465,7 +1470,7 @@ from routellm.types import ModelPair
 intent_mappings = [
     IntentModelMapping(
         intent="coding",
-        model_pair=ModelPair(strong="gpt-4-1106-preview", weak="anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1"),
+        model_pair=ModelPair(strong="gpt-4o", weak="ollama_chat/qwen3:8b"),
         description="Coding questions",
     ),
 ]
@@ -1481,7 +1486,7 @@ detector.add_examples("coding", [
 ])
 
 # Use in your intent selector
-default_pair = ModelPair(strong="gpt-4-1106-preview", weak="anyscale/mistralai/Mixtral-8x7B-Instruct-v0.1")
+default_pair = ModelPair(strong="gpt-4o", weak="ollama_chat/qwen3:8b")
 intent_selector = IntentModelSelector(intent_mappings, default_pair, intent_detector=detector)
 ```
 
