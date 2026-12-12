@@ -328,7 +328,7 @@ def test_uvicorn_factory_serves_from_the_environment(tmp_path):
                 if proc.poll() is not None or time.monotonic() > deadline:
                     proc.kill()
                     pytest.fail(proc.stdout.read())
-                time.sleep(0.2)
+                time.sleep(0.02)
         assert health == {"status": "online"}
         models = [m["id"] for m in _get(f"{base}/v1/models")["data"]]
         assert models == ["default", "router-random-0.3"]
@@ -414,7 +414,7 @@ def test_cli_workers_exit_zero_when_stopped_after_a_clean_start(tmp_path, gatewa
                 if proc.poll() is not None or time.monotonic() > deadline:
                     proc.kill()
                     pytest.fail(proc.stdout.read())
-                time.sleep(0.2)
+                time.sleep(0.02)
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=30) == 0, proc.stdout.read()
     finally:

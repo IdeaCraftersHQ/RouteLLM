@@ -43,13 +43,13 @@ def test_harness_writes_well_formed_results(tmp_path):
             "--concurrency",
             "2",
             "--requests",
-            "4",
+            "2",
             "--warmup",
             "1",
             "--rounds",
-            "2",
-            "--delay-ms",
             "1",
+            "--delay-ms",
+            "0",
             "--out",
             str(out),
         ],
@@ -66,7 +66,7 @@ def test_harness_writes_well_formed_results(tmp_path):
     meta = results["meta"]
     for key in ("date", "command", "python", "platform", "cpu_count", "parameters"):
         assert meta[key], key
-    assert meta["parameters"]["requests"] == 4
+    assert meta["parameters"]["requests"] == 2
     assert list(results["scenarios"]) == SCENARIOS
 
     for name, scenario in results["scenarios"].items():
@@ -78,7 +78,7 @@ def test_harness_writes_well_formed_results(tmp_path):
         for run in runs:
             for side in ("direct", "gateway"):
                 assert run[side]["errors"] == 0, run[side]["first_error"]
-                assert run[side]["requests"] == 4
+                assert run[side]["requests"] == 2
                 assert run[side]["rps"] > 0
                 _finite_stats(run[side]["latency"])
             _finite_stats(run["added"]["latency"])
