@@ -10,6 +10,7 @@ widened by `ResolvedAccess`.
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Collection, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -19,7 +20,6 @@ from routellm.access_config import (
     PRICE_CEILING_FIELDS,
     RULE_DIMENSIONS,
     AccessConfig,
-    AccessError,
     BudgetSpec,
     LayerSpec,
     PriceCeiling,
@@ -27,14 +27,16 @@ from routellm.access_config import (
     parse_access,
 )
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "AccessResolver",
     "ResolvedAccess",
     "RuleState",
     "build_access",
     "check_class_ceiling",
-    "check_group_references",
     "current_access",
+    "warn_undefined_groups",
 ]
 
 _WILDCARD = "*"
@@ -480,20 +482,18 @@ def build_access(file_config: dict[str, Any] | None) -> AccessResolver | None:
     return AccessResolver(parse_access(file_config["access"], source="access:"))
 
 
-def check_group_references(resolver: AccessResolver | None, auth: Any | None) -> None:
-    """Refuse a key or OIDC mapping that names a group `access.groups` does not define.
+def warn_undefined_groups(resolver: AccessResolver | None, auth: Any | None) -> None:
+    """Warn once per group a key or OIDC mapping names that `access.groups` does not define.
 
-    A group no layer defines configures nothing: its members would fall
-    through to `fallback` as if unlisted. With `access:` on, every group
-    a static key, a trusted-proxy client, `auth.oidc.group_ids` or
-    `auth.oidc.user_groups` names must be a key of `access.groups`
-    (an empty layer, `name: {}`, declares a group that only carries
-    membership). Without `access:` nothing is checked.
-
-    Raises
-    ------
-    AccessError
-        Naming each unknown group and where it is referenced.
+    A group no layer defines configures nothing, so the resolver ignores
+    it: a caller whose groups match no defined layer resolves as one with
+    no group (`default` -> `fallback` -> identity layer), and one with
+    some defined and some undefined groups uses only the defined ones.
+    Every group a static key, a trusted-proxy client,
+    `auth.oidc.group_ids` or `auth.oidc.user_groups` names is checked
+    against the keys of `access.groups` (an empty layer, `name: {}`,
+    declares a group that only carries membership). Without `access:`
+    nothing is checked.
     """
     if resolver is None or auth is None:
         return
@@ -501,13 +501,16 @@ def check_group_references(resolver: AccessResolver | None, auth: Any | None) ->
     if refs_of is None:
         return
     defined = resolver.config.groups
-    unknown = [(where, g) for where, g in refs_of() if g not in defined]
-    if unknown:
-        listed = "; ".join(f"`{g}` ({where})" for where, g in unknown)
-        known = ", ".join(sorted(defined)) or "none"
-        raise AccessError(
-            f"access: group(s) not defined under access.groups: {listed} (defined: {known})"
-        )
+    known = ", ".join(sorted(defined)) or "none"
+    for where, group in refs_of():
+        if group not in defined:
+            logger.warning(
+                "access: group `%s` (%s) is not defined under access.groups "
+                "and is ignored (defined: %s)",
+                group,
+                where,
+                known,
+            )
 
 
 def check_class_ceiling(class_policy: Any, endpoint: Any) -> str | None:

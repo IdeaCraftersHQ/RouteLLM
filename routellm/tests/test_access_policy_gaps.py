@@ -125,7 +125,7 @@ def test_a_lower_deny_list_adds_to_the_upper_one(tmp_path):
     assert out["s"] == 403 and out["hits"] == {}
 
 
-# --- sections and names that match nothing stop startup ---------------------------------------------
+# --- unknown sections and group_order names stop startup; undefined member groups warn --------
 
 TYPO = {"acces": {"default": {"deny": {"models": ["*"]}}}}
 
@@ -160,19 +160,50 @@ def test_group_order_naming_an_unknown_group_stops_startup(tmp_path):
     assert "sales-typo" in result.stderr and "group_order" in result.stderr
 
 
+UNDEFINED_FALLBACK = {
+    "fallback": {"deny": {"models": ["gen_local"]}},
+    "groups": {"sales": {}},
+}
+GEN_BODY = 'r = post("walkin", "general"); emit({"s": r.status_code, "hits": hits()})'
+
+
 @slow
-def test_a_key_naming_a_group_no_layer_defines_stops_startup(tmp_path):
+def test_a_key_naming_an_undefined_group_starts_with_a_warning_and_takes_the_fallback(tmp_path):
+    out = access_run(
+        tmp_path,
+        GEN_BODY,
+        UNDEFINED_FALLBACK,
+        groups={"walkin": ["sales-typo"]},
+        keep_groups=True,
+    )
+    assert out["s"] == 403 and out["hits"] == {}  # fallback deny applied: no matched group
+
+
+@slow
+def test_the_startup_warning_names_the_undefined_group_and_where_it_is_used(tmp_path):
     result = access_run(
         tmp_path,
         "emit({})",
-        {"groups": {"sales": {}}},
+        UNDEFINED_FALLBACK,
         groups={"walkin": ["sales", "sales-typo"]},
         keep_groups=True,
         expect_ok=False,
     )
-    assert result.returncode != 0
+    assert result.returncode == 0, result.stderr[-2000:]
     assert "`sales-typo` (key principal `walkin`)" in result.stderr
     assert "`sales` (" not in result.stderr  # the defined group is not reported
+
+
+@slow
+def test_defined_and_undefined_groups_together_use_only_the_defined_ones(tmp_path):
+    out = access_run(
+        tmp_path,
+        GEN_BODY,
+        UNDEFINED_FALLBACK,
+        groups={"walkin": ["sales-typo", "sales"]},
+        keep_groups=True,
+    )
+    assert out["s"] == 200 and out["hits"] == {"gen_local": 1}  # sales matched: no fallback
 
 
 @slow
@@ -187,7 +218,7 @@ def test_an_empty_layer_declares_a_group_that_only_carries_membership(tmp_path):
 
 
 @slow
-def test_an_oidc_group_mapping_to_an_undefined_group_stops_startup(tmp_path):
+def test_an_oidc_mapping_to_an_undefined_group_starts_with_a_warning(tmp_path):
     from cryptography.hazmat.primitives.asymmetric import rsa
     from jwt.algorithms import RSAAlgorithm
 
@@ -197,7 +228,7 @@ def test_an_oidc_group_mapping_to_an_undefined_group_stops_startup(tmp_path):
     result = access_run(
         tmp_path,
         "emit({})",
-        {"groups": {"sales": {}}},
+        UNDEFINED_FALLBACK,
         config={
             "auth": {
                 "keys_file": str(tmp_path / "keys.yaml"),
@@ -212,8 +243,9 @@ def test_an_oidc_group_mapping_to_an_undefined_group_stops_startup(tmp_path):
         },
         expect_ok=False,
     )
-    assert result.returncode != 0
-    assert "sales-typo" in result.stderr and "interns-typo" in result.stderr
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "`sales-typo`" in result.stderr and "`interns-typo`" in result.stderr
+    assert "`sales` (" not in result.stderr
 
 
 # --- gap: layers cannot extend the catalogue ---------------------------------------------------------

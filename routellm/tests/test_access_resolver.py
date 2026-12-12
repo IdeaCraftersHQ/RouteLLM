@@ -1,5 +1,6 @@
 """Tests for the hierarchical access layer schema and resolver."""
 
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -9,8 +10,8 @@ from routellm.access import (
     ResolvedAccess,
     build_access,
     check_class_ceiling,
-    check_group_references,
     current_access,
+    warn_undefined_groups,
 )
 from routellm.access_config import (
     AccessConfig,
@@ -219,25 +220,60 @@ class _Auth:
         return self._refs
 
 
-def test_check_group_references_names_every_unknown_group_and_where_it_is_used():
+def test_warn_undefined_groups_logs_one_warning_per_name_and_does_not_raise(caplog):
     resolver = _res({"groups": {"sales": {}, "hr": {}}})
-    check_group_references(resolver, _Auth(("key principal `a`", "sales"), ("oidc", "hr")))
-    with pytest.raises(AccessError) as exc:
-        check_group_references(
+    with caplog.at_level(logging.WARNING, logger="routellm.access"):
+        warn_undefined_groups(resolver, _Auth(("key principal `a`", "sales"), ("oidc", "hr")))
+    assert caplog.records == []
+    with caplog.at_level(logging.WARNING, logger="routellm.access"):
+        warn_undefined_groups(
             resolver, _Auth(("key principal `a`", "salez"), ("oidc", "hr"), ("oidc", "ops"))
         )
-    msg = str(exc.value)
-    assert "`salez` (key principal `a`)" in msg and "`ops` (oidc)" in msg
-    assert "`hr` (" not in msg and "defined: hr, sales" in msg
+    msgs = [r.getMessage() for r in caplog.records]
+    assert len(msgs) == 2 and all(r.levelno == logging.WARNING for r in caplog.records)
+    assert "`salez`" in msgs[0] and "key principal `a`" in msgs[0]
+    assert "`ops`" in msgs[1] and "oidc" in msgs[1]
+    assert "defined: hr, sales" in msgs[0] and "ignored" in msgs[0]
 
 
-def test_check_group_references_skips_when_access_or_auth_is_off():
+def test_warn_undefined_groups_skips_when_access_or_auth_is_off(caplog):
     refs = _Auth(("key principal `a`", "nowhere"))
-    check_group_references(None, refs)
-    check_group_references(_res({}), None)
-    check_group_references(_res({}), object())  # an auth with no group references
-    with pytest.raises(AccessError):
-        check_group_references(_res({}), refs)  # access on, no group defined at all
+    with caplog.at_level(logging.WARNING, logger="routellm.access"):
+        warn_undefined_groups(None, refs)
+        warn_undefined_groups(_res({}), None)
+        warn_undefined_groups(_res({}), object())  # an auth with no group references
+    assert caplog.records == []
+    with caplog.at_level(logging.WARNING, logger="routellm.access"):
+        warn_undefined_groups(_res({}), refs)  # access on, no group defined at all
+    assert len(caplog.records) == 1
+
+
+def test_an_undefined_group_is_ignored_so_the_caller_resolves_as_ungrouped():
+    resolver = _res(
+        {
+            "fallback": {"deny": {"models": ["gen"]}},
+            "groups": {"sales": {"allow": {"models": ["gen"]}}},
+        }
+    )
+    ungrouped = resolver.resolve(_p("a"))
+    ghost = resolver.resolve(_p("a", groups=("ghost",)))
+    assert ghost.matched_groups == () == ungrouped.matched_groups
+    assert ghost.used_fallback and ungrouped.used_fallback
+    assert ghost.models == ungrouped.models
+    assert not ghost.admits_model("gen")
+
+
+def test_a_mix_of_defined_and_undefined_groups_uses_only_the_defined_ones():
+    resolver = _res(
+        {
+            "fallback": {"deny": {"models": ["gen"]}},
+            "groups": {"sales": {}},
+        }
+    )
+    mixed = resolver.resolve(_p("a", groups=("ghost", "sales")))
+    assert mixed.matched_groups == ("sales",)
+    assert not mixed.used_fallback and mixed.admits_model("gen")
+    assert not resolver.resolve(_p("a", groups=("ghost",))).admits_model("gen")
 
 
 def test_static_keys_and_oidc_report_the_groups_they_name(tmp_path):
