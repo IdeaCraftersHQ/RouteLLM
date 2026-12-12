@@ -742,11 +742,11 @@ for name, fake in fakes.items():
     config["endpoints"][name]["api_base"] = fake.base
 open(config_path, "w").write(json.dumps(config))
 
-sys.argv = ["{module}", *argv]
 import {module} as server
 from fastapi.testclient import TestClient
 
-with TestClient(server.app) as client:
+app = server.create_app(server.ServerSettings.from_args(server.parse_args(argv)))
+with TestClient(app) as client:
     r = client.post(path, json=body)
 chat = ("/api/chat", "/chat/completions")
 hit = sorted(n for n, f in fakes.items() if any(h[0].rstrip("/").endswith(chat) for h in f.hits))
