@@ -136,9 +136,13 @@ HOP_HEADER = "X-RouteLLM-Hop"
 def outbound_headers(*sources: dict[str, str] | None) -> dict[str, str]:
     """Merge header dicts for one upstream call, ending with the hop header.
 
-    Later sources win over earlier ones. The hop header is applied last
-    and replaces any variant of it (header names are case-insensitive),
-    so neither endpoint config nor a request can switch the guard off.
+    Later sources win over earlier ones, whatever the spelling of the
+    name (header names are case-insensitive: a later `Foo` replaces an
+    earlier `foo`). Callers pass the endpoint's configured headers after
+    the request's, so an operator-pinned header (a workspace or tenant id)
+    cannot be overridden by a client. The hop header is applied last and
+    replaces any variant of it, so neither endpoint config nor a request
+    can switch the guard off.
 
     Parameters
     ----------
@@ -153,7 +157,10 @@ def outbound_headers(*sources: dict[str, str] | None) -> dict[str, str]:
     merged: dict[str, str] = {}
     for source in sources:
         if source:
-            merged.update(source)
+            for name, value in source.items():
+                for existing in [k for k in merged if k.lower() == name.lower()]:
+                    del merged[existing]
+                merged[name] = value
     merged = {k: v for k, v in merged.items() if k.lower() != HOP_HEADER.lower()}
     merged[HOP_HEADER] = "1"
     return merged
@@ -2695,7 +2702,7 @@ class Controller:
                     api_base=curr_api_base,
                     api_key=curr_api_key,
                     extra_headers=outbound_headers(
-                        extra.get("extra_headers"), kwargs.get("extra_headers")
+                        kwargs.get("extra_headers"), extra.get("extra_headers")
                     ),
                     **kwargs_copy,
                 )
@@ -3131,8 +3138,8 @@ class Controller:
                     api_key=curr_api_key,
                     extra_headers=outbound_headers(
                         telemetry.inject(),
-                        extra.get("extra_headers"),
                         kwargs.get("extra_headers"),
+                        extra.get("extra_headers"),
                         extra_headers,
                     ),
                     **kwargs_copy,

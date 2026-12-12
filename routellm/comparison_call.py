@@ -249,7 +249,7 @@ class CallMixin:
         call["model"] = endpoint.model
         no_inner_retries(call)
         log_dropped(name, endpoint.model, api_base, call)
-        headers = outbound_headers(extra.get("extra_headers"), kwargs.get("extra_headers"))
+        headers = outbound_headers(kwargs.get("extra_headers"), extra.get("extra_headers"))
 
         if not measure_ttft:
             res = await acompletion(
