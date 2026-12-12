@@ -1,8 +1,8 @@
 """OpenTelemetry spans for the request pipeline, through the real app.
 
-Server cases run in a subprocess (one process serves one app)
-against local fake upstreams, with the OTLP exporter swapped for the
-SDK's in-memory one. Nothing leaves the machine.
+Server cases run in process against local fake upstreams with the OTLP
+exporter swapped for the SDK's in-memory one; fresh-interpreter
+import-isolation tests run in a subprocess. Nothing leaves the machine.
 """
 
 import json
@@ -12,7 +12,7 @@ import pytest
 from routellm.config import ConfigError
 from routellm.server_config import build_telemetry_config
 from routellm.tests import optional, test_audit_server
-from routellm.tests.test_audit_server import CANARY, KEY_A, KEY_B, _run
+from routellm.tests.test_audit_server import CANARY, KEY_A, KEY_B, _run, _run_subproc
 
 pytestmark = pytest.mark.slow
 
@@ -84,18 +84,22 @@ COST_A = 24 / 1e6
 OPEN = {"X-Data-Class": "open"}
 
 
-def _traced(monkeypatch, tmp_path, body, *, telemetry=None, insert=_MEMORY, **kwargs):
+def _traced(
+    monkeypatch, tmp_path, body, *, telemetry=None, insert=_MEMORY, subproc=False, **kwargs
+):
     """Run `body` in the app with `telemetry:` set (enabled by default)."""
     if insert is _MEMORY:
         optional.importorskip("opentelemetry.sdk", "telemetry")
-    monkeypatch.setattr(
-        test_audit_server,
-        "_PREAMBLE",
-        test_audit_server._PREAMBLE.replace(_IMPORTED, _IMPORTED + _literal(insert)),
-    )
     section = {"enabled": True, **(telemetry or {})}
     config_extra = {"telemetry": section, **kwargs.pop("config_extra", {})}
-    return _run(tmp_path, body, config_extra=config_extra, **kwargs)
+    if subproc or insert is not _MEMORY:
+        monkeypatch.setattr(
+            test_audit_server,
+            "_PREAMBLE",
+            test_audit_server._PREAMBLE.replace(_IMPORTED, _IMPORTED + _literal(insert)),
+        )
+        return _run_subproc(tmp_path, body, config_extra=config_extra, **kwargs)
+    return _run(tmp_path, body, config_extra=config_extra, setup=insert, **kwargs)
 
 
 def _post(key, headers=None, extra=""):
@@ -150,7 +154,7 @@ def test_absent_section_never_imports_opentelemetry(monkeypatch, tmp_path):
         "_PREAMBLE",
         _literal(_IMPORT_WATCH) + test_audit_server._PREAMBLE,
     )
-    out = _run(
+    out = _run_subproc(
         tmp_path,
         f"""
 h = H("{KEY_A}", **{OPEN!r})
@@ -280,7 +284,7 @@ A.mode = lambda body: "500" if len(A.hits) <= 2 else "ok"
 r = client.post("/v1/chat/completions", json=BODY, headers=H("{KEY_A}", **{OPEN!r}))
 emit({{"status": r.status_code, "spans": spans(), "metrics": "prometheus_client" in sys.modules}})
 """
-    out = _traced(monkeypatch, tmp_path, body)
+    out = _traced(monkeypatch, tmp_path, body, subproc=True)
     assert out["status"] == 200 and out["metrics"] is False
     attempts = [s["attrs"] for s in _attempts(out["spans"])]
     assert [(a["routellm.endpoint"], a["routellm.attempt.number"]) for a in attempts] == [
