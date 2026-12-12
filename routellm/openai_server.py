@@ -33,7 +33,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from routellm import cache_sweep, telemetry
-from routellm.access import check_group_references, current_access
+from routellm.access import current_access, warn_undefined_groups
 from routellm.access_gate import (
     apply_access_params,
     check_addressed_model,
@@ -914,7 +914,7 @@ def _build_rest(
             )
 
     auth = build_auth(file_config, config_origin, loaded.resolve_path)
-    check_group_references(access, auth)
+    warn_undefined_groups(access, auth)
     if policy is not None:
         check_policy_principals(policy, auth)
     if auth is None and settings.host not in LOOPBACK_HOSTS:

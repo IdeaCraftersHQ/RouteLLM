@@ -390,8 +390,8 @@ def access_run(
 
     The class policy gives classes A and C to every key principal; `access`
     narrows from there. `config` adds top-level keys (`auth`, `quota`, ...).
-    A key names only the `groups` the section defines, since startup refuses
-    any other; `keep_groups=True` hands them all to the keys.
+    A key is given only the `groups` the section defines, so a test is not
+    muddied by an undefined name; `keep_groups=True` hands them all to the keys.
     """
     if groups and not keep_groups:
         defined = set((access or {}).get("groups") or ())
