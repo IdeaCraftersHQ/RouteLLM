@@ -7,6 +7,7 @@ and `routellm.openai_server` so each host module stays small and focused.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -20,6 +21,7 @@ from routellm.quota_store import period_key
 from routellm.targets import EndpointKey
 
 __all__ = [
+    "PATH_HEADER",
     "STANDARD_CHAT_PARAMS",
     "apply_access_params",
     "attach_credential_hidden_params",
@@ -27,11 +29,21 @@ __all__ = [
     "endpoint_access_denial",
     "estimate_request_tokens",
     "make_key_allowed",
+    "path_header",
     "record_compare_spend",
     "resolve_request_access",
 ]
 
 logger = logging.getLogger(__name__)
+
+#: Response header carrying the compact JSON routing decision path on routed HTTP endpoints.
+PATH_HEADER = "x-routellm-path"
+
+
+def path_header(path: Any) -> dict[str, str]:
+    """Return `{x-routellm-path: <compact JSON>}` when `path` is non-empty."""
+    return {PATH_HEADER: json.dumps(path, separators=(",", ":"))} if path else {}
+
 
 #: Standard OpenAI/chat kwargs passed at top level; all other `access.params` go to `extra_body`.
 STANDARD_CHAT_PARAMS: frozenset[str] = frozenset(

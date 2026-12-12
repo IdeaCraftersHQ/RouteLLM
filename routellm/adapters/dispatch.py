@@ -20,15 +20,13 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 
+from routellm.access_gate import PATH_HEADER, path_header
 from routellm.adapters.base import CHAT, EMBEDDINGS, Adapter, AdapterRefusal, Call, Reply, Route
 from routellm.audit_http import Trail, settle
 from routellm.auth import ClientNotListed
 from routellm.stream_guard import StreamFrame, StreamGuard
 
 logger = logging.getLogger(__name__)
-
-#: Carries the routing decision on every adapter response, streamed or not.
-PATH_HEADER = "x-routellm-path"
 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _HEADER_VALUE = re.compile(r"[\x20-\x7e]*")
@@ -196,9 +194,7 @@ def _framing(call: Call, extra: dict[str, str] | None = None):
     adapter = call.adapter
 
     def framing(res, request_id, done, path) -> StreamFrame:
-        headers = dict(extra or {})
-        if path:
-            headers[PATH_HEADER] = json.dumps(path, separators=(",", ":"))
+        headers = {**(extra or {}), **path_header(path)}
         content = _stream(adapter, call, res, request_id, done)
         return StreamFrame(content, adapter.stream_media_type(call), headers)
 
@@ -254,6 +250,5 @@ def _reshape(adapter: Adapter, call: Call, response: Response, encode) -> Respon
     if status != 200:
         return _reply(adapter.encode_error(status, error_info(status, body), call), status, extra)
     path = (body.get("routellm") or {}).get("path")
-    if path:
-        extra[PATH_HEADER] = json.dumps(path, separators=(",", ":"))
+    extra.update(path_header(path))
     return _reply(encode(body, call), 200, extra)
