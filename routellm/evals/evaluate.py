@@ -20,6 +20,10 @@ from routellm.routers.routers import ROUTER_CLS
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
+# `np.trapz` became `np.trapezoid` in NumPy 2.0 and the old name was
+# later removed; NumPy 1.x has only the old one.
+_trapezoid = getattr(np, "trapezoid", None) or np.trapz
+
 
 def generate_results(
     df_router_result, benchmark, benchmark_name, routed_pair, output, plot_optimal=False
@@ -99,7 +103,7 @@ def generate_results(
         df_per_method = df_router_result[df_router_result["method"] == row["method"]].sort_values(
             by=["strong_percentage"]
         )
-        return np.trapz(df_per_method["accuracy"], df_per_method["strong_percentage"] / 100)
+        return _trapezoid(df_per_method["accuracy"], df_per_method["strong_percentage"] / 100)
 
     def apgr_metric(row):
         df_per_method = df_router_result[df_router_result["method"] == row["method"]].sort_values(
@@ -108,11 +112,11 @@ def generate_results(
 
         weak_auc = np.zeros([len(df_per_method)], dtype=float)
         weak_auc.fill(weak_accuracy)
-        weak_auc = np.trapz(weak_auc, df_per_method["strong_percentage"] / 100)
+        weak_auc = _trapezoid(weak_auc, df_per_method["strong_percentage"] / 100)
 
         strong_auc = np.zeros([len(df_per_method)], dtype=float)
         strong_auc.fill(strong_accuracy)
-        strong_auc = np.trapz(strong_auc, df_per_method["strong_percentage"] / 100)
+        strong_auc = _trapezoid(strong_auc, df_per_method["strong_percentage"] / 100)
 
         return (row["AUC"] - weak_auc) / (strong_auc - weak_auc)
 
@@ -265,6 +269,6 @@ if __name__ == "__main__":
         all_results,
         benchmark,
         args.benchmark,
-        controller.model_pair.strong,
+        controller.model_pair,
         args.output,
     )
