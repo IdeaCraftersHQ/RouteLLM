@@ -25,6 +25,7 @@ need; come back for the next layer later.
 | [access.md](access.md) | Caller identity (static keys, service keys, OIDC), provider credentials, per-group rules |
 | [quotas.md](quotas.md) | Budgets, rate limits, spend reports, what a refused caller sees |
 | [redact.md](redact.md) | Personal data or secrets in prompts: detect, block or redact before cloud egress |
+| [payments.md](payments.md) | An upstream charges per call over x402: wallet, per-payment caps, total budget |
 
 ## 4. Keep it up
 
@@ -53,6 +54,7 @@ need; come back for the next layer later.
 | [tracing.md](tracing.md) | OpenTelemetry spans per request and upstream attempt |
 | [performance.md](performance.md) | What the gateway adds to latency and CPU, and how it was measured |
 | [state.md](state.md) | What is per process, what is shared across workers, and the `state:` store |
+| [architecture.md](architecture.md) | Every stage a request passes, in order, with what can refuse it and the status |
 
 ## 7. Extend it
 
