@@ -31,6 +31,7 @@ import yaml
 
 from routellm.config import ConfigError, load_config
 from routellm.evals.outcomes import OutcomeError, OutcomeSet, parse_outcomes
+from routellm.evals.routing_import import add_import_parser, run_import
 from routellm.evals.routing_render import dump_json, render_text
 from routellm.evals.routing_replay import (
     ReplayConfig,
@@ -105,6 +106,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     rep.add_argument("--gate", choices=("beats-mix",), default=None, help="exit 1 if it does not")
     rep.add_argument("--stamp", action="store_true", help="add a timestamp to the report")
+    add_import_parser(sub)
     return parser
 
 
@@ -263,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run the CLI and return its exit code."""
     args = _parser().parse_args(argv)
     try:
-        return _report(args)
+        return run_import(args) if args.command == "import" else _report(args)
     except (_Refused, ConfigError, OutcomeError, ReplayError, ValueError, OSError) as exc:
         print(f"error: {_one_line(exc)}", file=sys.stderr)
         return 2
