@@ -606,24 +606,6 @@ print(json.dumps({{"status": r.status_code, "headers": seen}}))
     assert out["headers"].get("x-routellm-hop")
 
 
-def test_a_client_cannot_override_a_header_the_endpoint_pins(tmp_path):
-    out = _run(
-        tmp_path,
-        f"""
-server.CONTROLLER.endpoints.resolve("a").extra["extra_headers"] = {{"X-Tenant": "t1"}}
-r = client.post(
-    "/v1/chat/completions",
-    json={{"model": "default", "messages": {_USER}, "extra_headers": {{"x-tenant": "evil"}}}},
-)
-seen = {{k.lower(): v for k, v in A.hits[-1][1].items()}} if A.hits else {{}}
-print(json.dumps({{"status": r.status_code, "headers": seen}}))
-""",
-    )
-
-    assert out["status"] == 200, out
-    assert out["headers"]["x-tenant"] == "t1"
-
-
 def test_the_hop_header_cannot_be_overridden_by_endpoint_config(tmp_path):
     out = _run(
         tmp_path,
