@@ -26,14 +26,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/workflows/tests.yml
+          cache-suffix: base
+
       - name: Install
-        run: python -m pip install -e ".[dev,serve]"
+        run: uv pip install --system -e ".[dev,serve]"
 
       - name: Test
-        run: python -m pytest routellm/tests -q -rs
+        run: python -m pytest -n auto --dist loadfile routellm/tests -q -rs
 
   # The optional `pairing`, `metrics`, `telemetry` and `fit` extras
-  # installed: their tests run, not skip.
+  # installed: their target test modules run, not skip.
   pairing:
     runs-on: ubuntu-latest
     steps:
@@ -43,13 +52,41 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/workflows/tests.yml
+          cache-suffix: pairing
+
       - name: Install
-        run: python -m pip install -e ".[dev,serve,pairing,metrics,telemetry,fit]"
+        run: uv pip install --system -e ".[dev,serve,pairing,metrics,telemetry,fit]"
 
       - name: Test
         env:
           ROUTELLM_REQUIRE: pairing,metrics,telemetry,fit
-        run: python -m pytest routellm/tests -q -rs
+        run: >
+          python -m pytest -n auto --dist loadfile
+          routellm/tests/test_pairing.py
+          routellm/tests/test_capability_selectors.py
+          routellm/tests/test_capability_surfaces.py
+          routellm/tests/test_access_budgets_rates.py
+          routellm/tests/test_quality_*.py
+          routellm/tests/test_metrics.py
+          routellm/tests/test_telemetry.py
+          routellm/tests/test_endpoint_concurrency_signals.py
+          routellm/tests/test_endpoint_keys_server.py
+          routellm/tests/test_embeddings_server.py
+          routellm/tests/test_router_offload.py
+          routellm/tests/test_router_score_type.py
+          routellm/tests/test_ttft_cutoff.py
+          routellm/tests/test_chat_unsupported_params.py
+          routellm/tests/test_quota_server.py
+          routellm/tests/test_request_fallbacks.py
+          routellm/tests/test_optional_groups.py
+          -q -rs
 
   # The two ends of the litellm range `pyproject.toml` declares: the
   # oldest version verified, and the newest the range allows (capped
@@ -79,10 +116,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/workflows/tests.yml
+          cache-suffix: litellm-${{ matrix.name }}
+
       - name: Install
-        run: |
-          python -m pip install -e ".[dev,serve,pairing,metrics,telemetry]"
-          python -m pip install "${{ matrix.litellm }}"
+        run: uv pip install --system -e ".[dev,serve,pairing,metrics,telemetry]" "${{ matrix.litellm }}"
 
       - name: Show resolved litellm
         run: python -m pip show litellm
@@ -108,7 +152,7 @@ jobs:
         env:
           XRR_BIN: ${{ runner.temp }}/xrr
           ROUTELLM_REQUIRE: xrr,pairing,metrics,telemetry
-        run: python -m pytest routellm/tests -q -rs
+        run: python -m pytest -n auto --dist loadfile routellm/tests -q -rs
 
   # The lower ends of the fastapi, starlette and uvicorn ranges
   # `pyproject.toml` declares, installed together. The other jobs
@@ -123,16 +167,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/workflows/tests.yml
+          cache-suffix: serve-oldest
+
       - name: Install
-        run: |
-          python -m pip install -e ".[dev,serve]"
-          python -m pip install "fastapi==0.133.0" "starlette==1.9.0" "uvicorn==0.50.0"
+        run: uv pip install --system -e ".[dev,serve]" "fastapi==0.133.0" "starlette==1.9.0" "uvicorn==0.50.0"
 
       - name: Show resolved server stack
         run: python -m pip show fastapi starlette uvicorn
 
       - name: Test
-        run: python -m pytest routellm/tests -q -rs
+        run: python -m pytest -n auto --dist loadfile routellm/tests -q -rs
 
   # Recall, leak and re-identification harness, pattern engine: gates the
   # redact treatment (docs/redact.md). The presidio engine needs the
@@ -146,8 +197,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/workflows/tests.yml
+          cache-suffix: base
+
       - name: Install
-        run: python -m pip install -e ".[dev,serve]"
+        run: uv pip install --system -e ".[dev,serve]"
 
       - name: Harness
         run: >
@@ -174,8 +234,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/workflows/tests.yml
+          cache-suffix: adapters
+
       - name: Install
-        run: python -m pip install -e ".[dev,serve,adapter-sdks]"
+        run: uv pip install --system -e ".[dev,serve,adapter-sdks]"
 
       - name: Test
         env:
@@ -194,8 +263,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/workflows/tests.yml
+          cache-suffix: state
+
       - name: Install
-        run: python -m pip install -e ".[dev,serve,state]"
+        run: uv pip install --system -e ".[dev,serve,state]"
 
       - name: Test
         env:
@@ -215,10 +293,18 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/workflows/tests.yml
+          cache-suffix: redact
+
       - name: Install
         run: |
-          python -m pip install -e ".[dev,serve,redact,redact-encrypt]"
-          python -m pip install \
+          uv pip install --system -e ".[dev,serve,redact,redact-encrypt]" \
             "https://github.com/explosion/spacy-models/releases/download/fr_core_news_lg-3.8.0/fr_core_news_lg-3.8.0-py3-none-any.whl" \
             "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl"
 
@@ -227,10 +313,10 @@ jobs:
           ROUTELLM_REQUIRE: redact,redact-encrypt
         run: python -m pytest routellm/tests/test_redact_*.py -q -rs
 
-  # The `ml` extra, with a CPU-only torch from the PyTorch index (the
-  # PyPI wheel for Linux pulls the CUDA libraries). The torch range is
-  # the one `pyproject.toml` declares; a change there must change it
-  # here. Runs the whole suite so every test gated on the ML stack runs.
+  # The `ml` extra, with CPU-only torch via uv's `--torch-backend cpu`
+  # (the PyPI wheel for Linux pulls the CUDA libraries). The torch range
+  # is the one `pyproject.toml` declares; a change there must change it
+  # here. Runs the ML and router-gated test modules.
   ml:
     runs-on: ubuntu-latest
     steps:
@@ -240,12 +326,29 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/workflows/tests.yml
+          cache-suffix: ml
+
       - name: Install
-        run: |
-          python -m pip install "torch>=2.13.0,!=2.14.*,<2.16" --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e ".[dev,serve,ml]"
+        run: uv pip install --system --torch-backend cpu "torch>=2.13.0,!=2.14.*,<2.16" -e ".[dev,serve,ml]"
 
       - name: Test
         env:
           ROUTELLM_REQUIRE: ml
-        run: python -m pytest routellm/tests -q -rs
+        run: >
+          python -m pytest
+          routellm/tests/test_router_embeddings.py
+          routellm/tests/test_lazy_imports.py
+          routellm/tests/test_router_registry.py
+          routellm/tests/test_random_router.py
+          routellm/tests/test_router_offload.py
+          routellm/tests/test_router_score_type.py
+          routellm/tests/test_batch_calculate_win_rate.py
+          routellm/tests/test_batch_win_rate.py
+          -q -rs
