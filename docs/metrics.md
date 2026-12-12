@@ -25,7 +25,8 @@ names the extra to install. In the container image, build with
 `--build-arg EXTRAS=serve,metrics`.
 
 The scrape is authenticated like every other route: with an `auth:`
-section, Prometheus must send a bearer key the keys file knows. Without
+section, Prometheus must send a bearer credential `auth:` accepts (a static
+key, or a service key from `python -m routellm.admin keys issue`). Without
 one, anyone who can reach the port can read the metrics.
 
 ## Scrape config
@@ -41,7 +42,7 @@ scrape_configs:
       - targets: ["routellm:6060"]
 ```
 
-Give the scraper its own key and principal, so its access can be audited
+Give the scraper its own service key, so its access can be audited
 and revoked on its own. Scrapes are not counted as requests.
 
 ## Metrics
@@ -70,7 +71,7 @@ served `/v1/models` are not counted.
 | `routellm_output_tokens_total` | counter | `endpoint` | Completion tokens the upstreams reported |
 | `routellm_cost_usd_total` | counter | `endpoint` | List-price cost of priced requests, USD (a cache hit costs 0) |
 | `routellm_unpriced_requests_total` | counter | `endpoint` | Requests whose cost is unknown (no price, or no usage reported) |
-| `routellm_quota_refusals_total` | counter | `reason` | Requests refused by a principal's quota: `rate`, `budget`, `unavailable` (see [quotas.md](quotas.md)) |
+| `routellm_quota_refusals_total` | counter | `reason` | Requests refused by a quota: `rate`, `budget`, `group_budget`, `unavailable` (see [quotas.md](quotas.md)) |
 | `routellm_circuit_breaker_state` | gauge | `endpoint`, `state` | 1 for the breaker's state (`closed`, `open`, `half_open`), 0 for the others |
 | `routellm_endpoint_cooling` | gauge | `endpoint` | 1 while the endpoint is rate-limit cooling |
 | `routellm_cooling_endpoints` | gauge | | Endpoints cooling now |
@@ -123,3 +124,9 @@ across targets. Counters start from zero when a process restarts.
 
 The cost ledger belongs to the app, like the registry: each app keeps its
 own, built at startup, so its series count that app's requests only.
+Per-principal and per-group spend is not a metric (no principal is ever a
+label); read it with `python -m routellm.admin report` ([quotas.md](quotas.md)).
+
+---
+
+**Next:** [tracing.md](tracing.md) to follow one request end to end. · [Docs index](README.md)

@@ -23,21 +23,34 @@ endpoints:
       - {api_key_env: OPENAI_KEY_A, weight: 3}
       - {api_key_env: OPENAI_KEY_B}              # weight defaults to 1
       - {name: azure, api_key_env: AZURE_KEY, api_base: https://example.invalid/v1}
+      - {credential: openai/prod}                # a unit from top-level `credentials:`
+```
+
+Shorthand when every key is a named credential (see [access.md](access.md)):
+
+```yaml
+endpoints:
+  cloud:
+    model: openai/gpt-4o
+    tags: [cloud]
+    credentials: [openai/prod, openai/sandbox]   # expands to keys: [{credential: ...}, ...]
 ```
 
 Each entry takes exactly these fields; anything else fails the load:
 
 | Field | Meaning |
 |-------|---------|
-| `api_key_env` | Name of the environment variable holding the key, read at call time. Required. |
-| `name` | What the key is called wherever it is recorded. Defaults to `api_key_env` (a variable name is not a secret). `[A-Za-z0-9_]+`, unique within the endpoint. |
+| `api_key_env` | Name of the environment variable holding the key, read at call time. One of `api_key_env` or `credential` is required. |
+| `credential` | ID of a unit under top-level `credentials:`; its `api_key_env`, `api_base`, provider and tags apply. |
+| `name` | What the key is called wherever it is recorded. Defaults to `api_key_env`, or a sanitized form of the credential ID (neither is a secret). `[A-Za-z0-9_]+`, unique within the endpoint. |
 | `weight` | Positive number, default 1: the key's share of the first pick. |
 | `api_base` | Base URL for calls made with this key; the endpoint's otherwise. |
+| `provider`, `tags` | Facts `access:` rules match on (`allow.providers`, `allow.credentials`); keys an `access:` rule denies are dropped before the draw. |
 
 Rules checked at load:
 
-- `keys` and a top-level `api_key_env` on the same endpoint is an error
-  naming both. List every credential under `keys`.
+- `keys`, `credentials`, `credential` and a top-level `api_key_env` on the same endpoint are
+  mutually exclusive; the error names both. List every credential one way.
 - The list may not be empty, and names may not repeat.
 - A per-key `api_base` is held to the same rules as the endpoint's:
   - On an endpoint tagged `local`, every key's base (its own, else the
@@ -173,7 +186,7 @@ steered back to that member.
 ## Limits
 
 - State is per process: cooldowns, breakers and session bindings are
-  not shared between workers and are lost on restart.
+  not shared between workers and are lost on restart (see [state.md](state.md)).
 - The draw is independent per request; there is no round-robin or
   smoothing across requests.
 - The cost baseline (what the strong side would have cost) is not
@@ -188,3 +201,8 @@ endpoint's model, base and key, and carries no cooldown or breaker of
 its own per target. `keys:` and `groups:` are the config-file way to do
 the same and are aware of cooldown, breakers, class checks and audit;
 do not register a balancer under an endpoint that also lists `keys:`.
+
+---
+
+**Next:** [traffic.md](traffic.md) to route by rule or canary; [sessions.md](sessions.md) to keep
+a conversation on one key or member. · [Docs index](README.md)

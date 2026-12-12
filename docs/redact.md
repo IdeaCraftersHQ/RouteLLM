@@ -1,4 +1,17 @@
-# PII analysis
+# PII and secrets: detect, redact, block
+
+Three layers, each usable without the next:
+
+1. **Detect** personal data and credentials in text: the Python API below
+   ([Categories](#categories), [Secrets](#secrets)).
+2. **Classify** requests by what they carry, so a policy can keep them local or refuse them:
+   a `decision:` recognizer of `type: secrets` or `regex` ([Secrets](#secrets); policy classes
+   in the [README](../README.md)).
+3. **Redact** before cloud egress and restore locally: a policy class with
+   `treatment: redact` ([The redact treatment](#the-redact-treatment)), proved by
+   [the harness](#the-harness) before startup accepts it.
+
+## Detecting personal data
 
 `routellm.redact` finds personal data in a message and reports where.
 It runs in-process and offline.
@@ -260,7 +273,8 @@ redactor.restore(model_reply, mapping_id, ctx)
   `Jean` and `jean` are two values and each restores as written.
 - Scope: one request by default. Numbers are never reused for a
   principal, so two requests cannot be linked through their placeholders.
-  `Redactor(..., stable_across_requests=True)` scopes to the conversation
+  `Redactor(..., stable_across_requests=True)` (Python API only; the server's
+  `redact:` section refuses the key) scopes to the conversation
   (`RedactContext.conversation_id` required): the same value keeps its
   placeholder for as long as the mapping lives.
 - Text already shaped like a placeholder (`[[PERSON_1]]`, `[[ person_1 ]]`)
@@ -369,13 +383,19 @@ policy that lets a redact class leave the host with no `redact:` section
 stops the server at startup; a request that reaches a non-local leaf
 without a redactor is refused at the call.
 
-**Auxiliary calls.** The transform rewrites the main call only. Every
-other call that carries request content (hosted and embedding routers,
-the semantic cache's embedding, the intent detector, the comparison
+**Auxiliary and non-chat calls.** The transform rewrites the main chat call
+only. Every other call that carries request content (hosted and embedding
+routers, the semantic cache's embedding, the intent detector, the comparison
 judge, the decision classifier) is local-only for a redact class: its
 endpoint must have only the `local` reach label, else it is skipped
 (`redact:<class>:aux_not_local`) and, for the decision classifier,
-startup fails. A redact class takes no part in the semantic cache.
+startup fails. The non-chat routes (`/v1/embeddings` and the dialect embed
+routes, `/v1/images/generations`, `/v1/images/edits`,
+`/v1/audio/transcriptions`, `/v1/audio/speech`, `/v1/ocr`) follow the same
+rule and refuse a non-local endpoint with `403`
+(`redact:<class>:aux_not_local`); image edits, transcription and OCR also
+refuse a `block` class off the host (`block:<class>:aux_not_local`). A redact
+class takes no part in the semantic cache.
 
 **At rest.**
 
@@ -404,7 +424,7 @@ field added upstream never leaves the host unseen; an unset one (`null`,
 | `prediction` (prefill) | redacted |
 | `tool_choice`, `function_call` | kept (a keyword, or a function name checked as above) |
 | `stream_options` | kept (`include_usage` only) |
-| `model`, `stream`, `temperature`, `top_p`, `n`, `max_tokens`, `max_completion_tokens`, `seed`, `stop`, `top_k`, `presence_penalty`, `frequency_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `parallel_tool_calls`, `reasoning_effort`, `extra_headers`, `timeout` | allowed as sent |
+| `model`, `stream`, `temperature`, `top_p`, `n`, `max_tokens`, `max_completion_tokens`, `seed`, `stop`, `top_k`, `presence_penalty`, `frequency_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `parallel_tool_calls`, `reasoning_effort`, `extra_headers`, `timeout`, `cache_slot`, `x_colibri_ignore_leading_stop` | allowed as sent |
 | `audio`, `web_search_options`, a tool that is not a function, a `response_format` that is not text, `json_object` or `json_schema` | refused |
 | any other field | refused |
 
@@ -540,3 +560,9 @@ file, not this code. If its terms do not suit your distribution, point
   number-led capitalised phrase ending in a street word (`2024 Capital
   Drive`) is flagged. Addresses beyond that rely on the NER location tag.
 - Ten bare digits are a phone number only after a cue word.
+
+---
+
+**Next:** [prompt-caching.md](prompt-caching.md#redaction) for redaction and provider
+caches; [Business deployment runbook](runbooks/business-deployment.md) for a full setup. ·
+[Docs index](README.md)

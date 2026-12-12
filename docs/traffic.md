@@ -107,7 +107,7 @@ around the policy.
 
 | Where | Rule | Canary |
 |-------|------|--------|
-| Decision path (single flat entry for a rule; last entry for the canary) | `pair_from: traffic_rule`, `traffic_rule: <name or index>` | `canary: <endpoint>` |
+| Decision path and `x-routellm-path` header (single flat entry for a rule; last entry for the canary) | `pair_from: traffic_rule`, `traffic_rule: <name or index>` | `canary: <endpoint>` |
 | Audit event, `routing` | `pair_from`, `traffic_rule` | `canary` |
 | Trace (`traces:`) | the path above | the path above, and `routellm.is_canary` when the canary answered |
 | Request span (`telemetry:`) | `routellm.pair_from`, `routellm.traffic_rule` | `routellm.canary` |
@@ -126,7 +126,14 @@ controller = Controller(
     routers=["mf"],
     endpoints=registry,
     traffic_manager=TrafficManager(
-        rules=[TrafficRule(name="refactor", pattern="refactor", strong_model="cloud_strong", weak_model="local_glm")]
+        rules=[
+            TrafficRule(
+                name="refactor",
+                pattern="refactor",
+                strong_model="cloud_strong",
+                weak_model="local_glm",
+            )
+        ]
     ),
     quality_manager=QualityManager(
         canary_config=CanaryConfig(enabled=True, canary_model="local_glm", weight=0.05)
@@ -149,3 +156,9 @@ What the config file cannot express:
 - **Load balancers.** `TrafficManager(load_balancers=...)` has no config
   form; weighted endpoint `groups:` cover the same need (see
   [keys-and-groups.md](keys-and-groups.md)).
+
+---
+
+**Next:** [sessions.md](sessions.md) to keep conversations on one endpoint;
+[Traces to quality runbook](runbooks/traces-to-quality.md) to score canary answers. ·
+[Docs index](README.md)

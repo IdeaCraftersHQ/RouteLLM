@@ -43,6 +43,9 @@ operation is atomic across tasks and threads.
 
 With `--workers N` or several replicas, every limit held in memory is
 per process (see "One process, one app" in [deploy.md](deploy.md)).
+The response cache (`cache.db_path`) and quota counters (`quota.path`) are
+not `state:` keys: each has its own SQLite file that every worker on the host
+already shares ([cache.md](cache.md), [quotas.md](quotas.md)).
 
 An endpoint's `max_concurrency` slots are not part of this design and
 stay in each process whatever the backend: sharing them needs leases
@@ -156,3 +159,9 @@ The memory backend does not fail while the process runs. The sqlite
 backend fails when its file cannot be read or written, or when another
 process holds the write lock for longer than three quarters of
 `timeout_ms`.
+
+---
+
+**Next:** [deploy.md](deploy.md#one-process-one-app) to size workers and replicas;
+[adapters.md](adapters.md) to extend the gateway with a new client dialect. ·
+[Docs index](README.md)

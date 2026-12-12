@@ -107,9 +107,11 @@ A redacted request goes upstream with placeholders (`[[PERSON_1]]`) in place
 of personal data. By default a placeholder's number is never reused for the
 same principal, so the same prefix redacts to different text on every
 request: a provider cache built on one request is missed by the next as soon
-as the prefix holds anything the redactor replaces. With
-`stable_across_requests` the same value keeps the same placeholder within a
-conversation, so a prefix that stays the same within it stays cacheable.
+as the prefix holds anything the redactor replaces. The Python
+`Redactor(..., stable_across_requests=True)` keeps one placeholder per value
+within a conversation; the server's `redact:` section does not accept that key
+yet (a startup error), so server-redacted requests always use per-request
+placeholders.
 
 A caller's markers are forwarded under redaction as above. `auto_inject`
 never adds one to a request whose class has the `redact` treatment: the
@@ -130,6 +132,7 @@ echo the stored response's usage and the event says `cache: hit`.
 The counts the provider reports are read from litellm's usage: reads from
 `prompt_tokens_details.cached_tokens` (else `cache_read_input_tokens`),
 writes from `prompt_tokens_details.cache_write_tokens` (else
+`prompt_tokens_details.cache_creation_tokens`, else
 `cache_creation_input_tokens`). Each is null when the provider reported
 none, 0 when it reported zero. Both are already counted inside
 `prompt_tokens`.
@@ -139,6 +142,9 @@ none, 0 when it reported zero. Both are already counted inside
 | Audit event, next to `tokens_in` / `tokens_out` (non-streamed `complete` event, and a stream's `outcome` event; null on its `decision` event) | `cache_read_tokens`, `cache_write_tokens` |
 | Trace record, `routellm` block next to `cost_usd` | `cache_read_tokens`, `cache_write_tokens` |
 | Anthropic Messages / Bedrock InvokeModel answers | `usage.cache_read_input_tokens`, `usage.cache_creation_input_tokens` (input tokens exclude both) |
+| Bedrock Converse answers | `usage.cacheReadInputTokens` (`usage.inputTokens` excludes it) |
+| OpenAI Responses answers | `usage.input_tokens_details.cached_tokens` |
+| Cohere v2 Chat answers | `usage.cached_tokens`, when reported |
 | `/v1/chat/completions` answers | the usage litellm returns, unchanged |
 
 The gateway asks every streamed call for usage
@@ -159,7 +165,13 @@ rates (USD per 1M tokens):
 Each side uses its own endpoint's rates: the endpoint that served for
 `cost_usd`, the baseline endpoint for `baseline_cost_usd`. The same holds
 for a stream (priced from the usage of its final chunk), the trace record,
-comparison calls, the cost ledger and quota budgets.
+comparison calls, the cost ledger, the spend ledger and quota budgets.
+
+With `access:` (`on_missing_usage: estimate`, the default), an upstream that
+omits `prompt_tokens` or `completion_tokens` has the missing side estimated
+(see [access.md](access.md#missing-usage-on_missing_usage-usage_estimator)).
+Cache counts are never estimated: reported ones keep their rates, and an
+estimated `prompt_tokens` has no cache split, so all of it is priced at `input`.
 
 Where the rates come from:
 
@@ -196,3 +208,8 @@ the prompt total; OpenAI-compatible servers report `cached_tokens` as part of
 `prompt_tokens`). A provider whose reads plus writes exceed `prompt_tokens`
 reported them beside it; the whole of `prompt_tokens` is then priced as
 uncached input and the reads and writes on top, never a negative count.
+
+---
+
+**Next:** [Traces to quality runbook](runbooks/traces-to-quality.md) to route on measured
+quality; [metrics.md](metrics.md) to watch cost. · [Docs index](README.md)
