@@ -29,7 +29,7 @@ state:
 |---|---|---|
 | `backend` | `memory` | Which backend holds the state: `memory` or `sqlite`. An unknown name stops startup and lists the known ones. A backend whose package is not installed stops startup and names the extra to install. |
 | `prefix` | `routellm/` | Namespace for every key, so several gateways can share one backend without seeing each other's state. |
-| `timeout_ms` | `50` | A call that takes longer fails as if the store were down. Positive. For `sqlite`, three quarters of it is how long a call waits for another process's write lock. |
+| `timeout_ms` | `50` | A call that takes longer fails as if the store were down. Positive. For `sqlite`, three quarters of it is how long a call waits for another process's write lock; see [the limit for fail-closed state](#how-often-it-refuses-and-the-limit-for-fail-closed-state) before relying on it for money or privacy state. |
 | `refresh_ms` | `1000` | How stale a local copy of shared state may get before it is read again. Positive. |
 | `path` | none | The file of a file-backed backend (`sqlite`): required by such a backend and refused by any other, so it cannot look like persistence that is not there. A relative path resolves against the config file that sets it. The file is created `0600` in a `0700` directory; a symlink, or a directory or file that others can read, stops startup. |
 
@@ -101,6 +101,59 @@ lock at the last moment) fails for its caller but may still apply
 afterwards, as with any store behind a timeout. A call still queued
 when its caller gives up is dropped without running, but the caller
 cannot tell it from one that was running, so both count as unknown.
+
+### How often it refuses, and the limit for fail-closed state
+
+A write normally takes well under a millisecond. What refuses requests
+is the rare write that does not: one process's slow write holds the
+file's write lock, the other processes' writes wait for it, and since
+each process runs its calls one at a time, every call queued behind a
+slow one (reads included) misses `timeout_ms` with it. Three failures
+in a row then open the breaker, and every call in that process is
+refused for five seconds.
+
+`benchmarks/state_sqlite.py` measures this: N worker processes share
+one file through the real store and guard, serving simulated requests
+(a `get`, a bounded `incr`, sometimes a `cas` and a `put`) at a fixed
+rate. On a shared 16-core machine under heavy other load, with memory
+under pressure, where a plain 4 KB file write without any sync took
+over 100 ms several times a minute and up to a few seconds:
+
+| Setting | Refused requests (median per cell, 3 runs each) |
+|---|---|
+| `timeout_ms: 50`, as shipped; 2 to 8 workers, 50 to 1000 req/s | 65 to 90 % |
+| `timeout_ms: 250`, same loads | 35 to 85 % |
+| without the breaker, `timeout_ms: 50`; 2 or 8 workers, 50 or 200 req/s | 25 to 36 % |
+| without the breaker, `timeout_ms: 250`, same loads | 19 to 28 % |
+| without the breaker, `timeout_ms: 1000`; 4 workers | 13 % at 50 req/s, 22 % at 200 req/s |
+
+No setting came near one refusal in ten thousand, at any load: in a
+separate run, a single worker at 10 requests a second, with no other
+process on the file, refused more than a third of them at 50 ms. The
+rate follows how often the disk stalls, not the request rate, so a
+longer timeout buys little and makes every stall that long for each
+waiting request. The default stays at 50 ms.
+
+The disk-sync level explains part of it. kit's connection keeps
+SQLite's default, `synchronous=FULL`, which syncs the log on every
+commit; the same statements at `synchronous=NORMAL` (sync only when the
+log is copied back into the database) refused roughly half as many
+requests on the same machine (for example 36 % against 10 % at 8
+workers, 200 req/s, 50 ms), but still far above the line, since writes
+stalled without any sync at all.
+
+So: the sqlite backend holds money or privacy state (fail closed) only
+on a host whose small file writes finish well inside `timeout_ms` nearly
+every time. Run the benchmark on the host first:
+
+```sh
+python -m benchmarks.state_sqlite run --dir /var/lib/routellm/bench \
+    --procs 4 --rates 200 --timeouts 50 --duration 60 --repeats 3 --out state.jsonl
+python -m benchmarks.state_sqlite report state.jsonl
+```
+
+If it refuses more than one request in ten thousand there, keep
+fail-closed state off sqlite on that host and use a network backend.
 
 ## The interface
 
