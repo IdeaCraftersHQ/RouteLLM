@@ -1,108 +1,59 @@
 """`POST /v1/embeddings` through the real app, against counting fake upstreams.
 
-One process serves one app, so each case runs in a subprocess that loads
-a policy, auth keys and an audit trail, sends requests and prints one
-JSON line. Every upstream is a `FakeUpstream` on 127.0.0.1; a refused
-request is checked to have reached none of them.
+Each case builds the real app in process via `create_app` and `TestClient`
+with a policy, auth keys and an audit trail, sends requests and returns
+the emitted result alongside captured logs. Every upstream is a
+`FakeUpstream` on 127.0.0.1; a refused request is checked to have reached
+none of them.
 """
 
 import base64
+import contextlib
 import importlib.util
+import io
 import json
+import logging
+import os
+import random
 import struct
-import subprocess
 import sys
-from pathlib import Path
+import textwrap
 
 import pytest
+from fastapi.testclient import TestClient
 
+import routellm.config as config_mod
+import routellm.openai_server as server
+from routellm import controller, telemetry
+from routellm.routers.base import Router
+from routellm.routers.routers import ROUTER_CLS
 from routellm.tests.audit_fixture import audit_section
+from routellm.tests.fake_upstream import FakeUpstream
 from routellm.tests.redact_report import write_report
-from routellm.tests.subproc import SUBPROCESS_TIMEOUT
 from routellm.tests.test_audit_server import KEY_A, KEY_B, prompt_hmac, sha
 
 pytestmark = pytest.mark.slow
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 HAVE_METRICS = importlib.util.find_spec("prometheus_client") is not None
 CANARY = "EMBED-CANARY-51c9"
 MODEL = "text-embedding-3-small"  # litellm passes `dimensions` only for models it knows take it
+_MISSING = object()
 
-_PREAMBLE = """
-import json, os, sys
-from routellm.tests.fake_upstream import FakeUpstream
-os.environ["ROUTELLM_SYSTEM_CONFIG"] = {config!r}
-sys.argv = ["x", "--routers", "random"]
 
-UP = {{n: FakeUpstream(n) for n in ("L", "C", "V", "G", "H", "K1", "K2", "F")}}
-def ep(model, up, tags, embeds=True, **more):
-    out = {{"model": "openai/" + model, "api_base": UP[up].base, "api_key_env": "FAKE_KEY",
-           "tags": tags, "extra": {{"max_retries": 0}}, **more}}
-    if embeds:
-        out["capabilities"] = {{"embeddings": True}}
-    return out
-cfg = {{
-    "endpoints": {{
-        "emb_local": ep("text-embedding-3-small", "L", ["local", "jur:ca"],
-                        price={{"input": 2.0, "output": 0.0}}),
-        "emb_cloud": ep("emb-cloud", "C", ["cloud", "jur:ca"]),
-        "emb_vpn": ep("emb-vpn", "V", ["vpn", "jur:ca"]),
-        "emb_gated": ep("emb-gated", "G", ["cloud", "gated", "jur:ca"]),
-        "emb_flaky": ep("emb-flaky", "F", ["local", "jur:ca"]),
-        "chat": ep("chat", "H", ["local", "jur:ca"], embeds=False),
-        "emb_keys": {{
-            "model": "openai/emb-keys", "tags": ["local", "jur:ca"],
-            "capabilities": {{"embeddings": True}}, "extra": {{"max_retries": 0}},
-            "keys": [
-                {{"name": "ka", "api_key_env": "FAKE_KEY", "api_base": UP["K1"].base}},
-                {{"name": "kb", "api_key_env": "FAKE_KEY", "api_base": UP["K2"].base}},
-            ],
-        }},
-    }},
-    "tiers": {{
-        "default": {{"router": "random", "threshold": 0.0, "strong": "chat", "weak": "emb_local"}},
-        "both": {{"router": "random", "threshold": 0.0, "strong": "emb_local", "weak": "emb_cloud"}},
-        "cloudy": {{"router": "random", "threshold": 0.0, "strong": "chat", "weak": "emb_cloud"}},
-    }},
-    "egress_gates": [{{"name": "gated", "select": "tag:gated", "deny_classes": ["open"]}}],
-    "resilience": {{"rate_limit_cooldown": True}},
-}}
-cfg.update({extra!r})
-open({config!r}, "w").write(json.dumps(cfg))
+class _InProcRandomRouter(Router):
+    NO_PARALLEL = True
 
-import routellm.openai_server as server
-{setup}
-server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
-from fastapi.testclient import TestClient
+    def calculate_strong_win_rate(self, prompt):
+        return random.random()
 
-AUDIT = {audit_path!r}
-def H(key, cls="open", **h):
-    out = {{"Authorization": "Bearer " + key, **h}}
-    if cls:
-        out["X-Data-Class"] = cls
-    return out
-def events():
-    try:
-        return [json.loads(x) for x in open(AUDIT).read().splitlines()]
-    except FileNotFoundError:
-        return []
-def hits(name):
-    return [{{"path": p, "hop": {{k.lower(): v for k, v in h.items()}}.get("x-routellm-hop"),
-             "body": b}} for p, h, b in UP[name].hits]
-def embed(model, input, key={key_a!r}, cls="open", **more):
-    r = client.post("/v1/embeddings", json={{"model": model, "input": input, **more}},
-                    headers=H(key, cls))
-    return [r.status_code, r.json()]
-def emit(obj):
-    print("@@RESULT@@" + json.dumps(obj))
 
-with TestClient(server.app, raise_server_exceptions=False) as client:
-    server.CONTROLLER.resilience.config.max_retries = 0
-    server.CONTROLLER.pick_random = lambda: 0.0  # a weighted draw picks the first key
-    server.CONTROLLER.resilience.config.timeout_ms = 600_000  # starved CPU is not an upstream timeout
-    if server.app.state.quota is not None:
-        server.app.state.quota.clock = lambda: 1_790_000_015.0
-"""
+class _LogCapture(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.lines: list[str] = []
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
 
 
 def _run(tmp_path, body, *, limits=None, config_extra=None, setup=""):
@@ -146,32 +97,210 @@ keys:
         "quota": {"path": str(tmp_path / "q" / "quota.db")},
         **(config_extra or {}),
     }
-    preamble = _PREAMBLE.format(
-        config=str(tmp_path / "config.json"),
-        extra=extra,
-        audit_path=audit["path"],
-        key_a=KEY_A,
-        setup=setup,
-    )
-    indented = "\n".join("    " + line for line in body.strip("\n").splitlines())
-    result = subprocess.run(
-        [sys.executable, "-c", preamble + indented + "\n"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        env={
-            "PYTHONPATH": ".",
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(tmp_path),
-            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
-            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
-            "FAKE_KEY": "sk-fake",
-        },
-        timeout=SUBPROCESS_TIMEOUT,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    line = next(ln for ln in reversed(result.stdout.splitlines()) if "@@RESULT@@" in ln)
-    return json.loads(line.split("@@RESULT@@", 1)[1]), result.stdout + result.stderr
+
+    orig_environ = os.environ.copy()
+    orig_argv = sys.argv[:]
+    orig_cwd = os.getcwd()
+    orig_random = ROUTER_CLS["random"]
+    orig_ctrl_acompletion = controller.acompletion
+    orig_app = getattr(server, "app", _MISSING)
+    orig_server_acompletion = getattr(server, "acompletion", _MISSING)
+    orig_args = server.args
+    orig_telemetry_exporter = telemetry._exporter
+    orig_system_path = config_mod.SYSTEM_PATH
+    logger = logging.getLogger("routellm")
+    orig_level = logger.level
+
+    up: dict[str, FakeUpstream] = {}
+    log_capture = None
+    try:
+        config_path = tmp_path / "config.json"
+        os.environ["HOME"] = str(tmp_path)
+        os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+        os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+        os.environ["FAKE_KEY"] = "sk-fake"
+        os.environ["ROUTELLM_SYSTEM_CONFIG"] = str(config_path)
+        for var in ("ROUTELLM_CONFIG", "ROUTELLM_NO_USER_CONFIG"):
+            os.environ.pop(var, None)
+
+        sys.argv = ["x", "--routers", "random"]
+        ROUTER_CLS["random"] = _InProcRandomRouter
+
+        for name in ("L", "C", "V", "G", "H", "K1", "K2", "F"):
+            up[name] = FakeUpstream(name)
+
+        def ep(model, up_name, tags, embeds=True, **more):
+            out = {
+                "model": "openai/" + model,
+                "api_base": up[up_name].base,
+                "api_key_env": "FAKE_KEY",
+                "tags": tags,
+                "extra": {"max_retries": 0},
+                **more,
+            }
+            if embeds:
+                out["capabilities"] = {"embeddings": True}
+            return out
+
+        cfg = {
+            "endpoints": {
+                "emb_local": ep(
+                    "text-embedding-3-small",
+                    "L",
+                    ["local", "jur:ca"],
+                    price={"input": 2.0, "output": 0.0},
+                ),
+                "emb_cloud": ep("emb-cloud", "C", ["cloud", "jur:ca"]),
+                "emb_vpn": ep("emb-vpn", "V", ["vpn", "jur:ca"]),
+                "emb_gated": ep("emb-gated", "G", ["cloud", "gated", "jur:ca"]),
+                "emb_flaky": ep("emb-flaky", "F", ["local", "jur:ca"]),
+                "chat": ep("chat", "H", ["local", "jur:ca"], embeds=False),
+                "emb_keys": {
+                    "model": "openai/emb-keys",
+                    "tags": ["local", "jur:ca"],
+                    "capabilities": {"embeddings": True},
+                    "extra": {"max_retries": 0},
+                    "keys": [
+                        {"name": "ka", "api_key_env": "FAKE_KEY", "api_base": up["K1"].base},
+                        {"name": "kb", "api_key_env": "FAKE_KEY", "api_base": up["K2"].base},
+                    ],
+                },
+            },
+            "tiers": {
+                "default": {
+                    "router": "random",
+                    "threshold": 0.0,
+                    "strong": "chat",
+                    "weak": "emb_local",
+                },
+                "both": {
+                    "router": "random",
+                    "threshold": 0.0,
+                    "strong": "emb_local",
+                    "weak": "emb_cloud",
+                },
+                "cloudy": {
+                    "router": "random",
+                    "threshold": 0.0,
+                    "strong": "chat",
+                    "weak": "emb_cloud",
+                },
+            },
+            "egress_gates": [{"name": "gated", "select": "tag:gated", "deny_classes": ["open"]}],
+            "resilience": {"rate_limit_cooldown": True},
+        }
+        cfg.update(extra)
+        config_path.write_text(json.dumps(cfg))
+
+        log_capture = _LogCapture()
+        logger.addHandler(log_capture)
+        logger.setLevel(logging.DEBUG)
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        emitted: list = []
+
+        ns: dict = {
+            "json": json,
+            "os": os,
+            "sys": sys,
+            "UP": up,
+            "ep": ep,
+            "cfg": cfg,
+            "server": server,
+            "TestClient": TestClient,
+            "AUDIT": audit["path"],
+        }
+
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            if setup:
+                exec(compile(textwrap.dedent(setup), "<test_embeddings_setup>", "exec"), ns)
+
+            server.app = server.create_app(server.ServerSettings.from_args(server.parse_args()))
+
+            def H(key, cls="open", **h):
+                out = {"Authorization": "Bearer " + key, **h}
+                if cls:
+                    out["X-Data-Class"] = cls
+                return out
+
+            def events():
+                try:
+                    with open(audit["path"], encoding="utf-8") as fh:
+                        return [json.loads(x) for x in fh.read().splitlines()]
+                except FileNotFoundError:
+                    return []
+
+            def hits(name):
+                return [
+                    {
+                        "path": p,
+                        "hop": {k.lower(): v for k, v in h.items()}.get("x-routellm-hop"),
+                        "body": b,
+                    }
+                    for p, h, b in up[name].hits
+                ]
+
+            def emit(obj):
+                emitted.append(json.loads(json.dumps(obj)))
+
+            with TestClient(server.app, raise_server_exceptions=False) as client:
+                server.CONTROLLER.resilience.config.max_retries = 0
+                server.CONTROLLER.pick_random = lambda: 0.0  # a weighted draw picks the first key
+                server.CONTROLLER.resilience.config.timeout_ms = 600_000
+                if server.app.state.quota is not None:
+                    server.app.state.quota.clock = lambda: 1_790_000_015.0
+
+                def embed(model, input, key=KEY_A, cls="open", **more):
+                    r = client.post(
+                        "/v1/embeddings",
+                        json={"model": model, "input": input, **more},
+                        headers=H(key, cls),
+                    )
+                    return [r.status_code, r.json()]
+
+                ns.update(
+                    {
+                        "client": client,
+                        "H": H,
+                        "events": events,
+                        "hits": hits,
+                        "embed": embed,
+                        "emit": emit,
+                    }
+                )
+                exec(compile(textwrap.dedent(body), "<test_embeddings_body>", "exec"), ns)
+
+        assert emitted, "test body did not call emit()"
+        logs = "\n".join(log_capture.lines) + "\n" + stdout_buf.getvalue() + stderr_buf.getvalue()
+        return emitted[-1], logs
+    finally:
+        if log_capture is not None:
+            logger.removeHandler(log_capture)
+        logger.setLevel(orig_level)
+        for fake in list(up.values()):
+            fake.server.shutdown()
+            fake.server.server_close()
+        telemetry.shutdown()
+        telemetry._exporter = orig_telemetry_exporter
+        ROUTER_CLS["random"] = orig_random
+        controller.acompletion = orig_ctrl_acompletion
+        if orig_app is _MISSING:
+            if hasattr(server, "app"):
+                delattr(server, "app")
+        else:
+            server.app = orig_app
+        if orig_server_acompletion is _MISSING:
+            if hasattr(server, "acompletion"):
+                delattr(server, "acompletion")
+        else:
+            server.acompletion = orig_server_acompletion
+        server.args = orig_args
+        config_mod.SYSTEM_PATH = orig_system_path
+        sys.argv[:] = orig_argv
+        os.chdir(orig_cwd)
+        os.environ.clear()
+        os.environ.update(orig_environ)
 
 
 def test_every_input_shape_is_embedded_and_answered_in_openai_shape(tmp_path):

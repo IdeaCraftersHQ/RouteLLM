@@ -1,6 +1,6 @@
 """The Cohere and Gemini embedding routes run the `/v1/embeddings` pipeline, in the real app.
 
-Same subprocess harness as `test_embeddings_server.py`. Two more
+Same in-process harness as `test_embeddings_server.py`. Two more
 endpoints sit on fakes that answer in a provider's own shape: a Cohere
 model and a Gemini model, so what only that provider honours
 (`input_type`, `taskType`, `title`, ...) can be seen reaching it.
