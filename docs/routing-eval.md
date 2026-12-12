@@ -24,8 +24,8 @@ are the server's own.
 ## The outcome set
 
 A UTF-8 JSONL file. Line 1 is a meta record, every other line is one prompt. Blank lines are
-skipped, and keys the reader does not know are ignored. There is no importer: build the file
-yourself, from your own scoring of recorded answers.
+skipped, and keys the reader does not know are ignored. Build the file yourself from your own scoring of recorded
+answers, or import one ([Importing an outcome set](#importing-an-outcome-set)).
 
 Meta record (line 1):
 
@@ -67,6 +67,82 @@ score outside `score_range`, a negative cost or answer length, both `prompt` and
 
 Endpoints are named as in the config's `endpoints:`. Endpoints in the file that the config does not
 reach stay in the file and are listed as ignored in the report.
+
+## Importing an outcome set
+
+`import` writes an outcome set from recorded data. It prints what it kept and left out on stderr
+and exits 2 with one `error:` line on a bad input.
+
+### From traces
+
+```sh
+python -m routellm.evals.routing import traces --traces DIR [--scores FILE] --out outcomes.jsonl
+```
+
+`DIR` holds the trace files of a compare replay or a shadow comparison, one JSON file per call.
+The calls of one comparison share an id; it becomes the `prompt_id`, and each call is one cell.
+
+| Field | From the trace |
+|---|---|
+| endpoint | `routellm.endpoint` |
+| `score` | `reward.score`, else `routellm.comparison.score`, else the `--scores` row for the trace id |
+| `cost_usd` | `routellm.comparison.metrics.cost_usd`; for the primary of a shadow comparison, `routellm.cost_usd` |
+| `answer_len` | `frontier.usage.completion_tokens`; characters (`frontier.output_len`) if any cell has no token count, so one unit per file |
+| `messages` | `input.prompt`, only when the traces captured content (`traces.capture_content`) |
+| `scores` | `routellm.path[*].win_rate`, keyed by router name |
+| `group` | `routellm.area` |
+
+What to expect:
+
+- A score exists only if a judge ran (`compare replay --judge ...`). Without one every cell has a
+  `null` score and counts as missing. The primary of a shadow comparison is never judged, so it has
+  a cost and no score until you rescore the traces with `python -m routellm.quality_scores score`
+  (it needs captured content) and pass the file as `--scores`. Rows without a score are skipped;
+  a judge score in the trace wins over the file.
+- Compare replay traces have an empty `path`, so they carry no router `scores`; a config with a
+  router needs the shadow traces or scores you add yourself.
+- A judge score is a rubric or model reward, not correctness. Read the report's figures as score,
+  not accuracy.
+- Left out: traces with no comparison, a comparison error (timeout, upstream error, unsupported),
+  or a cache hit. A canary answer is kept under the endpoint that served it. Two traces for one
+  endpoint on one comparison make that cell missing.
+
+### From a benchmark release
+
+```sh
+python -m routellm.evals.routing import bench --path RELEASE [--models a,b] [--datasets x,y] \
+    --out outcomes.jsonl
+```
+
+`RELEASE` is a local LLMRouterBench-style results release: the `.tar.gz` (read in place, not
+extracted) or an extracted directory. The command never downloads anything; get the release
+yourself and keep it out of your repository. Each file is one (dataset, split, model); a dataset
+may have no split directory.
+
+- Prompt id: `<dataset>/<split>/<first 16 hex of sha256(origin_query)>`; `-` when a file has no
+  split. A query that repeats inside a file gets `#2`, `#3`, ... on its later copies. `index` is
+  never used.
+- Endpoint id is the file's `model_name`, not its directory name. A router run in the release is
+  one more column. `--models` and `--datasets` select by those names. Rename an endpoint to your
+  config's name by editing the config, since the importer does not map names.
+- `score` and `cost_usd` come from the record, `answer_len` from `completion_tokens` (tokens),
+  `group` is the dataset, the one user message is the record's `prompt`. `ground_truth` and
+  `raw_output` are not copied. A `null` score or cost is a missing cell.
+- Files are joined on the prompt id alone. A file that is a subset of the others, or has other
+  queries, is kept: the prompts it lacks have no cell for that model (counted as absent cells),
+  and prompts only it has are prompts with fewer endpoints. With several files for one model,
+  dataset and split, the latest timestamp in the file name wins.
+- The release has no router scores. To replay a config with a router, add the router's `scores` to
+  the file.
+- The report counts prompts and cells per model and dataset, missing cells (null score or
+  cost), absent cells, repeated queries, and prompts that are complete for every model. Coverage between models is uneven, so select `--models` and
+  `--datasets` that overlap.
+
+**Licence of the data.** The release is licensed MIT only to the extent of its contributors' own
+rights. The benchmarks inside it (their prompts and answers) keep their own licences, and so do
+model outputs under their providers' terms. The written outcome set contains the prompt text of the
+benchmark rows. Check those licences before you share or publish the file or any figure drawn from
+it, and do not commit the release.
 
 ## Running a report
 
