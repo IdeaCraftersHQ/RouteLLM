@@ -1,18 +1,20 @@
 """Measure each endpoint's quality and write the sidecar a config reads.
 
-A script, not a library. It runs the existing coding benchmark against
-each named endpoint through `Controller.completion`, with
-`strong_model` and `weak_model` both set to that one endpoint, so no
-router runs and every call lands where it is meant to. The benchmark's
-own scorer produces an accuracy, which is scaled linearly onto the
-0-100 `quality` scale a `quality_desc` selector orders on::
+A script, not a library. It runs the bundled GSM8K benchmark (grade
+school maths word problems) against each named endpoint through
+`Controller.completion`, with `strong_model` and `weak_model` both set
+to that one endpoint, so no router runs and every call lands where it
+is meant to. Each reply is scored with the benchmark's own answer
+extraction against the test split's labels, and the accuracy is scaled
+linearly onto the 0-100 `quality` scale a `quality_desc` selector
+orders on::
 
     python -m routellm.evals.endpoint_quality --config c.yaml \\
         --endpoints cloud_strong,local_server --limit 50 --out quality.yaml
 
 COST: this spends REAL TOKENS on REAL PROVIDERS. `--limit` defaults to
 50 prompts per endpoint, so a run over four endpoints is 200 paid
-completions plus whatever the benchmark's scorer costs. Start small.
+completions. Scoring is local and costs nothing. Start small.
 
 The sidecar it writes is the shared format `routellm.quality_scores`
 reads, tagged `source: evals`. Scored live traffic produces the same
@@ -74,9 +76,10 @@ def _build_controller(config: dict[str, Any], name: str, config_path: str):
 def _score_endpoint(controller, name: str, limit: int) -> tuple[float, int]:
     """Return one endpoint's raw accuracy and the sample count.
 
-    Runs the coding benchmark from `routellm.evals.benchmarks` and
-    scores with the benchmark's own scorer, so the number is
-    comparable with everything else that benchmark produces.
+    Sends the GSM8K questions from `routellm.evals.benchmarks` as they
+    are and scores each reply the way the benchmark's bundled per-model
+    columns were scored: the last number in the reply against the test
+    split's label. A reply holding no number is wrong, not skipped.
 
     Parameters
     ----------
@@ -93,12 +96,13 @@ def _score_endpoint(controller, name: str, limit: int) -> tuple[float, int]:
         Accuracy in [0, 1], and the number of prompts actually scored.
     """
     from routellm.evals.benchmarks import GSM8K
+    from routellm.evals.gsm8k.scoring import get_answer_value, load_labels
 
     benchmark = GSM8K(routed_pair=None, overwrite_cache=[])
 
     scored = 0
     correct = 0
-    for prompt, expected in _prompts(benchmark, limit):
+    for prompt, expected in _prompts(benchmark, load_labels(), limit):
         try:
             response = controller.completion(
                 model=name, messages=[{"role": "user", "content": prompt}]
@@ -109,11 +113,7 @@ def _score_endpoint(controller, name: str, limit: int) -> tuple[float, int]:
             continue
 
         scored += 1
-        if (
-            benchmark.check(answer, expected)
-            if hasattr(benchmark, "check")
-            else (str(expected).strip() in str(answer))
-        ):
+        if get_answer_value(str(answer)) == expected:
             correct += 1
 
     if scored == 0:
@@ -121,8 +121,13 @@ def _score_endpoint(controller, name: str, limit: int) -> tuple[float, int]:
     return correct / scored, scored
 
 
-def _prompts(benchmark, limit: int):
-    """Yield `(prompt, expected)` pairs from a benchmark, up to `limit`."""
+def _prompts(benchmark, labels: dict[str, int], limit: int):
+    """Yield `(prompt, label)` pairs from a benchmark, up to `limit`.
+
+    A prompt with no label raises `KeyError`: an answer with nothing to
+    compare against cannot be scored, and a default would score it
+    anyway.
+    """
     rows = getattr(benchmark, "all_data", None)
     if rows is None:
         return
@@ -130,7 +135,7 @@ def _prompts(benchmark, limit: int):
     for index, row in enumerate(rows.itertuples()):
         if index >= limit:
             return
-        yield getattr(row, "prompt", ""), getattr(row, "answer", "")
+        yield row.prompt, labels[row.prompt]
 
 
 def _sidecar(scores: dict[str, tuple[float, int]], limit: int) -> dict[str, Any]:
@@ -169,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m routellm.evals.endpoint_quality",
         description=(
-            "Measure each endpoint on a small coding set and write the "
+            "Measure each endpoint on GSM8K questions and write the "
             "quality sidecar a config references with quality_from:."
         ),
         epilog=(

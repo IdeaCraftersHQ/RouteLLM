@@ -4,22 +4,19 @@ Generates and evaluates responses for GSM8K (Grade School Math 8K) benchmark
 with router-based model selection. Adapted from SGLang implementation.
 """
 
-import ast
-import json
 import os
-import re
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 from openai import OpenAI
 
+from routellm.evals.gsm8k.scoring import INVALID, get_answer_value, read_jsonl
 from routellm.types import ModelPair
 
 # Core code adapted from SGLang:
 # https://github.com/sgl-project/sglang/blob/main/benchmark/gsm8k/bench_sglang.py
 
-INVALID = -9999999
 ROUTED_PAIR = ModelPair(strong="gpt-4-1106-preview", weak="mistralai/Mixtral-8x7B-Instruct-v0.1")
 
 
@@ -29,17 +26,6 @@ def select_sglang_backend(args):
     else:
         raise ValueError(f"Invalid backend: {args.backend}")
     return backend
-
-
-def read_jsonl(filename: str):
-    """Read a JSONL file."""
-    rets = []
-    with open(filename) as fin:
-        for line in fin:
-            if line.startswith("#"):
-                continue
-            rets.append(json.loads(line))
-    return rets
 
 
 def get_one_example(lines, i, include_answer):
@@ -54,17 +40,6 @@ def get_few_shot_examples(lines, k):
     for i in range(k):
         ret += get_one_example(lines, i, True) + "\n\n"
     return ret
-
-
-def get_answer_value(answer_str):
-    answer_str = answer_str.replace(",", "")
-    numbers = re.findall(r"\d+", answer_str)
-    if len(numbers) < 1:
-        return INVALID
-    try:
-        return ast.literal_eval(numbers[-1])
-    except SyntaxError:
-        return INVALID
 
 
 def main(args):
