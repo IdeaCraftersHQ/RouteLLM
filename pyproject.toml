@@ -224,6 +224,10 @@ state = [
 	"hop-top-kit @ git+https://github.com/hop-top/poly-kit.git@704f12b4045d6815e306a31fd83a22f5552bdb65#subdirectory=sdk/py",
 ]
 
+[project.scripts]
+# `python -m routellm.reload_cli` under the name operators type.
+routellm-reload = "routellm.reload_cli:main"
+
 [project.urls]
 "Homepage" = "https://github.com/lm-sys/RouteLLM"
 "Bug Tracker" = "https://github.com/lm-sys/RouteLLM/issues"
