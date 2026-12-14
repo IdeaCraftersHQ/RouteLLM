@@ -91,7 +91,9 @@ names the variable or the flag.
 
 ## Non-goals
 
-- Hot reload.
+- Watching the config files for changes. A running server rereads the
+  whole chain on `SIGHUP` instead, through the same discovery and checks
+  as a start ([deploy.md](../deploy.md#reloading-the-config)).
 - `-c key=value` inline overrides; the null-delete rule covers the
   common need for a nested config.
 - Per-request config.

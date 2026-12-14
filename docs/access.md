@@ -35,7 +35,9 @@ this order:
 
 ## Caller identity (`auth:`)
 
-`auth:` enables bearer authentication on every route except `/health` and
+`auth:` enables bearer authentication on every route except `/health`
+(which answers liveness to anyone and adds the reload record only for a
+known key; see [deploy.md](deploy.md#reloading-the-config)) and
 accepts any combination of `keys_file`, `service_keys_db`, and `oidc`:
 
 ```yaml
