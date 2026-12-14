@@ -243,6 +243,33 @@ keep in it against its backend, rejecting a config that needs an atomic
 backend this one is not (a payment or comparison budget, the sticky
 class floor).
 
+**Routers.** A router whose inputs did not change is reused, not
+loaded again. Its inputs are its name and class, the arguments in its
+config section (a hosted router's `upstream` included), and, for an
+argument that names a local file or directory, the size, modification
+and change times, inode and device of it and of every entry under it,
+symlinks followed. The server's working directory is part of it too. A
+directory of more than 10,000 entries, or one that cannot be read, is
+not compared: that router is rebuilt on every reload. For an argument
+that is a hub ID, the revision the local Hugging Face cache points at
+counts, so downloading a new revision into the cache before the reload
+rebuilds the router. The log says
+`router <name> reused: its build inputs are unchanged`, and for each
+router built again, `router <name> built anew: <reason>`.
+
+Only a changed, added or opted-out router is built, so a reload that
+leaves the `bert` or `mf` section alone neither reads their weights
+again nor holds a second copy in memory. A rebuilt or removed router is
+freed once the requests still running on the previous config finish,
+so memory peaks at the old and new copy of the routers that changed,
+for that long. The old and new config share a reused router while those
+requests finish; one that scores one prompt at a time still does, across
+both. A checkpoint republished under the same hub ID, and not yet in
+the local cache, is not fetched by a reload: restart to load it. The
+shipped routers opt in; any other router, an extension's or a subclass
+of a shipped one, is rebuilt on every reload unless its own class sets
+`REUSE_ACROSS_RELOADS = True` (see `routellm/routers/base.py`).
+
 **What needs a restart.** Command-line flags, the listen address and
 the worker count are fixed for the life of the process; so are the
 routes. A change to `cache:`, `metrics:`, `state:` or `telemetry:` is not applied:
