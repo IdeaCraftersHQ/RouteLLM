@@ -10,13 +10,17 @@ request takes its runtime once, when it arrives, and finishes on it.
 
 This module holds what does not depend on the server module: the
 signal wiring, the coalescing of signals, the state a new runtime
-takes over from the old one, and the report of what changed.
+takes over from the old one, the report of what changed, and the
+record of what each reload did (`ReloadStatus`) that
+`/health` and `/metrics` show.
 """
 
 import asyncio
 import logging
 import signal
+import time
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -165,3 +169,46 @@ def payment_scope(payable_bases, limits) -> tuple:
     """What a running payment session was installed with, comparable across reloads."""
     per_base = sorted((getattr(limits, "per_base", None) or {}).items())
     return (sorted(payable_bases or ()), getattr(limits, "global_cap", None), per_base)
+
+
+#: How a reload ended: served whole, refused (the old config stays), or
+#: served except for sections only a restart applies.
+RESULTS = ("applied", "rejected", "restart_required")
+
+
+class ReloadStatus:
+    """What the reloads of this process did, for `/health` and `/metrics`.
+
+    Attributes
+    ----------
+    counts : dict[str, int]
+        Reloads by result, every result in `RESULTS` present.
+    last_success : float or None
+        Unix time of the last reload that applied (in whole or apart
+        from restart-only sections); None before the first.
+    digest : str
+        `routellm.config_digest.config_digest` of the config in force.
+    """
+
+    def __init__(self, digest: str, clock: Callable[[], float] = time.time):
+        self.counts = dict.fromkeys(RESULTS, 0)
+        self.last_success: float | None = None
+        self.digest = digest
+        self._clock = clock
+
+    def record(self, result: str, digest: str | None = None) -> None:
+        """Count one reload; one that applied sets the time and the new digest."""
+        if result not in RESULTS:
+            raise ValueError(f"unknown reload result {result!r}; one of {', '.join(RESULTS)}")
+        self.counts[result] += 1
+        if result != "rejected":
+            self.last_success = self._clock()
+            if digest is not None:
+                self.digest = digest
+
+    def report(self) -> dict[str, Any]:
+        """The record as JSON: digest, counts, last success as UTC ISO 8601 or None."""
+        when = None
+        if self.last_success is not None:
+            when = datetime.fromtimestamp(self.last_success, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"digest": self.digest, "reloads": dict(self.counts), "last_reload": when}

@@ -199,11 +199,12 @@ class RequestMetrics:
 
 
 def build_metrics(
-    config: MetricsConfig, controller: Any, ledger: Ledger = LEDGER
+    config: MetricsConfig, controller: Any, ledger: Ledger = LEDGER, reloads: Any = None
 ) -> Metrics | None:
     """Return the app's metrics, or None when disabled.
 
-    The cost series read `ledger`; the server passes the app's own.
+    The cost series read `ledger`; the server passes the app's own. The
+    reload series read `reloads` (a `routellm.reload.ReloadStatus`), when given.
 
     Raises
     ------
@@ -216,7 +217,7 @@ def build_metrics(
         import prometheus_client  # noqa: F401
     except ImportError as exc:
         raise ConfigError(METRICS_INSTALL_HINT) from exc
-    return Metrics(config, controller, ledger)
+    return Metrics(config, controller, ledger, reloads)
 
 
 class Labels:
@@ -330,7 +331,9 @@ def status_class(status: Any) -> str:
 class Metrics:
     """One app's registry, its request series and its scrape-time collector."""
 
-    def __init__(self, config: MetricsConfig, controller: Any, ledger: Ledger = LEDGER):
+    def __init__(
+        self, config: MetricsConfig, controller: Any, ledger: Ledger = LEDGER, reloads: Any = None
+    ):
         from prometheus_client import CollectorRegistry, Counter, Histogram
 
         self.config = config
@@ -422,7 +425,7 @@ class Metrics:
             ["endpoint", "failure_class"],
             registry=reg,
         )
-        self.collector = StateCollector(controller, self.labels, ledger)
+        self.collector = StateCollector(controller, self.labels, ledger, reloads)
         reg.register(self.collector)
 
     def rebind(self, controller: Any) -> None:
@@ -492,19 +495,23 @@ class Metrics:
 
 
 class StateCollector:
-    """Series read at scrape time: breakers, cooling, slots, session bindings, the cost ledger.
+    """Series read at scrape time: breakers, cooling, slots, session bindings, the cost
+    ledger, config reloads.
 
     The ledger is the one the app records into, so its series are per
     app like the rest.
     """
 
-    def __init__(self, controller: Any, labels: Labels, ledger: Ledger):
+    def __init__(self, controller: Any, labels: Labels, ledger: Ledger, reloads: Any = None):
         self.controller = controller
         self.labels = labels
         self.ledger = ledger
+        self.reloads = reloads
 
     def collect(self):
         yield from self._ledger()
+        if self.reloads is not None:
+            yield from self._reloads(self.reloads)
         resilience = getattr(self.controller, "resilience", None)
         if resilience is not None:
             yield from self._resilience(resilience)
@@ -520,6 +527,41 @@ class StateCollector:
                 "Session bindings held in this process.",
                 value=len(affinity.store),
             )
+
+    @staticmethod
+    def _reloads(status):
+        """Reloads by result, the last one that applied, and the digest of the config in force.
+
+        The digest is the one label value not from a fixed set; it is a
+        one-way hash with secrets taken out (`config_digest`), and only
+        the current one is ever exposed, so it is a single series.
+        """
+        from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
+
+        from routellm.reload import RESULTS
+
+        counts = CounterMetricFamily(
+            "routellm_config_reloads",
+            "Config reloads by result (applied, rejected, restart_required: applied "
+            "except for sections only a restart changes).",
+            labels=["result"],
+        )
+        for result in RESULTS:
+            counts.add_metric([result], status.counts[result])
+        yield counts
+        if status.last_success is not None:
+            yield GaugeMetricFamily(
+                "routellm_config_last_reload_success_timestamp_seconds",
+                "Unix time of the last config reload that applied.",
+                value=status.last_success,
+            )
+        info = GaugeMetricFamily(
+            "routellm_config_info",
+            "Always 1; `digest` is a one-way hash of the config in force, secrets excluded.",
+            labels=["digest"],
+        )
+        info.add_metric([status.digest], 1.0)
+        yield info
 
     def _concurrency(self, limits):
         """Slots in use and requests waiting, for each endpoint with `max_concurrency`."""

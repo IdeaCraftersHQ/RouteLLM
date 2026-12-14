@@ -190,7 +190,9 @@ def test_a_mounted_app_serves_once_its_parent_runs_its_lifespan(server, gateway_
 
 def test_health_answers(server, gateway_config):
     with TestClient(server.create_app(config=gateway_config)) as client:
-        assert client.get("/health").json() == {"status": "online"}
+        body = client.get("/health").json()
+    assert body["status"] == "online"
+    assert set(body["config"]) == {"digest", "reloads", "last_reload"}
 
 
 def test_adapter_routes_are_mounted_on_every_app(server):
@@ -329,7 +331,7 @@ def test_uvicorn_factory_serves_from_the_environment(tmp_path):
                     proc.kill()
                     pytest.fail(proc.stdout.read())
                 time.sleep(0.02)
-        assert health == {"status": "online"}
+        assert health["status"] == "online"
         models = [m["id"] for m in _get(f"{base}/v1/models")["data"]]
         assert models == ["default", "router-random-0.3"]
     finally:
@@ -408,7 +410,7 @@ def test_cli_workers_exit_zero_when_stopped_after_a_clean_start(tmp_path, gatewa
         deadline = time.monotonic() + 60
         while True:
             try:
-                assert _get(f"http://127.0.0.1:{port}/health") == {"status": "online"}
+                assert _get(f"http://127.0.0.1:{port}/health")["status"] == "online"
                 break
             except OSError:
                 if proc.poll() is not None or time.monotonic() > deadline:

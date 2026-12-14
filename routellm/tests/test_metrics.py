@@ -28,7 +28,13 @@ ALLOWED_LABELS = {
     "state",
     "reason",
     "le",
+    # Config reloads, by result.
+    "result",
 }
+
+#: The one label allowed only on one series: the digest of the config in
+#: force (a one-way hash; routellm.config_digest), on routellm_config_info.
+INFO_SERIES, INFO_LABEL = "routellm_config_info", "digest"
 
 _SCRAPE = f"""
 def scrape(key="{KEY_A}"):
@@ -56,7 +62,13 @@ def value(text: str, name: str, **labels) -> float:
 
 
 def label_names(text: str) -> set[str]:
-    return {k for s in _samples(text) for k in s.labels}
+    """Label names on the scrape; `digest` counts only where it is not on the info series."""
+    return {
+        k
+        for s in _samples(text)
+        for k in s.labels
+        if not (k == INFO_LABEL and s.name == INFO_SERIES)
+    }
 
 
 def label_values(text: str) -> set[str]:
