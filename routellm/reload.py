@@ -138,10 +138,15 @@ def carry_state(old: Any, new: Any) -> None:
 
     Breakers and cooldowns of endpoints that remain; their concurrency
     slots, with the new limits; session bindings
-    to endpoints that remain; the model counters. Everything else in
-    `new` is what its config says, and the cache was handed to it when
-    it was built.
+    to endpoints that remain; the model counters; the scoring executor
+    of each router `new` reused from `old`. Everything else in `new` is
+    what its config says, and the cache and the reused routers were
+    handed to it when it was built.
     """
+    old_scorer, new_scorer = getattr(old, "_scorer", None), getattr(new, "_scorer", None)
+    if old_scorer is not None and new_scorer is not None:
+        held = {id(r) for r in old.routers.values()}
+        new_scorer.adopt(old_scorer, [r for r in new.routers.values() if id(r) in held])
     new.resilience.adopt(old.resilience, kept_names(new))
     if hasattr(new, "concurrency") and hasattr(old, "concurrency"):
         new.concurrency.adopt(old.concurrency, limit_of(new))

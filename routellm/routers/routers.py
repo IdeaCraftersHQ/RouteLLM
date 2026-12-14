@@ -42,7 +42,14 @@ class CausalLLMRouter(Router):
     indicating difficulty levels.
 
     Non-parallelizable: maintains model state during inference.
+
+    Reused across reloads: the model, tokenizer and prompt texts are
+    loaded once and only read when scoring. Scores are serial per
+    instance, and a reload hands the new runtime the old one's executor
+    for it, so the two runtimes never score on it at once.
     """
+
+    REUSE_ACROSS_RELOADS = True
 
     def __init__(
         self,
@@ -151,9 +158,13 @@ class BERTRouter(Router):
     one instance scores concurrently: inference runs under `no_grad` on a
     model in eval mode and mutates nothing, and the constructor makes the
     tokenizer's one mutation (see `_tokenize`).
+
+    Reused across reloads for the same reason: nothing a score does
+    changes the instance, so two runtimes may share it.
     """
 
     CONCURRENT_SCORING = True
+    REUSE_ACROSS_RELOADS = True
 
     def __init__(
         self,
@@ -225,9 +236,13 @@ class SWRankingRouter(Router):
 
     Scores concurrently at request time: a score reads the battle frame
     and embeddings and fits a fresh regression, mutating nothing shared.
+    Reused across reloads for the same reason; the prompt is embedded
+    through the requesting runtime's embedding endpoint, not one fixed
+    at construction.
     """
 
     CONCURRENT_SCORING = True
+    REUSE_ACROSS_RELOADS = True
     requires_embedding = True
 
     def __init__(
@@ -358,10 +373,15 @@ class MatrixFactorizationRouter(Router):
     one instance scores concurrently: the prediction runs under `no_grad`
     on a model in eval mode, and the embedding call shares only litellm's
     client.
+
+    Reused across reloads: the model is read-only after construction, and
+    its device is chosen from what the process has, which a reload does
+    not change.
     """
 
     requires_embedding = True
     CONCURRENT_SCORING = True
+    REUSE_ACROSS_RELOADS = True
 
     def __init__(
         self,
@@ -444,7 +464,10 @@ class RandomRouter(Router):
     testing and baseline comparisons.
 
     Non-parallelizable: randomness is non-deterministic under parallelism.
+    Holds no state, so a reload reuses it.
     """
+
+    REUSE_ACROSS_RELOADS = True
 
     def calculate_strong_win_rate(
         self,
