@@ -18,7 +18,7 @@ import tempfile
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextvars import ContextVar
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -58,6 +58,7 @@ from routellm.chat_request import ChatCompletionRequest
 from routellm.comparison import COMPARE_HEADER
 from routellm.concurrency import EndpointsSaturated
 from routellm.config import ConfigError, layer_summary, load_config, require_shape
+from routellm.config_digest import config_digest
 from routellm.controller import HOP_HEADER, Controller, RoutingError
 from routellm.cost import Ledger, charge_response, stream_charger
 from routellm.decision import build_decision
@@ -86,6 +87,7 @@ from routellm.quota import build_quota
 from routellm.reload import (
     RESTART_SECTIONS,
     Reloader,
+    ReloadStatus,
     carry_state,
     changed_sections,
     install,
@@ -648,6 +650,10 @@ AUDIT: Auditor | None = None
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
+#: Bound on the files one build records for the digest; a resolver kept
+#: and called later, per request, never grows the list past it.
+MAX_NAMED_FILES = 1024
+
 
 @dataclass(frozen=True)
 class Runtime:
@@ -671,6 +677,10 @@ class Runtime:
         as the running app has them.
     restart_needed
         Those of them the config changed since: reported, not applied.
+    digest
+        `config_digest` of what is in force: `config` with the
+        restart-only sections as `fixed` has them, the files it names
+        that a reload reads again, and the settings; secrets masked.
     payment
         The scope the payment session was installed with.
     state_store
@@ -688,6 +698,7 @@ class Runtime:
     config: dict = field(default_factory=dict)
     fixed: dict = field(default_factory=dict)
     restart_needed: tuple[str, ...] = ()
+    digest: str = ""
     payment: tuple = ()
     state_store: Any = None
 
@@ -777,6 +788,18 @@ def build_runtime(
         skip_user=True if settings.no_user_config else None,
     )
     logging.info("config layers %s", layer_summary(loaded))
+    # Every file the config names, as it is resolved: those a reload
+    # reads again count in the digest (`routellm.config_digest`).
+    named_files: list[tuple[str, Path]] = []
+    resolve_path = loaded.resolve_path
+
+    def recorded(key: str, value: Any) -> Path:
+        path = resolve_path(key, value)
+        if len(named_files) < MAX_NAMED_FILES:
+            named_files.append((key, path))
+        return path
+
+    loaded.resolve_path = recorded
 
     # `endpoints:` and `tiers:` belong to the registry and `intents:`
     # to the intent middleware; the rest of the merged mapping stays
@@ -836,7 +859,9 @@ def build_runtime(
         if quota.store.path == previous.quota.store.path:
             quota.store.close()
             quota.store = previous.quota.store
-    return built
+    in_force = {k: v for k, v in built.config.items() if k not in RESTART_SECTIONS}
+    in_force.update({k: built.fixed[k].model_dump(mode="json") for k in RESTART_SECTIONS})
+    return replace(built, digest=config_digest(in_force, named_files, flags=asdict(settings)))
 
 
 def _build_rest(
@@ -1079,6 +1104,7 @@ async def reload_config(app) -> bool:
             type(exc).__name__,
             exc,
         )
+        app.state.reloads.record("rejected")
         return False
 
     changed = _sections_changed(previous, built)
@@ -1092,6 +1118,9 @@ async def reload_config(app) -> bool:
         # Requests still running may charge it; closed at shutdown.
         app.state.retired.append(previous.quota)
     _install(app, built)
+    app.state.reloads.record(
+        "restart_required" if built.restart_needed else "applied", digest=built.digest
+    )
 
     logger.info("config reload applied; changed: %s", ", ".join(changed) or "nothing")
     # Families the new config adds are warmed after it is served, in a
@@ -1151,8 +1180,9 @@ async def _serve(app):
         _install(app, built)
         app.state.retired = []
         app.state.ledger = Ledger()
+        app.state.reloads = ReloadStatus(built.digest)
         app.state.metrics = build_metrics(
-            built.fixed["metrics"], CONTROLLER, ledger=app.state.ledger
+            built.fixed["metrics"], CONTROLLER, ledger=app.state.ledger, reloads=app.state.reloads
         )
     except BaseException:
         for store in opened:
@@ -2219,9 +2249,23 @@ def _routellm_extension(controller: Any, model_id: str, tier_names: set) -> dict
 
 
 @api.get("/health")
-async def health_check():
-    """Health check endpoint."""
-    return JSONResponse(content={"status": "online"})
+async def health_check(http_request: Request):
+    """Liveness, and what config reloads did: counts, last success, config digest.
+
+    Liveness needs no key. With `auth:` on, the reload record is shown
+    only to a caller whose key `/metrics` would accept; any other caller
+    (a wrong key, an unlisted client, an OIDC token the resolver refuses
+    for any reason) gets the liveness answer alone, always a 200.
+    """
+    content: dict[str, Any] = {"status": "online"}
+    reloads = getattr(http_request.app.state, "reloads", None)
+    if reloads is not None:
+        try:
+            require_principal(http_request)
+        except Exception:  # any auth failure: liveness still answers, status only
+            return JSONResponse(content=content)
+        content["config"] = reloads.report()
+    return JSONResponse(content=content)
 
 
 @api.get("/metrics", include_in_schema=False)
@@ -2403,6 +2447,7 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     app.state.metrics = None
     app.state.quota = None
     app.state.runtime = None
+    app.state.reloads = None
     app.state.retired = []
     app.state.state_store = None
     app.state.cache_sweeper = None
