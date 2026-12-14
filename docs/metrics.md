@@ -78,6 +78,9 @@ served `/v1/models` are not counted.
 | `routellm_endpoint_slots_in_use` | gauge | `endpoint` | Calls holding one of the endpoint's `max_concurrency` slots; only endpoints with a limit |
 | `routellm_endpoint_slots_waiting` | gauge | `endpoint` | Requests waiting for one of those slots |
 | `routellm_session_affinity_bindings` | gauge | | Session bindings held (with `session_affinity:` enabled) |
+| `routellm_config_reloads_total` | counter | `result` | Config reloads: `applied`, `rejected`, `restart_required` (see [deploy.md](deploy.md#reloading-the-config)) |
+| `routellm_config_last_reload_success_timestamp_seconds` | gauge | | Unix time of the last reload that applied; absent until one has |
+| `routellm_config_info` | gauge | `digest` | Always 1; `digest` identifies the config in force (also the files it names and the routing flags), secrets masked |
 
 `outcome` on the request series is `served`, `refused` or `failed`; a
 stream that breaks after its first chunk is `failed` with status class
@@ -86,7 +89,8 @@ stream that breaks after its first chunk is `failed` with status class
 per-level series, the tier of that level (`none` for a flat pair).
 
 Token, cost and unpriced counts come from the app's cost ledger. The
-breaker, cooling, slot and binding gauges are read when the scrape arrives.
+breaker, cooling, slot and binding gauges and the config series are read
+when the scrape arrives.
 
 A retry is the resilience layer calling the same endpoint with the same
 key again after a failure (see [resilience.md](resilience.md)); a
@@ -106,7 +110,12 @@ Every label value comes from a bounded set:
 - `tier`, `endpoint`, `router`: names from the config (and the
   `--strong-model` / `--weak-model` pair). A name outside the config is
   `other`; a request that never reached routing has `none`.
-- `outcome`, `status_class`, `side`, `state`, `reason`: fixed enums.
+- `outcome`, `status_class`, `side`, `state`, `reason`, `result`:
+  fixed enums.
+- `digest`, on `routellm_config_info` only: a one-way hash of the
+  config in force, with secrets masked before hashing
+  ([deploy.md](deploy.md#reloading-the-config)). Only the current one
+  is exposed, so it is one series. Per worker, like every series.
 - `data_class`, only with `data_class_label: true`, on the two request
   series: the request's validated data class (a class of the policy or
   of the decision classifier), else `other`, or `none` when it has none.

@@ -42,7 +42,7 @@ Ensure your system remains operational even when providers fail:
 - **Circuit Breaker**: Prevents cascading failures by opening when success rates drop, automatically entering `HALF_OPEN` state to test recovery.
 - **Fallbacks**: Automatically falls back to the alternative model in your pair if the routed model fails after retries.
 - **Timeouts**: Enforce strict latency requirements on every call.
-- **Config Reload**: `SIGHUP` rebuilds the config, keys file included, through the same checks as a start and swaps it in; a rejected config leaves the old one serving, and requests in flight finish on the config they started with. See [docs/deploy.md](docs/deploy.md#reloading-the-config).
+- **Config Reload**: `SIGHUP` rebuilds the config, keys file included, through the same checks as a start and swaps it in; a rejected config leaves the old one serving, and requests in flight finish on the config they started with. `routellm-reload` runs a preflight first and signals only when it passes; `/health` and `/metrics` report each reload's result and a digest of the config in force. See [docs/deploy.md](docs/deploy.md#reloading-the-config).
 
 ### Performance Optimization
 Reduce costs and latency with intelligent data management:

@@ -34,7 +34,8 @@ curl -s http://127.0.0.1:6060/health
   --strict-registry` keeps the host and port. The health check probes
   port 6060: do not move it with `--port`; remap it with `-p` instead.
 - **Health.** `HEALTHCHECK` calls `GET /health`, which needs no key
-  even when `auth:` is on.
+  even when `auth:` is on (without one it answers liveness only; see
+  [Reloading the config](#reloading-the-config)).
 
 ### Listening on 0.0.0.0
 
@@ -201,6 +202,14 @@ restart:
 kill -HUP <server pid>
 ```
 
+Or, to run a preflight check first and signal only when it passes:
+
+```sh
+routellm-reload --pid <server pid> --lint "<your preflight command>"
+```
+
+See [Reloading with a preflight](#reloading-with-a-preflight) below.
+
 The whole config is built again exactly as a start builds it: the
 layers are discovered again, layer pinning applies, every section is
 validated and the policy and reachability checks run. Files the config
@@ -225,6 +234,101 @@ rejection or `config reload applied; changed: <sections>`, naming the
 top-level sections that changed (and `auth` or `policy` when only the
 file they name did). Section names only, never values. Logged at INFO
 and ERROR; run with `--verbose` to see INFO.
+
+The outcome is also on `GET /health` and, with `metrics.enabled`, on
+`/metrics`. `/health` always answers 200 with `status`; the `config`
+block is added for every caller when `auth:` is off, and with `auth:`
+on only for a caller whose key `/metrics` would accept. Any other
+caller gets `{"status": "online"}` with a 200, whatever stopped the key
+check: no key, a wrong one, a client the key does not list, an OIDC
+token the resolver refuses:
+
+```json
+{
+  "status": "online",
+  "config": {
+    "digest": "3f9a0c4e7b21d856",
+    "reloads": {"applied": 2, "rejected": 1, "restart_required": 0},
+    "last_reload": "2026-12-14T09:30:00Z"
+  }
+}
+```
+
+- `reloads` counts every reload since the process started, by result:
+  `applied`; `rejected` (the old config kept serving); `restart_required`
+  (applied, except for sections only a restart changes, below).
+- `last_reload` is the UTC time of the last reload that applied (either
+  of the two that apply); `null` until one has.
+- `digest` identifies what is in force: the merged config, the files it
+  names that a reload reads again, and the command-line settings that
+  shape routing. Equal on every worker and replica serving the same,
+  different when anything but a secret differs. It changes on a reload
+  that applied something, and not on a rejected one, nor on one that
+  changed only restart-only sections. Use it to check that a reload
+  took, or that replicas agree.
+
+The metrics are `routellm_config_reloads_total{result}`,
+`routellm_config_last_reload_success_timestamp_seconds` (absent until a
+reload applies) and `routellm_config_info{digest}` (always 1); see
+[metrics.md](metrics.md).
+
+With `--workers N` all of this is per worker, on `/health` as on
+`/metrics`: each worker counts its own reloads and holds its own
+digest, and a request reaches one of them. After signalling every
+worker, ask a few times, or scrape each worker, to see them all.
+
+**What the digest covers.** The first 16 hex characters of a SHA-256
+over canonical JSON (keys sorted) of:
+
+- the merged config, with the restart-only sections as the process
+  runs them;
+- the files the config names that a reload reads again. `policy:`,
+  `quality_from:` and `auth.oidc.jwks_file` are parsed and masked like
+  the config; `auth.keys_file`, a `usage_estimator` tokenizer and a
+  `prompt_file` count only by a SHA-256 of their bytes, never their
+  content. Key files (`audit.hmac_key_file`, `redact.store.key_file`)
+  are secrets and are left out, as are the files the server writes
+  (databases, logs, reports). Only a regular file is read; a FIFO or
+  device counts as present, never read;
+- the command-line settings, except where it listens, how many workers,
+  `--verbose` and which config file (`--config`, `--no-user-config`;
+  the config they lead to is covered above).
+
+**Secrets are masked before hashing.** Each is replaced by a fixed mask:
+
+- the value of a key, at any depth, that names one. Names are compared
+  normalised (`X-Api-Key` and `apiKey` read as `x_api_key` and
+  `api_key`): one ending in `api_key(s)`, `access_key`, `auth_key`,
+  `private_key` or `secret_key`; one with a word `secret(s)`,
+  `password(s)`, `passwd`, `pwd`, `pass`, `passphrase`, `token`,
+  `apikey(s)`, `credential(s)`, `authorization`, `bearer`, `cookie` or
+  `dsn`; or one that is, as a whole, `auth`, `keys` or `tokens` (as a
+  word in a longer name they are too common: `author`, `max_tokens`).
+  A name ending `_env`, `_file` or `_path` says where a secret is and
+  is kept;
+- every value under a key ending `headers` (a map, a list of
+  `{name, value}`, a list of `Name: value` strings);
+- within any string: a URL's whole userinfo, wherever the URL stands
+  (`https://TOKEN@host`, `redis://:pw@host`); in a string that is a
+  URL, the value of a query or fragment parameter so named or named
+  `key`, `sig`, `signature` or `code`; a `NAME=value` pair whose name
+  is so named (`password=`, `PWD=` in libpq and ODBC strings,
+  `OPENAI_API_KEY=` in an environment line); the value of a flag so
+  named, after a space or `=` (`tool --password x`); a `Bearer` or
+  `Basic` credential;
+- in a list: the item after a flag so named or after `-p`, or the
+  part after its `=` (`["--password", x]`, `["-p", x]`,
+  `["--api-key=x"]`);
+- any string in which the credential finder, with the matchers set
+  under `redact.secrets`, sees a secret (a provider key format, a
+  private-key block, a bearer token).
+
+A secret held in some other shape, under a name none of these rules
+know, is hashed like any value: the digest then changes with it, and
+someone who knew every other byte of the config could test a guess at
+it. Keep secrets in `api_key_env` and the like, which the config only
+names. The hash is deliberately unkeyed: a keyed one would need a key
+shared by every process to stay comparable, itself a secret to manage.
 
 The build runs beside the requests being served, so they are not held
 up. A signal that arrives while a reload runs is not run alongside it:
@@ -286,13 +390,17 @@ key in the environment needs a restart; a changed variable *name* in
 the config, pointing at a variable the process already has, reloads.
 
 **Workers.** With `--workers N` each worker process holds its own config
-and reloads on its own `SIGHUP`. Signal every worker, not the parent:
+and reloads on its own `SIGHUP`. Signal every worker, and only them:
 
 ```sh
-pkill -HUP -P <parent pid>
+routellm-reload --pid <parent pid> --workers --lint "<preflight>"
+# or, by hand: children of the parent that multiprocessing spawned
+pkill -HUP -P <parent pid> -f spawn_main
 ```
 
-The parent is uvicorn's supervisor, which handles `SIGHUP` itself by
+Not `pkill -HUP -P <parent pid>` alone: the parent's children include
+multiprocessing's resource tracker, which `SIGHUP` ends. The parent is
+uvicorn's supervisor, which handles `SIGHUP` itself by
 restarting every worker: that is a restart, not a reload, and a config
 that fails to start then stops the server. Signal a process only once
 it is serving: before its startup completes, `SIGHUP` still ends it.
@@ -310,6 +418,89 @@ replaces it.
 
 Where the platform has no `SIGHUP` (Windows) there is no reload; the
 server starts and serves as usual.
+
+### Reloading with a preflight
+
+A reload runs every check a start runs, but not a deployment's own
+preflight, such as a lint a start script runs before it starts the
+server. `routellm-reload` (also `python -m routellm.reload_cli`) runs
+that preflight, and sends `SIGHUP` only when it passes:
+
+```sh
+# a pid, a pidfile, or the launchd job that runs the server
+routellm-reload --pid 4242 --lint "python lint.py --config host.yaml"
+routellm-reload --pidfile /run/routellm.pid --lint "./preflight.sh"
+routellm-reload --launchd com.example.routellm --lint "python lint.py"
+# a --workers N server: give the parent; each worker is signalled
+routellm-reload --pid <parent pid> --workers --lint "./preflight.sh"
+```
+
+- `--lint COMMAND` is split as a shell would split it and run without a
+  shell, in the caller's environment; repeat it for several, each must
+  exit 0 within `--lint-timeout` seconds (default 120), or it is stopped
+  and counts as failed. A preflight that reads secrets from the environment needs them
+  in the caller's environment, as the start script provides them to its
+  own. To signal without one, say so: `--no-lint`.
+- The server is found by `--pid`, `--pidfile` (a file holding the pid)
+  or `--launchd LABEL` (the pid `launchctl list LABEL` reports;
+  `launchctl` sees the caller's own domain only, so a LaunchDaemon
+  needs `sudo`). Its
+  command line must contain `--expect` (default
+  `routellm.openai_server`), so a stale pid now held by another process
+  is never signalled. It is looked up before the preflight and again
+  after it.
+- `--workers` signals each worker under the given process: a child
+  whose command line carries multiprocessing's `spawn_main` or
+  `--multiprocessing-fork`, or `--expect`. Never the process itself,
+  whose `SIGHUP` restarts every worker, and never its other children,
+  such as the resource tracker (see Workers above). A process that has
+  workers is refused without `--workers`.
+- Processes are read from `/proc` where there is one, else with `ps`
+  and `pgrep` (children also with `pgrep` when the kernel shows no
+  per-thread `children` lists).
+- `--dry-run` runs the preflight and finds the server, then sends
+  nothing.
+- `--wait` reads the server's `/health` before the signal and then
+  every 0.2 s until one of `config.reloads` moves, and exits by the
+  result (table below); `--wait-timeout` (seconds, default 30) bounds
+  it. The address is `--url`, else built from the server's `--host`
+  and `--port` (a wildcard host is reached on loopback). Without
+  `--port` the port is uvicorn's default, 8000, when uvicorn runs the
+  server, and 6060 under `python -m routellm.openai_server`; for any
+  other command line pass `--url`. With `auth:` on, `--key-env VAR`
+  names the environment variable holding a key `/health` accepts; it
+  is sent as a bearer token to that address only, never printed. A
+  redirect is not followed, so the key never goes elsewhere: it counts
+  as no record. Without a readable record before the signal (server
+  unreachable, a redirect, an answer that is not a record or larger
+  than 64 KiB, or `auth:` on and no key), nothing is sent. `--url` and
+  `--key-env` need `--wait`. One process only: `--wait` with
+  `--workers` is refused, since each worker counts its own reloads and
+  a request reaches one of them.
+
+It prints pids and its own messages, never a command line, an argument
+or an environment value; the preflight's own output is passed through.
+
+| Exit | Meaning |
+|------|---------|
+| 0 | Signal sent (with `--dry-run`: would be) |
+| 1 | A preflight failed, timed out or could not run; nothing sent |
+| 2 | Usage: no way to find the server, neither `--lint` nor `--no-lint`, a process with workers and no `--workers`, or no `SIGHUP` on this platform |
+| 3 | No server: nothing at the pid, the pidfile missing or holding no pid, the launchd job not loaded or not running, the process not a routellm server, or no worker under it |
+| 4 | Not permitted to signal the process |
+| 5 | The processes cannot be looked at: no `/proc`, and `ps` or `pgrep` is missing or did not answer in time |
+| 6 | `--wait`: the reload was rejected; the previous config still serves |
+| 7 | `--wait`: applied, except sections that need a restart |
+| 8 | `--wait`: no reload counted within `--wait-timeout` |
+| 9 | `--wait`: no reload record to read before the signal (unreachable, a redirect, not a record, or hidden without a key); nothing sent |
+
+Usage (2) also covers `--wait` with `--workers`, `--url` or
+`--key-env` without `--wait`, and a `--key-env` variable that is not
+set.
+
+Without `--wait`, exit 0 means the signal was delivered, not that the
+reload applied: the server decides that, and logs it and reports it on
+`/health` as above.
 
 ---
 
