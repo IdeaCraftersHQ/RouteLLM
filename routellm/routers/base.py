@@ -59,6 +59,18 @@ class Router(abc.ABC):
     #: time; see the class docstring. Off unless a router opts in.
     CONCURRENT_SCORING = False
 
+    #: Whether a config reload may hand this instance to the new runtime
+    #: when its build key is unchanged (`routellm.router_reuse`), rather
+    #: than building it again. The old and new runtime then share it
+    #: while requests on the old one finish, so set it only when the
+    #: instance holds nothing per-config beyond its constructor
+    #: arguments, nothing a request changes, and nothing a reload would
+    #: need fresh, and nothing construction reads that no constructor
+    #: argument names (the build key cannot see it). Off unless a router
+    #: opts in, and read from the class's own namespace, never inherited:
+    #: a subclass of an opted-in router sets it again itself.
+    REUSE_ACROSS_RELOADS = False
+
     #: True for a router that embeds each prompt through the embedding
     #: endpoint (`routellm.routers.embeddings.embed`). The controller then
     #: needs one at startup and holds the router to the request's class.

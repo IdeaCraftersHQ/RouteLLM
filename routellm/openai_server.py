@@ -758,7 +758,8 @@ def build_runtime(
     With `previous` (a reload), what lives for the whole process is
     taken from it rather than opened again: the cache, the payment
     session and budget, and the restart-only sections, whose changes are
-    listed in `restart_needed` instead. Prompt embeddings are configured
+    listed in `restart_needed` instead; a router whose build inputs are
+    unchanged is taken from it too (`routellm.router_reuse`). Prompt embeddings are configured
     into the `routellm.routers.embeddings` target in scope.
 
     Raises
@@ -991,6 +992,7 @@ def _build_rest(
         transforms=build_transforms(file_config, config_origin, loaded.resolve_path),
         session_affinity=session_affinity,
         state_store=store,
+        reuse_routers_of=previous.controller if previous is not None else None,
     )
     # Built here so a tokenizer that cannot load (a missing `tokenizer.json`)
     # stops startup, not the first request that needed it.

@@ -20,7 +20,7 @@ from typing import Any
 from litellm import UnsupportedParamsError, acompletion, completion
 from tqdm import tqdm
 
-from routellm import request_fallbacks, telemetry, transcription, video
+from routellm import request_fallbacks, router_reuse, telemetry, transcription, video
 from routellm import requirements as requirements_module
 from routellm.access import AccessResolver, current_access
 from routellm.access_gate import (
@@ -253,6 +253,7 @@ class Controller:
         state_store=None,
         router_classes: Mapping[str, type] | None = None,
         catalog_offline: bool = False,
+        reuse_routers_of: "Controller | None" = None,
     ):
         """Initialize controller with routers and configuration.
 
@@ -370,6 +371,11 @@ class Controller:
             with none, the catalog counts as unavailable, as when a
             fetch fails. Default False: a snapshot older than its time
             to live is refreshed from the network first.
+        reuse_routers_of : Controller, optional
+            The controller a config reload replaces. A router it built
+            from the same class with the same build key, whose class
+            opts in, is taken from it instead of being built again (see
+            `routellm.router_reuse`); nothing of it is changed.
 
         Raises
         ------
@@ -427,6 +433,9 @@ class Controller:
         self.default_router = default_router or (routers[0] if routers else None)
         self.default_threshold = default_threshold
         self.routers = {}
+        #: Build key of each router (`routellm.router_reuse.build_key`);
+        #: None for one that has none or does not opt in: never reused.
+        self.router_keys: dict[str, tuple | None] = {}
         # Registry endpoint each hosted router sends prompts to.
         self._router_upstreams: dict[str, str] = {}
         self.api_base = api_base
@@ -601,7 +610,17 @@ class Controller:
             if getattr(router_cls, "requires_upstream", False):
                 router_config.update(self._router_upstream(router, router_config))
                 self._router_upstreams[router] = router_config["upstream"]
-            self.routers[router] = router_cls(**router_config)
+            # Keyed before construction, on the arguments as passed.
+            reused, self.router_keys[router], why = router_reuse.plan(
+                reuse_routers_of, router, router_cls, router_config
+            )
+            if reused is not None:
+                logger.info("router %s reused: its build inputs are unchanged", router)
+                self.routers[router] = reused
+            else:
+                if why is not None:
+                    logger.info("router %s built anew: %s", router, why)
+                self.routers[router] = router_cls(**router_config)
             if router_pbar:
                 router_pbar.update(1)
 

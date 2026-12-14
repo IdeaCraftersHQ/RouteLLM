@@ -24,7 +24,7 @@ import dataclasses
 import inspect
 import os
 import weakref
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -97,6 +97,22 @@ def concurrent_scoring(router: Any) -> bool:
     return getattr(router, "CONCURRENT_SCORING", False) is True
 
 
+class _Serial:
+    """One router's single-worker executor, shut down once no scorer holds it.
+
+    Holds the router, so its id, the key it is filed under, is never
+    reused by another object while this lives.
+    """
+
+    __slots__ = ("__weakref__", "executor", "router")
+
+    def __init__(self, router: Any):
+        self.router = router
+        name = f"routellm-score-{type(router).__name__}"
+        self.executor = ThreadPoolExecutor(1, thread_name_prefix=name)
+        weakref.finalize(self, self.executor.shutdown, wait=False)
+
+
 class Scorer:
     """Runs `Score` calls in worker threads, off the event loop.
 
@@ -106,7 +122,9 @@ class Scorer:
     they were requested. A request cancelled while its call runs leaves
     that call to finish in its thread; the next call for the router
     queues behind it, so a serialised router never overlaps itself and
-    no slot is left held.
+    no slot is left held. A router a config reload reuses keeps its
+    executor (`adopt`), so requests on the old and the new runtime queue
+    on the same thread.
 
     Each call runs in a copy of the caller's context, so the request's
     trace span, audit record and other context variables are visible to
@@ -117,29 +135,35 @@ class Scorer:
     def __init__(self, pool_workers: int = POOL_WORKERS):
         self._pool_workers = pool_workers
         self._pool: ThreadPoolExecutor | None = None
-        self._serial: dict[int, tuple[Any, ThreadPoolExecutor]] = {}
+        self._serial: dict[int, _Serial] = {}
 
     def _executor(self, router: Any) -> ThreadPoolExecutor:
         if concurrent_scoring(router):
             if self._pool is None:
-                self._pool = self._own(
-                    ThreadPoolExecutor(self._pool_workers, thread_name_prefix="routellm-score")
+                self._pool = ThreadPoolExecutor(
+                    self._pool_workers, thread_name_prefix="routellm-score"
                 )
+                weakref.finalize(self, self._pool.shutdown, wait=False)
             return self._pool
-        # Keyed by identity and holding the router, so the id is never
-        # reused by another object while the entry lives.
+        return self._serial_for(router).executor
+
+    def _serial_for(self, router: Any) -> _Serial:
         held = self._serial.get(id(router))
         if held is None:
-            name = f"routellm-score-{type(router).__name__}"
-            held = self._serial[id(router)] = (
-                router,
-                self._own(ThreadPoolExecutor(1, thread_name_prefix=name)),
-            )
-        return held[1]
+            held = self._serial[id(router)] = _Serial(router)
+        return held
 
-    def _own(self, executor: ThreadPoolExecutor) -> ThreadPoolExecutor:
-        weakref.finalize(self, executor.shutdown, wait=False)
-        return executor
+    def adopt(self, old: "Scorer", routers: Iterable[Any]) -> None:
+        """Score each of `routers` on the executor `old` scores it on.
+
+        For the routers a reload reuses: a serialised one must not score
+        for the old runtime and the new one at once. One `old` has not
+        scored on yet gets its executor now, so a request still on the
+        old runtime queues on it too. Concurrent routers need nothing.
+        """
+        for router in routers:
+            if not concurrent_scoring(router):
+                self._serial[id(router)] = old._serial_for(router)
 
     async def __call__(self, score: Score) -> Any:
         loop = asyncio.get_running_loop()
