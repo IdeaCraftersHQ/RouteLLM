@@ -95,6 +95,9 @@ class Principal:
         Group memberships carried by this principal, deduplicated in order.
     oid : str, optional
         Object identifier from an OIDC ID token, when authenticated via OIDC.
+    allowed_models : tuple of str, optional
+        Tier or endpoint names this caller may address, when its key carries
+        a list of its own; None means the key limits nothing here.
     """
 
     principal: str
@@ -103,6 +106,7 @@ class Principal:
     kind: Literal["user", "service"] | None = None
     groups: tuple[str, ...] = ()
     oid: str | None = None
+    allowed_models: tuple[str, ...] | None = None
 
     def allows(self, data_class: str) -> bool:
         return data_class in self.allowed_classes
@@ -375,12 +379,16 @@ class CompositeResolver:
         static: StaticKeyResolver | None = None,
         service_keys: Any | None = None,
         oidc: Any | None = None,
+        app_keys: Any | None = None,
     ) -> None:
         self.static = static
         self.service_keys = service_keys
         self.oidc = oidc
+        self.app_keys = app_keys
 
     def resolve(self, bearer: str, headers: Mapping[str, str] | None = None) -> Principal | None:
+        if self.app_keys is not None and self.app_keys.owns(bearer):
+            return self.app_keys.resolve(bearer, headers)
         if self.oidc is not None and bearer.startswith("eyJ") and bearer.count(".") == 2:
             return self.oidc.resolve(bearer, headers)
         if self.static is not None:
@@ -418,12 +426,14 @@ class CompositeResolver:
             _same_part(self.static, other.static)
             and _same_part(self.service_keys, other.service_keys)
             and _same_part(self.oidc, other.oidc)
+            and _same_part(self.app_keys, other.app_keys)
         )
 
     def close(self) -> None:
         """Close any stateful backing store owned by this resolver."""
-        if self.service_keys is not None and hasattr(self.service_keys, "close"):
-            self.service_keys.close()
+        for part in (self.service_keys, self.app_keys):
+            if part is not None and hasattr(part, "close"):
+                part.close()
 
 
 _AUTH_KEYS = frozenset({"keys_file", "service_keys_db", "oidc"})
@@ -432,7 +442,10 @@ _AUTH_KEYS = frozenset({"keys_file", "service_keys_db", "oidc"})
 def build_auth(file_config: dict[str, Any] | None, config_path: str | None, resolve_path=None):
     """Return the resolver the `auth:` section asks for, else None (auth off)."""
     raw = (file_config or {}).get("auth")
+    authority = (file_config or {}).get("key_authority")
     if raw is None:
+        if authority is not None:
+            raise ConfigError("`key_authority:` needs `auth.oidc`: key requests are made with OIDC tokens")
         return None
     require_shape(raw, "auth:")
     unknown = set(raw) - _AUTH_KEYS
@@ -477,9 +490,20 @@ def build_auth(file_config: dict[str, Any] | None, config_path: str | None, reso
 
         oidc = build_oidc_resolver(raw_oidc, resolve)
 
-    if static is not None and service_keys is None and oidc is None:
+    app_keys = None
+    if authority is not None:
+        if oidc is None:
+            raise ConfigError("`key_authority:` needs `auth.oidc`: key requests are made with OIDC tokens")
+        from routellm.app_keys import AppKeyStore, parse_key_authority
+
+        cfg = parse_key_authority(require_shape(authority, "key_authority:"), resolve)
+        app_keys = AppKeyStore(cfg.store, cfg)
+
+    if static is not None and service_keys is None and oidc is None and app_keys is None:
         return static
-    return CompositeResolver(static=static, service_keys=service_keys, oidc=oidc)
+    return CompositeResolver(
+        static=static, service_keys=service_keys, oidc=oidc, app_keys=app_keys
+    )
 
 
 def bearer_token(authorization: str | None) -> str | None:

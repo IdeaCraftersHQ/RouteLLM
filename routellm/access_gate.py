@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -76,6 +77,9 @@ def resolve_request_access(
 ) -> ResolvedAccess | None:
     """Resolve `ResolvedAccess` for `principal` and bind it to request state and context."""
     resolved = access_resolver.resolve(principal) if access_resolver is not None else None
+    key_models = getattr(principal, "allowed_models", None)
+    if key_models is not None:
+        resolved = replace(resolved or ResolvedAccess(), addressed_models=frozenset(key_models))
     if http_request is not None:
         http_request.state.access = resolved
     current_access.set(resolved)
@@ -107,6 +111,10 @@ def check_addressed_model(resolved: ResolvedAccess | None, model: str | None) ->
     """Return `'access:model'` when `resolved` denies the addressed `model`, else None."""
     if resolved is None or not model:
         return None
+    if resolved.addressed_models is not None and not (
+        set(_addressed_candidates(model)) & resolved.addressed_models
+    ):
+        return "access:key_model"
     if not resolved.models.admits_any(_addressed_candidates(model)):
         return "access:model"
     return None

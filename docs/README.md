@@ -23,6 +23,7 @@ need; come back for the next layer later.
 | Page | Read when |
 |---|---|
 | [access.md](access.md) | Caller identity (static keys, service keys, OIDC), provider credentials, per-group rules |
+| [app-keys.md](app-keys.md) | Self-service application keys: request, approval, expiry, OIDC admin API |
 | [quotas.md](quotas.md) | Budgets, rate limits, spend reports, what a refused caller sees |
 | [redact.md](redact.md) | Personal data or secrets in prompts: detect, block or redact before cloud egress |
 | [payments.md](payments.md) | An upstream charges per call over x402: wallet, per-payment caps, total budget |

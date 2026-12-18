@@ -941,6 +941,9 @@ def _build_rest(
             )
 
     auth = build_auth(file_config, config_origin, loaded.resolve_path)
+    app_keys = getattr(auth, "app_keys", None)
+    if app_keys is not None and audit is not None:
+        app_keys.on_event = audit.admin_event
     warn_undefined_groups(access, auth)
     if policy is not None:
         check_policy_principals(policy, auth)
@@ -2456,6 +2459,11 @@ def create_app(settings: ServerSettings | None = None, /, **overrides) -> fastap
     for exc, handler in EXCEPTION_HANDLERS.items():
         app.add_exception_handler(exc, handler)
     app.include_router(api)
+    from routellm.app_keys import KeyAuthorityError
+    from routellm.key_authority_routes import admin_router, key_authority_error_handler
+
+    app.add_exception_handler(KeyAuthorityError, key_authority_error_handler)
+    app.include_router(admin_router)
     from routellm.non_chat_routes import NON_CHAT_AUDITED_ROUTES, non_chat_router
 
     AUDITED_ROUTES.update(NON_CHAT_AUDITED_ROUTES)

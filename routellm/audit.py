@@ -246,6 +246,18 @@ class Auditor:
         self.resolve = resolve
         self.failures = 0
 
+    def admin_event(self, event: Mapping[str, Any]) -> None:
+        """Write one admin event (a key action). A failed write is counted, not raised.
+
+        The action has already committed and its event is held in the
+        key store, so a sink failure cannot undo it.
+        """
+        try:
+            self.sink.emit(event)
+        except Exception:
+            self.failures += 1
+            logging.getLogger(__name__).error("audit: admin event not written")
+
     def digest(self, text: str) -> str:
         """Keyed HMAC-SHA256 of `text`, hex."""
         return hmac.new(self._key, text.encode("utf-8", "replace"), hashlib.sha256).hexdigest()

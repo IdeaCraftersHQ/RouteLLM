@@ -47,6 +47,7 @@ PINNED_KEYS: tuple[str, ...] = (
     "tag_namespaces",
     "egress_gates",
     "auth",
+    "key_authority",
     "access",
     "credentials",
     "decision",

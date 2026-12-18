@@ -42,6 +42,7 @@ SERVER_SECTIONS = (
     "comparison",
     "traces",
     "auth",
+    "key_authority",
     "access",
     "credentials",
     "embeddings",
