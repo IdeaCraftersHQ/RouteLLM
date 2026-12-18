@@ -95,6 +95,9 @@ class Principal:
         Group memberships carried by this principal, deduplicated in order.
     oid : str, optional
         Object identifier from an OIDC ID token, when authenticated via OIDC.
+    allowed_models : tuple of str, optional
+        Tier or endpoint names this caller may address, when its key carries
+        a list of its own; None means the key limits nothing here.
     """
 
     principal: str
@@ -103,6 +106,7 @@ class Principal:
     kind: Literal["user", "service"] | None = None
     groups: tuple[str, ...] = ()
     oid: str | None = None
+    allowed_models: tuple[str, ...] | None = None
 
     def allows(self, data_class: str) -> bool:
         return data_class in self.allowed_classes
