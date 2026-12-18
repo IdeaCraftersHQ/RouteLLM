@@ -88,16 +88,19 @@ def test_a_mapping_is_not_another_principal_s():
         r.restore("x", mid, RedactContext(principal="b", request_id="r1"))
 
 
-def test_a_failed_write_leaves_no_open_transaction():
+def test_a_failed_write_leaves_no_open_transaction(monkeypatch):
     store = TokenStore(None)
-    r = Redactor(store, analyze=analyze)
-    ctx = RedactContext(principal="p", request_id="r1")
-    r.redact(f"a {SECRET}", ctx)
-    with pytest.raises(Exception):
-        store.assign("s", "c", [("x", None)], frozenset(), counter_expires=False)
-    # a leftover transaction would make the next BEGIN fail
-    _, mid = r.redact(f"b {SECRET}", RedactContext(principal="p", request_id="r2"))
-    assert mid
+    good = store.principal_id
+
+    def boom(principal):
+        raise RuntimeError("fails after BEGIN")
+
+    monkeypatch.setattr(store, "principal_id", boom)
+    with pytest.raises(RuntimeError):
+        store.new_mapping("p", "scope")  # BEGIN IMMEDIATE is open when it raises
+    monkeypatch.setattr(store, "principal_id", good)
+    # a leftover transaction would make this BEGIN fail
+    assert store.new_mapping("p", "scope")
 
 
 def test_concurrent_requests_do_not_mix_or_fail():
