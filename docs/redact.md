@@ -305,6 +305,25 @@ sent upstream.
 - A mapping and each token expire `ttl_s` after creation / last use;
   expired rows are purged on the next write.
 
+### Memory backend
+
+`redact.store.backend: memory` (Python: `TokenStore(None)`) keeps the same
+SQLite store in process memory. No database file, no key file: nothing is
+at rest, so nothing to place, back up or wipe.
+
+- Why it is enough: the server scopes a mapping to one request and reads
+  its values once, before the call goes out. Nothing reads the store
+  afterwards; a restart costs only the requests in flight.
+- After a restart a restore finds no mapping and raises `MappingError`:
+  the request is refused, never answered with placeholders or guesses.
+- The gateway key is random per process, so lookup keys do not survive a
+  restart either.
+- `store.path` is refused with it. `ttl_s` and `encryption` still apply
+  (the encrypted column keeps ciphertext in a memory dump of the row, not of the key).
+- `stable_across_requests` (conversation scope, Python API) needs a
+  store that outlives the process: use the file backend for it.
+- Memory is bounded by `ttl_s`: rows are purged on the next write.
+
 ### Protecting stored values
 
 The store's value column goes through a `ValueCipher`
@@ -350,7 +369,8 @@ redact:
   client_id_patterns: ['CLI-\d{6}']
   non_text: refuse             # refuse (default) | pass
   store:
-    path: state/tokens.db      # default $XDG_STATE_HOME/routellm/redact/tokens.db
+    backend: file              # file (default) | memory
+    path: state/tokens.db      # file backend; default $XDG_STATE_HOME/routellm/redact/tokens.db
     ttl_s: 86400
     encryption: none
   harness_report: redact-report.json   # required for redact + cloud; relative to this file
