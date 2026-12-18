@@ -1,6 +1,6 @@
 # Key authority: app keys issued, approved and revoked by the gateway
 
-Status: design, awaiting a decision on section 3 (data plane). Base: `next` at `3cf246b`.
+Status: built; option D decided (section 3). Base: `next` at `3cf246b`. Reference: [app-keys.md](../app-keys.md).
 
 **Goal.** The gateway is the one authority for application keys: who owns
 a key, which models it reaches, when it expires, who approved what. A
@@ -41,8 +41,8 @@ means the routes do not exist (404). Separate from `/v1/*`.
 - `Authorization: Bearer <OIDC ID/access token>` only. Static keys and
   service keys are refused on these routes (`401 auth_oidc_required`).
 - Verification is the existing `auth.oidc` resolver: signature (JWKS),
-  `iss`, `aud`, expiry, algorithm allow-list. Admin routes may use a
-  different audience than `/v1/*` (`key_authority.audience`).
+  `iss`, `aud`, expiry, algorithm allow-list. One audience for `/v1/*`
+  and `/admin/v1` (no separate admin audience).
 - Eligibility: the caller must belong to one of
   `key_authority.eligible_groups` (mapped group names), else `403
   not_eligible`.
@@ -56,7 +56,6 @@ means the routes do not exist (404). Separate from `/v1/*`.
 ```yaml
 key_authority:
   store: /var/lib/routellm/app_keys.db      # 0600, WAL
-  audience: routellm-admin                  # optional; default auth.oidc.audience
   eligible_groups: [employees]
   approvers: {oids: ["<oid>"], groups: []}
   key_prefix: rk-app-
@@ -64,7 +63,9 @@ key_authority:
   base_models: [private]                    # every key reaches these; no approval
   approvable_models: [external-ca, external-any]   # need an approval and a reason
   departments: [finance, tax, sales]        # optional closed list
-  base_classes: [A, B, C]                   # classes a key may send; the gate still applies
+  base_classes: []                          # Principal.allowed_classes; the policy decides when loaded
+  key_groups: [app-keys]                    # groups every app key carries (policy / access: match them)
+  endpoint_hint: https://gateway.example/v1 # returned by /options for the front end
   limits: {max_active_per_owner: 20, max_pending_per_owner: 5}
 ```
 
@@ -81,15 +82,16 @@ still cannot send a class the gate refuses.
   "name": "receipt-ocr",
   "purpose": "Read receipts for expense reports",
   "department": "finance",
-  "owner": {"oid": "…", "principal": "alice@example.org"},
+  "owner": {"oid": "…"},
   "models": ["private"],
   "requested_models": ["external-ca"],
   "request_reason": "needs a larger context window",
+  "ttl_days": 90,
   "state": "pending | approved | active | refused | revoked | expired",
   "last4": "k9Qz",
   "created_at": "2026-12-18T14:03:00Z",
   "expires_at": "2027-03-18T14:03:00Z",
-  "decided_by": {"oid": "…", "principal": "…"},
+  "decided_by": {"oid": "…"},
   "decided_at": "…",
   "decision_note": "…",
   "revoked_at": null
@@ -152,12 +154,14 @@ Owners see only their keys; asking for another owner's id is `404`.
 
 ### 2.6 Data-plane behaviour of a key
 
-A resolved app key yields a principal `app/<owner-principal>/<key id>`,
-`kind: service`, `groups` = owner's mapped groups at issue time (or none;
-config), and a key-level model list that is intersected with `access:`
-(`allow.models`). Checked at each request, not cached across restarts:
-status, `expires_at`, revocation. A refused model is a `403
-model_not_allowed`, before routing. Data class and egress rules run
+A resolved app key yields a principal `app/<owner oid>/<key id>`,
+`kind: service`, `groups` = `key_groups` plus `dept-<department>`, and a
+key-level list of tier or endpoint names. The list limits the model the
+request addresses (`model` field, `tier`); routing inside an allowed
+tier is the tier's own business. A refused model is `403` with reason
+`access:key_model`, before routing, and final: nothing is tried
+elsewhere. Checked at each request: status, `expires_at`, revocation.
+Tier and endpoint names allow letters, digits and `_` only. Data class and egress rules run
 after, unchanged. Budgets and rate limits resolve through `access:`
 groups (department as a group) so the config owner tunes them without code.
 
@@ -224,7 +228,7 @@ credential on. It replaces the `Authorization` header with its own
 upstream key, so the secret does not travel without a custom header and a
 proxy-side bypass of its own auth. Same hook problem as B.
 
-### Option D (recommended): keyed app traffic goes straight to the gateway
+### Option D (decided 2026-12-18): keyed app traffic goes straight to the gateway
 
 The edge proxy routes `Authorization: Bearer rk-app-...` on the
 OpenAI-compatible chat and models paths to the gateway; the gateway
@@ -249,19 +253,12 @@ for existing virtual keys, until each is moved.
 - Needs: edge routing rule by key prefix; the gateway reachable from the
   mesh and VPC sources only (same source allow-list as today).
 
-**Recommendation:** D, with A only as a stopgap if non-chat routes must be
-reachable with the same key. Reason: it is the only option where the
-authority also is the enforcer, which removes the sync and the forwarded
-actor in one move.
+**Decision:** D. A refusal is final (`403`, no fallback elsewhere);
+non-chat routes stay on the upstream proxy's own keys for now (out of
+scope). It is the only option where the authority also is the enforcer,
+which removes the sync and the forwarded actor in one move.
 
-**Why the build stops here.** D changes the edge routing, the fallback
-behaviour decided earlier (proxy fallbacks after a refusal) and the
-non-chat story for keyed apps. That is a client-side decision, not a
-detail to guess. The pieces common to every option (store, state machine,
-OIDC admin API, audit, key resolution on `/v1/*`) do not depend on it and
-can start once D or A is chosen.
-
-## 4. Build order once decided
+## 4. Build order (done unless marked)
 
 1. `app_keys` store: states, hash + last4, expiry, owner, models (tests: hash-only, show-once, expiry, revoke).
 2. Key resolver wired into `CompositeResolver` and a key-level model check.
@@ -269,3 +266,6 @@ can start once D or A is chosen.
 4. Admin audit events.
 5. Docs: `docs/app-keys.md`, `config.example.yaml`, index.
 6. Option-specific: A adds the provisioning client and reconcile; D adds nothing here (edge config only).
+
+**Deferred:** per-owner admin rate limit (`429 rate_limited`); renew
+for a key that was approved but never claimed; a CLI front end.
