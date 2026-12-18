@@ -319,7 +319,7 @@ at rest, so nothing to place, back up or wipe.
 - The gateway key is random per process, so lookup keys do not survive a
   restart either.
 - `store.path` is refused with it. `ttl_s` and `encryption` still apply
-  (the encrypted column keeps ciphertext in a memory dump of the row, not of the key).
+  (AES-GCM seals the value column; the key is still in process memory).
 - `stable_across_requests` (conversation scope, Python API) needs a
   store that outlives the process: use the file backend for it.
 - Memory is bounded by `ttl_s`: rows are purged on the next write.
