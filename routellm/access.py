@@ -300,6 +300,8 @@ class ResolvedAccess:
     rate_limit: RateLimitSpec | None = None
     matched_groups: tuple[str, ...] = ()
     used_fallback: bool = False
+    #: Names a key of its own limits the caller to (tier or endpoint); None limits nothing.
+    addressed_models: frozenset[str] | None = None
 
     @property
     def requires_priced_endpoints(self) -> bool:
