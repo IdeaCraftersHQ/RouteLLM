@@ -216,3 +216,12 @@ def test_the_presidio_engine_meets_its_table(tmp_path):
     got = run({"engine": "presidio", "client_id_patterns": [r"ACME-\d{5}"]}, work=tmp_path / "w")
     assert got["passed"] is True, got["failed"]
     assert got["categories"]["person"]["recall"] >= 0.9
+
+
+@pytest.mark.slow
+def test_a_memory_store_runs_the_world_and_leaves_no_token_file(tmp_path):
+    memory = {**RAW, "store": {"backend": "memory"}}
+    got = run(memory, work=tmp_path / "w")
+    assert got["passed"] is True, got["failed"]
+    assert got["checks"]["leak"]["client_restored"]
+    assert not (tmp_path / "w" / "tokens.db").exists()

@@ -124,3 +124,10 @@ def test_presidio_is_the_default_engine(tmp_path, monkeypatch):
     transform = build_redact_transform(raw, None)
     transform.forward(MSG, CTX)
     assert {"fr", "en"} <= set(seen)
+
+
+def test_backend_file_is_the_default_and_explicit_file_is_the_same(tmp_path):
+    build_redact_transform(cfg(tmp_path), None)
+    explicit = cfg(tmp_path, store={"backend": "file", "path": str(tmp_path / "b" / "tokens.db")})
+    build_redact_transform(explicit, None)
+    assert (tmp_path / "state" / "tokens.db").exists() and (tmp_path / "b" / "tokens.db").exists()

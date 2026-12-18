@@ -1,11 +1,21 @@
 """Local token store for reversible placeholders.
 
-SQLite, owner-only. Lives on the gateway host and is read by nothing but
-`Redactor.restore`: its contents never reach a log, a trace, the response
-cache, an audit event or an upstream call.
+SQLite, in one of two places, chosen by the caller:
 
-Layout of the directory holding the database: mode 0700; database and
-key file: mode 0600, tightened if an older file is looser.
+- a file (`path` given): owner-only, on the gateway host;
+- process memory (`path=None`): nothing is written to any file, so
+  nothing is at rest. Mappings die with the process; a restore after a
+  restart finds no mapping and the request is refused, never guessed.
+  The right choice when mappings only have to outlive one request, which
+  is every mapping the server's `redact:` section makes (it scopes to
+  the request and reads the values once, before the call goes out).
+
+Either way it is read by nothing but `Redactor.restore`: its contents
+never reach a log, a trace, the response cache, an audit event or an
+upstream call.
+
+File layout, for the file store: directory mode 0700; database and key
+file: mode 0600, tightened if an older file is looser.
 
 A value is looked up by `HMAC-SHA256(gateway_key, scope || value)`, so
 the lookup column cannot be matched against a guessed value without the
@@ -20,6 +30,7 @@ import hmac
 import os
 import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Iterable
 
@@ -76,7 +87,9 @@ def _private_file(path: str, create: bool = True) -> None:
 class TokenStore:
     """Mappings from placeholders back to values, with a TTL.
 
-    `path`: database file. `key`: gateway key (32 bytes); when omitted it
+    `path`: database file, or None for a store held in process memory
+    only (no file, no key file; the gateway key, when omitted, is random
+    per process). `key`: gateway key (32 bytes); when omitted it
     is read from, or created in, `<path>.key`. `ttl_s`: lifetime of a
     mapping and of each token, counted from the last use of the token.
     `cipher`: protection of the stored values (default: none, file modes
@@ -85,7 +98,7 @@ class TokenStore:
 
     def __init__(
         self,
-        path: str,
+        path: str | None,
         *,
         key: bytes | None = None,
         ttl_s: float = DEFAULT_TTL_S,
@@ -95,16 +108,22 @@ class TokenStore:
         if ttl_s <= 0:
             raise ValueError("ttl_s must be positive")
         self.path = path
-        self.key_path = path + ".key"
+        self.key_path = path + ".key" if path is not None else None
+        self._shared: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
         self.ttl_s = ttl_s
         self.cipher = cipher if cipher is not None else PlainCipher()
         self._clock = clock
-        parent = os.path.dirname(path)
-        if parent and not os.path.isdir(parent):
-            os.makedirs(parent, mode=0o700, exist_ok=True)
-            os.chmod(parent, 0o700)
-        _private_file(path)
-        self._key = key if key is not None else self._load_key()
+        if path is None:
+            self._shared = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+            self._key = key if key is not None else secrets.token_bytes(32)
+        else:
+            parent = os.path.dirname(path)
+            if parent and not os.path.isdir(parent):
+                os.makedirs(parent, mode=0o700, exist_ok=True)
+                os.chmod(parent, 0o700)
+            _private_file(path)
+            self._key = key if key is not None else self._load_key()
         if len(self._key) < 16:
             raise ValueError("gateway key too short")
         with self._conn() as c:
@@ -125,7 +144,9 @@ class TokenStore:
         os.chmod(self.key_path, 0o600)
         return key
 
-    def _conn(self) -> sqlite3.Connection:
+    def _conn(self):
+        if self._shared is not None:
+            return _Held(self._shared, self._lock)
         conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         return _Closing(conn)
 
@@ -304,4 +325,28 @@ class _Closing:
 
     def __exit__(self, *exc):
         self._c.close()
+        return False
+
+
+class _Held:
+    """The memory store's one connection, used by one caller at a time.
+
+    Leaving the block rolls back a transaction left open (a file
+    connection gets that from closing) and keeps the connection.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, lock):
+        self._c = conn
+        self._lock = lock
+
+    def __enter__(self):
+        self._lock.acquire()
+        return self._c
+
+    def __exit__(self, *exc):
+        try:
+            if self._c.in_transaction:
+                self._c.execute("ROLLBACK")
+        finally:
+            self._lock.release()
         return False

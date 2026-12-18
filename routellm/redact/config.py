@@ -9,12 +9,18 @@ redact:
   models: {fr: fr_core_news_md, en: en_core_web_md}
   non_text: refuse            # refuse (default) | pass: parts that are not text
   store:
-    path: state/tokens.db     # default: $XDG_STATE_HOME/routellm/redact/tokens.db
+    backend: file             # file (default) | memory: nothing written to disk, see below
+    path: state/tokens.db     # file backend; default: $XDG_STATE_HOME/routellm/redact/tokens.db
     ttl_s: 86400
     encryption: none          # none | aes-gcm (see routellm.redact.cipher)
     key_file: /etc/routellm/redact.key
   harness_report: redact-report.json   # required to let a redact class reach the cloud
 ```
+
+`backend: memory` keeps the mappings in process memory only: no database, no
+key file, nothing at rest. Mappings die with the process; the server's
+mappings only have to outlive one request, so a restart costs nothing but
+the requests in flight. `path` is refused with it: a path would suggest a file.
 
 Everything is checked at startup; nothing is left for the first request
 to discover. With `engine: presidio` the analysis engine and its models
@@ -47,7 +53,8 @@ _KEYS = {
     "store",
     "harness_report",
 }
-_STORE_KEYS = {"path", "ttl_s", "encryption", "key_file", "key_env"}
+_STORE_KEYS = {"backend", "path", "ttl_s", "encryption", "key_file", "key_env"}
+_BACKENDS = ("file", "memory")
 _LANGUAGES = ("fr", "en")
 
 
@@ -142,6 +149,11 @@ def build_redact_transform(
     unknown = sorted(set(store) - _STORE_KEYS)
     if unknown:
         raise ConfigError(f"redact.store: unknown key(s) {', '.join(unknown)}")
+    backend = store.get("backend", "file")
+    if backend not in _BACKENDS:
+        raise ConfigError(f"redact.store.backend must be file or memory, got {backend!r}")
+    if backend == "memory" and "path" in store:
+        raise ConfigError("redact.store.path does not apply to backend: memory (nothing is written)")
     ttl = store.get("ttl_s", DEFAULT_TTL_S)
     if isinstance(ttl, bool) or not isinstance(ttl, int | float) or ttl <= 0:
         raise ConfigError("redact.store.ttl_s must be a positive number of seconds")
@@ -159,7 +171,9 @@ def build_redact_transform(
     cipher = build_cipher(cipher_cfg)
     try:
         token_store = TokenStore(
-            os.fspath(_store_path(store.get("path"), resolve)), ttl_s=ttl, cipher=cipher
+            None if backend == "memory" else os.fspath(_store_path(store.get("path"), resolve)),
+            ttl_s=ttl,
+            cipher=cipher,
         )
     except OSError as exc:
         raise ConfigError(f"redact.store: cannot open the token store: {exc}") from exc

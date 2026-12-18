@@ -192,7 +192,9 @@ def _world_config(work: Path, redact: dict) -> dict:
             }
         )
     )
-    store = {**(redact.get("store") or {}), "path": str(work / "tokens.db")}
+    store = dict(redact.get("store") or {})
+    if store.get("backend", "file") == "file":  # a memory store has no file to point anywhere
+        store["path"] = str(work / "tokens.db")
     section = {k: v for k, v in redact.items() if k != "harness_report"}
     # The server under measurement must load to be measured, so its gate is
     # met with a report stamped for the section and good for this run only.
